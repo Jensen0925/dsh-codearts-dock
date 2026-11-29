@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 type TestNode = { type: any; props: Record<string, any> }
 type PendingRequest = {
   path: string
@@ -313,7 +314,8 @@ await drain()
 
 assert.equal(features.findAll((node) => node.props.role === 'tab').length, 4)
 const brand = features.one((node) => node.props.className === 'dca-brand')
-assert.match(features.text(brand), /码道驿站.*华为云码道模型.*账号与积分管理.*点个 Star.*v1\.5\.0/)
+assert.match(features.text(brand), /码道驿站.*华为云码道模型.*账号与积分管理.*点个 Star/)
+assert.equal(features.text(features.one((node) => node.props.className === 'dca-brand-version', brand)), `v${packageVersion}`)
 assert.equal(features.one((node) => node.props.className === 'dca-brand-encourage', brand).props.href, 'https://github.com/Jensen0925/dsh-codearts-dock')
 assert.deepEqual(
   features.findAll((node) => node.props.role === 'tab').map((node) => features.text(node)),

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest';
 import { createCodeArtsAdapter, PROVIDER_ID } from '../src/adapter.ts';
 import { Catalog } from '../src/catalog.ts';
+import { parseWorkBuddyPromos, type ModelPromoCandidate } from '../src/promo.ts';
 
 type CatalogModel = {
   id: string;
@@ -15,6 +16,7 @@ type CatalogModel = {
   defaultStrength?: string;
   busyLevel?: 'idle' | 'normal' | 'busy' | 'congested' | 'unavailable' | 'unknown';
   limitedTimeHalfPrice?: boolean;
+  promoCandidates?: ModelPromoCandidate[];
 };
 
 type GatewayEvent = {
@@ -120,18 +122,26 @@ await check('listModels renders the credit ratio into the name', async () => {
   assert.deepEqual(list[1].inputModalities, ['text']);
 });
 
-await check('listModels shows upstream busy status without inferred promotions', async () => {
+await check('listModels combines explicit upstream promotions and busy status without inferring offers', async () => {
+  const promoCandidates = parseWorkBuddyPromos([
+    { modelIds: ['m1', 'm3'], badge: { label: '限时半价', labelEn: 'Limited-time half price' } },
+  ], []);
   const catalog = fakeCatalog([
-    { ...models[0], limitedTimeHalfPrice: true, busyLevel: 'congested' },
+    { ...models[0], promoCandidates, busyLevel: 'congested' },
     { ...models[1], busyLevel: 'idle' },
+    { ...models[0], id: 'm3', promoCandidates, busyLevel: 'unknown' },
+    { ...models[0], id: 'm4', limitedTimeHalfPrice: true, busyLevel: 'unknown' },
   ]);
   const adapter = createCodeArtsAdapter({
     credentials: { resolve: async () => ({ key: { ak: 'TEST_AK', sk: 'TEST_SK', securityToken: 'TEST_TOKEN' } }) },
     catalog,
   });
   const list = await adapter.listModels(PROVIDER_ID);
-  assert.equal(list[0].badge.text.zh, '🧍🧍🧍 极度拥堵');
+  assert.equal(list[0].badge.text.zh, '限时半价 🧍🧍🧍 · 极度拥堵');
+  assert.equal(list[0].badge.text.en, 'Limited-time half price 🧍🧍🧍 · Extremely congested');
   assert.equal(list[1].badge.text.zh, '🚀 空闲');
+  assert.equal(list[2].badge.text.zh, '限时半价', 'an explicit offer remains visible when congestion is unknown');
+  assert.equal('badge' in list[3], false, 'a legacy half-price flag does not create a promotion or unknown busy badge');
 });
 
 await check('resolveModel declares context, output cap, and reasoning', async () => {
