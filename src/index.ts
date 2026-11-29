@@ -595,6 +595,12 @@ async function buildModels(deps) {
     source: deps.catalog.source,
     refreshedAt: deps.catalog.refreshedAt ?? null,
     error: deps.catalog.lastError ?? null,
+    busyStatus: {
+      attempted: deps.catalog.busyProbeAttempted,
+      received: all.filter((model) => model.busyLevel && model.busyLevel !== 'unknown').length,
+      total: all.length,
+      error: deps.catalog.busyError ?? null,
+    },
     // The selection, so the card can render the ticks and the "changed" marker.
     enabledIds: selectionIsDefault ? null : deps.catalog.visible().map((model) => model.id),
     total: all.length,
@@ -615,6 +621,7 @@ async function buildModels(deps) {
       defaultStrength: model.defaultStrength ?? null,
       description: model.description ?? null,
       promo: resolveModelPromo(model) ?? null,
+      promoCandidates: model.promoCandidates ?? [],
       busyLevel: model.busyLevel ?? 'unknown',
     })),
   }

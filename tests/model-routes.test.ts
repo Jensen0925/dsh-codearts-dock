@@ -12,10 +12,12 @@ process.env.XDG_CONFIG_HOME = scratch
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'no-legacy.json')
 const { CredentialProvider } = await import('../src/credentials.ts')
 const { MadaoClient, GatewayError } = await import('../src/gateway.ts')
+const { MODEL_BUSY_PATH } = await import('../src/gateway.ts')
 const { readPreferences } = await import('../src/preferences.ts')
 const plugin = await import('../src/index.ts')
 const upstream = { model_id: 'test-model', model_name: 'Test Model', context_window: 1048576, max_tokens: 65536, enable: true }
 let mode = 'success'
+let busyProbeMode = 'success'
 const sent: Array<Record<string, any>> = []
 const heartbeats: string[] = []
 const testSessions: string[] = []
@@ -24,7 +26,13 @@ vi.spyOn(CredentialProvider.prototype, 'resolve').mockImplementation(async () =>
   return { key: { ak: 'TEST_AK', sk: 'TEST_SK', securityToken: 'TEST_TOKEN' }, label: 'Test', source: 'env' }
 })
 vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async (path) => path.includes('/model/builtin') ? { builtinModels: [upstream] } : {})
-vi.spyOn(MadaoClient.prototype, 'postJson').mockResolvedValue({ variants: { 'test-model': { strengths: ['high', 'max'] } } })
+vi.spyOn(MadaoClient.prototype, 'postJson').mockImplementation(async (path) => {
+  if (path === MODEL_BUSY_PATH) {
+    if (busyProbeMode === 'failure') throw Object.assign(new GatewayError('busy probe failed'), { status: 404, code: 'NOT_FOUND' })
+    return { data: [{ model: 'test-model', busy_level: 'congested' }] }
+  }
+  return { variants: { 'test-model': { strengths: ['high', 'max'] } } }
+})
 vi.spyOn(MadaoClient.prototype, 'heartbeat').mockImplementation(async (status) => { heartbeats.push(status); return true })
 vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function* (this: { defaultSessionId: string }, request) {
   sent.push(request)
@@ -60,6 +68,9 @@ const request = (path: string, body?: unknown, method = body === undefined ? 'GE
 
 test('context selection persists and the catalog preserves its upstream default', async () => {
   assert.equal((await request('/refresh')).body.ok, true)
+  const liveModel = (await request('/models')).body.models[0]
+  assert.equal(liveModel.busyLevel, 'congested')
+  assert.deepEqual((await request('/models')).body.busyStatus, { attempted: true, received: 1, total: 1, error: null })
   const overrides = { 'test-model': { context: 262144, images: true } }
   assert.equal((await request('/models/select', { enabledIds: null, overrides })).status, 200)
   assert.deepEqual(readPreferences().modelOverrides, overrides)
@@ -67,6 +78,19 @@ test('context selection persists and the catalog preserves its upstream default'
   assert.equal(model.context, 262144)
   assert.equal(model.maxOutput, 32768)
   assert.deepEqual(model.defaults, { context: 1048576 })
+})
+
+test('busy probe failure is surfaced while the model catalog stays usable', async () => {
+  busyProbeMode = 'failure'
+  try {
+    assert.equal((await request('/refresh')).body.ok, true)
+    const result = await request('/models')
+    assert.equal(result.status, 200)
+    assert.equal(result.body.models[0].busyLevel, 'unknown')
+    assert.deepEqual(result.body.busyStatus, { attempted: true, received: 0, total: 1, error: 'HTTP 404 (NOT_FOUND)' })
+  } finally {
+    busyProbeMode = 'success'
+  }
 })
 
 test('draft model tests use the requested values without saving or enabling a model', async () => {

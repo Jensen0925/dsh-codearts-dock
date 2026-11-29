@@ -12,6 +12,18 @@ assert.equal(pkg.license, 'MIT')
 assert.equal(pkg.repository.url, 'git+https://github.com/Jensen0925/dsh-codearts-dock.git')
 assert.equal(pkg.publishConfig.registry, 'https://registry.npmjs.org/')
 assert.equal(pkg.engines?.node, '^22.19.0 || >=24.9.0', 'package.json must declare the supported Node.js range')
+assert.match(
+  pkg.scripts?.prepare ?? '',
+  /\btsc\s+-p\s+tsconfig\.build\.json\b/,
+  'Git installs must build the runtime entry during prepare',
+)
+assert.match(
+  pkg.scripts?.prepare ?? '',
+  /\bnode\s+scripts\/build-client\.mjs\b/,
+  'Git installs must build the browser client during prepare',
+)
+assert.match(pkg.scripts?.build ?? '', /tsconfig\.build\.json/, 'the build must compile the Host entry')
+assert.match(pkg.scripts?.build ?? '', /build:client/, 'the build must compile the browser client')
 assert.equal(pkg.exports?.['.'], `./${pkg.main}`, 'the package root export must match main')
 assert.ok(pkg.files?.includes('dist'), 'the compiled runtime files must be packed')
 assert.ok(existsSync(resolve(root, pkg.dsh.bundle.patch)))

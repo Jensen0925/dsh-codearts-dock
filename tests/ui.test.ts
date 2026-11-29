@@ -208,12 +208,12 @@ app.render()
 assert.equal(panel('models').props.hidden, false)
 assert.match(app.text(panel('models')), /本地缓存/)
 let focused = false
-tab('diagnostics').props.ref({ focus: () => { focused = true } })
+tab('activity').props.ref({ focus: () => { focused = true } })
 tab('models').props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
 app.render()
 assert.equal(focused, true)
-assert.equal(panel('diagnostics').props.hidden, false)
-assert.match(app.text(panel('diagnostics')), /加载中/)
+assert.equal(panel('activity').props.hidden, false)
+assert.match(app.text(panel('activity')), /加载中/)
 console.log('✓ fast model reads render before account probes; tab arrows move focus')
 
 const reasoner = () => app.one((node) => node.type === 'input' && node.props['aria-label'] === 'Reasoner')
@@ -274,7 +274,7 @@ console.log('✓ background polling leaves a foreground model refresh in progres
 // Exercise the new forms through SettingsPage with controlled HTTP responses.
 const features = harness()
 const fixtures = {
-  '/models': { ...initialModels, models: [
+  '/models': { ...initialModels, busyStatus: { attempted: true, received: 0, total: 4, error: 'HTTP 404 (APIG.0101)' as string | null }, models: [
     ...initialModels.models,
     { id: 'expensive', name: 'Expensive', ratio: '9x', strengths: [], supportsImages: false },
     { id: 'free', name: 'Free', ratio: '0x', strengths: [], supportsImages: false },
@@ -312,6 +312,14 @@ async function act(fn) {
 await drain()
 
 assert.equal(features.findAll((node) => node.props.role === 'tab').length, 4)
+const brand = features.one((node) => node.props.className === 'dca-brand')
+assert.match(features.text(brand), /码道驿站.*华为云码道模型.*账号与积分管理.*点个 Star.*v1\.5\.0/)
+assert.equal(features.one((node) => node.props.className === 'dca-brand-encourage', brand).props.href, 'https://github.com/Jensen0925/dsh-codearts-dock')
+assert.deepEqual(
+  features.findAll((node) => node.props.role === 'tab').map((node) => features.text(node)),
+  ['账号1', '模型4', '活动记录', '诊断'],
+  'tabs follow the reference order and show live account/model counts',
+)
 assert.doesNotMatch(features.text(fp('account')), /余额提醒/)
 assert.ok(!features.pending.some((request) => ['/usage', '/preferences'].includes(request.path)))
 const dailyToggle = () => features.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '每天自动签到')
@@ -356,6 +364,28 @@ console.log('✓ daily switch persists separately; manual welfare claims remain 
 
 
 ft('models').props.onClick(); features.render()
+const busyBadges = () => features.findAll((node) => node.props.className === 'dca-model-busy', fp('models'))
+assert.doesNotMatch(features.text(fp('models')), /繁忙程度|HTTP 404|APIG\.0101/)
+assert.equal(busyBadges().length, 0, 'an unsupported probe leaves no busy status UI')
+const unavailableBusyModels = fixtures['/models']
+fixtures['/models'] = {
+  ...unavailableBusyModels,
+  busyStatus: { attempted: true, received: 1, total: 4, error: null },
+  models: unavailableBusyModels.models.map((model) => ({ ...model, busyLevel: model.id === 'reasoner' ? 'congested' : 'unknown' })),
+}
+await act(() => features.intervals[0]())
+assert.equal(busyBadges().length, 1, 'a later background refresh shows only the model with a recognized status')
+assert.equal(busyBadges()[0].props['aria-label'], '繁忙程度：极度拥堵')
+assert.doesNotMatch(features.text(fp('models')), /仅收到|其他模型暂时没有状态/)
+fixtures['/models'] = { ...unavailableBusyModels, busyStatus: { attempted: true, received: 0, total: 4, error: null } }
+await act(() => features.intervals[0]())
+assert.equal(busyBadges().length, 0, 'missing status on a later refresh clears the old badge')
+assert.doesNotMatch(features.text(fp('models')), /繁忙程度|上游没有返回/)
+fixtures['/models'] = unavailableBusyModels
+await act(() => features.intervals[0]())
+assert.equal(busyBadges().length, 0)
+assert.doesNotMatch(features.text(fp('models')), /繁忙程度|HTTP 404|APIG\.0101/)
+console.log('✓ optional busy status stays hidden until a refresh returns a recognized level')
 const capability = (label, value) => { labelled(label).props.onChange({ target: { checked: value } }); features.render() }
 capability('支持图片', true)
 assert.equal(features.findAll((node) => node.type === 'input' && node.props['aria-label'] === 'Coder').length, 0)
@@ -395,8 +425,8 @@ const chip = harness('composer', {
 })
 
 const chipPool = { ok: true, accounts: [
-  { id: 'primary', label: 'Primary', active: true, credit: { remain: 42 }, health: { state: 'available' } },
-  { id: 'backup', label: 'Backup', credit: { remain: 13.25 }, health: { state: 'available' } },
+  { id: 'primary', label: 'Primary', active: true, credit: { remain: 42, expiring: 12 }, creditCheckedAt: chip.controls.now - 60000, health: { state: 'available' } },
+  { id: 'backup', label: 'Backup', credit: { remain: 13.25 }, creditCheckedAt: chip.controls.now - 120000, health: { state: 'available' } },
   { id: 'network', label: 'Network', error: 'RAW_NETWORK_ERROR', health: { state: 'network' } },
 ] }
 await chip.settle('/account', { ok: true, credit: { remain: 42 } })
@@ -405,6 +435,11 @@ chip.one((node) => node.props['aria-haspopup'] === 'dialog').props.onClick()
 chip.render()
 const dialog = () => chip.one((node) => node.props.role === 'dialog')
 const chipRow = (name) => chip.one((node) => node.props['aria-label'] === `切换到 ${name}`)
+const creditMeta = chip.one((node) => node.props.className === 'dca-pop-meta', dialog())
+assert.match(chip.text(creditMeta), /额度数据来自华为云码道.*更新于/)
+assert.equal(chip.one((node) => node.type === 'time', creditMeta).props.dateTime, new Date(chip.controls.now - 120000).toISOString(), 'the table timestamp uses the oldest displayed credit reading')
+assert.equal(chip.findAll((node) => node.props.className === 'dca-pop-soon', dialog()).length, 1)
+assert.equal(chip.text(chip.one((node) => node.props.className === 'dca-pop-soon', dialog())), '12 积分即将到期')
 assert.equal(chipRow('Primary').props.disabled, true)
 assert.equal(chip.text(chipRow('Primary')), 'Primary当前选用')
 assert.equal(chip.text(chipRow('Backup')), 'Backup')
@@ -528,18 +563,70 @@ assert.equal(names.findAll((node) => node.props.className === 'dca-account-menu'
 assert.equal(names.findAll((node) => node.type === 'input' && node.props['aria-label'] === '账号名称').length, 0)
 assert.deepEqual(names.findAll((node) => node.type === 'button', nameRow()).map((node) => names.text(node)).slice(-2), ['切换', '移除'], 'switching sits immediately before removal')
 assert.equal(names.findAll((node) => node.type === 'button' && names.text(node) === '更新凭证', nameRow()).length, 1)
-names.one((node) => node.type === 'button' && names.text(node) === '修改名称', nameRow()).props.onClick()
-names.render()
-const nameInput = () => names.one((node) => node.type === 'input' && node.props['aria-label'] === '账号名称', nameRow())
+const openNameDialog = () => {
+  names.one((node) => node.type === 'button' && names.text(node) === '修改名称', nameRow()).props.onClick()
+  names.render()
+}
+const nameDialog = () => names.one((node) => node.type === 'dialog' && node.props.className === 'dca-account-name-dialog')
+const nameInput = () => names.one((node) => node.type === 'input' && node.props['aria-label'] === '账号名称', nameDialog())
+const nameForm = () => names.one((node) => node.type === 'form', nameDialog())
+const cancelName = () => names.one((node) => node.type === 'button' && names.text(node) === '取消', nameDialog())
+const nameWrites = () => names.writes.filter((entry) => entry.path === '/accounts/rename').length
+openNameDialog()
+const nameDialogTitle = names.one((node) => node.props.id === nameDialog().props['aria-labelledby'], nameDialog())
+assert.equal(names.text(nameDialogTitle), '修改名称', 'the popup has a visible accessible title')
+assert.equal(names.findAll((node) => node.type === 'input', nameRow()).length, 0, 'editing does not replace the saved name inside the row')
+assert.equal(names.text(names.one((node) => node.props.className === 'dca-pool-account-name', nameRow())), 'Example')
 assert.equal(nameInput().props.value, 'Example')
+nameInput().props.onChange({ target: { value: '未保存的名称' } })
+names.render()
+cancelName().props.onClick()
+names.render()
+assert.equal(names.findAll((node) => node.type === 'dialog').length, 0)
+assert.equal(nameWrites(), 0, 'canceling the popup does not write an account name')
+openNameDialog()
+assert.equal(nameInput().props.value, 'Example', 'reopening discards the canceled draft')
+let nameCancelPrevented = false
+let nameCancelStopped = false
+let nameEscapeStopped = false
+nameDialog().props.onKeyDown({ key: 'Escape', stopPropagation() { nameEscapeStopped = true } })
+assert.equal(nameEscapeStopped, true, 'the Escape key does not reach the host settings dialog')
+nameDialog().props.onCancel({ preventDefault() { nameCancelPrevented = true }, stopPropagation() { nameCancelStopped = true } })
+names.render()
+assert.equal(nameCancelPrevented, true)
+assert.equal(nameCancelStopped, true, 'Escape is handled by the popup without reaching the host settings dialog')
+assert.equal(names.findAll((node) => node.type === 'dialog').length, 0)
+assert.equal(nameWrites(), 0, 'Escape does not save the name')
+openNameDialog()
 nameInput().props.onChange({ target: { value: '短名称' } })
 names.render()
-names.postResponses.set('/accounts/rename', { ok: true })
-const saveName = names.one((node) => node.type === 'button' && names.text(node) === '保存', nameRow()).props.onClick()
+names.postResponses.set('/accounts/rename', { ok: false, error: 'Rename refused' })
+await nameForm().props.onSubmit({ preventDefault() {} })
+names.render()
+assert.equal(nameInput().props.value, '短名称', 'a failed save preserves the draft for retry')
+assert.match(names.text(nameDialog()), /Rename refused/, 'the save error is visible inside the popup')
+assert.equal(nameInput().props.disabled, false)
+let completeRename: ((value: unknown) => void) | undefined
+names.postResponses.set('/accounts/rename', () => new Promise((resolve) => { completeRename = resolve }))
+const submitName = nameForm().props.onSubmit
+const writesBeforeSave = nameWrites()
+const saveName = submitName({ preventDefault() {} })
+const duplicateSave = submitName({ preventDefault() {} })
+assert.equal(nameWrites(), writesBeforeSave + 1, 'repeated submit events share one pending save')
+await duplicateSave
+names.render()
+assert.equal(nameInput().props.disabled, true)
+assert.equal(names.one((node) => node.type === 'button' && node.props.type === 'submit', nameDialog()).props.disabled, true)
+assert.equal(cancelName().props.disabled, true, 'the popup stays attached to its pending save')
+nameDialog().props.onCancel({ preventDefault() {}, stopPropagation() {} })
+names.render()
+assert.equal(names.findAll((node) => node.type === 'dialog').length, 1, 'Escape cannot dismiss a pending rename')
 renameResponses['/accounts'] = {
   ...renameResponses['/accounts'],
   accounts: renameResponses['/accounts'].accounts.map((account) => ({ ...account, label: '短名称' })),
 }
+assert.ok(completeRename)
+completeRename({ ok: true })
 await new Promise(setImmediate)
 await flushSettings(names, renameResponses)
 await saveName
@@ -547,6 +634,7 @@ names.render()
 assert.deepEqual(names.writes.at(-1), { path: '/accounts/rename', body: { id: 'account-1', label: '短名称' } })
 assert.match(names.text(nameRow()), /短名称/)
 assert.doesNotMatch(names.text(nameRow()), /hw045252840967331/)
+assert.equal(names.findAll((node) => node.type === 'dialog').length, 0, 'a successful rename closes the popup')
 names.one((node) => node.type === 'button' && names.text(node) === '添加账号').props.onClick()
 names.render()
 assert.equal(names.findAll((node) => node.type === 'input' && node.props.id === 'dca-label').length, 0)
@@ -560,7 +648,7 @@ names.one((node) => node.type === 'form').props.onSubmit({ preventDefault() {} }
 await flushSettings(names, fixtures)
 assert.deepEqual(names.writes.at(-1), { path: '/accounts/add', body: { ak: 'OFFLINE_NEW_AK', sk: 'OFFLINE_NEW_SK' } })
 assert.ok(names.writes.some((entry) => entry.path === '/accounts/rename'), 'the account name save uses the rename route')
-console.log('✓ account names can be edited, custom names hide imported names, and new credentials remain separate from account names')
+console.log('✓ account names use a cancelable popup, retain failed drafts, prevent duplicate saves, and keep credentials separate')
 
 // Account import is a read-only preview of the entire confirmed batch.
 const imports = harness()

@@ -120,7 +120,7 @@ await check('listModels renders the credit ratio into the name', async () => {
   assert.deepEqual(list[1].inputModalities, ['text']);
 });
 
-await check('listModels places the upstream busy icon immediately after a promotion badge', async () => {
+await check('listModels shows upstream busy status without inferred promotions', async () => {
   const catalog = fakeCatalog([
     { ...models[0], limitedTimeHalfPrice: true, busyLevel: 'congested' },
     { ...models[1], busyLevel: 'idle' },
@@ -130,7 +130,7 @@ await check('listModels places the upstream busy icon immediately after a promot
     catalog,
   });
   const list = await adapter.listModels(PROVIDER_ID);
-  assert.equal(list[0].badge.text.zh, '限时半价 🧍🧍🧍 · 极度拥堵');
+  assert.equal(list[0].badge.text.zh, '🧍🧍🧍 极度拥堵');
   assert.equal(list[1].badge.text.zh, '🚀 空闲');
 });
 

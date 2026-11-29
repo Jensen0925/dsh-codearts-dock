@@ -7,10 +7,11 @@ An unofficial third-party plugin, unaffiliated with Huawei and DeepSeek / Harnes
 ## Features
 
 - Native adapter for streaming text, reasoning, tool calls and model-supported image input.
-- Multiple accounts, import/export, manual switching and actionable health checks for all added accounts.
+- Multiple accounts, import/export, a dialog for renaming accounts, manual switching and actionable health checks for all added accounts.
 - Local activity history for account changes, settings, check-ins and connection status, with filters and clearing.
 - Composer credit chip and multi-account balance overview, retaining clearly marked last results when refreshes fail.
 - Model search, capability filters, multiplier sorting and configuration drafts, with context lengths bounded by each model's catalog limit and per-model tests using the current draft. Tests consume a small amount of credits.
+- Upstream promotion labels and load indicators in model settings and the picker. Promotions follow their declared schedules; missing load indicators are hidden and do not prevent model requests.
 - Optional automatic daily check-in, disabled by default, for all added accounts while the plugin is running. Other rewards still require a manual action.
 - Manual bulk claim: eligible campaigns are discovered live from the upstream welfare list (daily check-in, Skill contest gifts and any future ones), then claimed for all added accounts. Only campaigns marked claimable upstream and not auto-granted are attempted; certification and other eligibility requirements are determined upstream.
 

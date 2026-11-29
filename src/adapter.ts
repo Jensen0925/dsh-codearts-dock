@@ -19,7 +19,6 @@
 
 import { GatewayError, MadaoClient } from './gateway.js'
 import { parseIdentity } from './account.js'
-import { resolveModelPromo } from './promo.js'
 import { resolveBusyBadge } from './busy.js'
 
 /**
@@ -489,28 +488,16 @@ class CodeArtsAdapter extends LlmAdapter {
 
   /** Convert one catalog entry into Host model metadata. */
   #modelInfo(provider, model) {
-    const promo = resolveModelPromo(model)
     const busyBadge = resolveBusyBadge(model.busyLevel ?? 'unknown')
-    const promoBadge = promo
-      ? { text: { zh: promo.label, en: promo.labelEn }, tone: promo.tone }
-      : undefined
-    const badge = promoBadge && busyBadge
+    const badge = busyBadge
       ? {
           text: {
-            zh: `${promoBadge.text.zh} ${busyBadge.symbol} · ${busyBadge.text.zh}`,
-            en: `${promoBadge.text.en} ${busyBadge.symbol} · ${busyBadge.text.en}`,
+            zh: `${busyBadge.symbol} ${busyBadge.text.zh}`,
+            en: `${busyBadge.symbol} ${busyBadge.text.en}`,
           },
-          tone: promoBadge.tone,
+          tone: busyBadge.tone,
         }
-      : promoBadge ?? (busyBadge
-          ? {
-              text: {
-                zh: `${busyBadge.symbol} ${busyBadge.text.zh}`,
-                en: `${busyBadge.symbol} ${busyBadge.text.en}`,
-              },
-              tone: busyBadge.tone,
-            }
-          : undefined)
+      : undefined
 
     return {
       provider,

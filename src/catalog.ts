@@ -29,6 +29,7 @@ type ModelInfo = {
   time_slots?: Record<string, unknown>
   promotion?: unknown
   limitedTimeHalfPrice?: boolean
+  promoCandidates?: import('./promo.js').ModelPromoCandidate[]
 }
 
 type ModelOverride = { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }
@@ -51,6 +52,8 @@ export class Catalog {
   current: ModelInfo[]
   source: string
   lastError: string | undefined
+  busyError: string | undefined
+  busyProbeAttempted: boolean
   refreshedAt: number | undefined
   pending: Promise<{ changed: boolean; source: string; error?: string }> | null
   enabledIds: string[] | null
@@ -62,6 +65,8 @@ export class Catalog {
     this.current = FALLBACK_MODELS
     this.source = 'fallback'
     this.lastError = undefined
+    this.busyError = undefined
+    this.busyProbeAttempted = false
     this.refreshedAt = undefined
     this.pending = null
     this.enabledIds = null
@@ -92,6 +97,8 @@ export class Catalog {
       // it from a prior version; never present that stale value as current.
       this.current = models.map((model) => ({ ...model, busyLevel: 'unknown' }))
       this.source = 'cache'
+      this.busyError = undefined
+      this.busyProbeAttempted = false
       this.refreshedAt = typeof saved.refreshedAt === 'number' ? saved.refreshedAt : undefined
       this.#notify()
       return true
@@ -257,6 +264,7 @@ export class Catalog {
 
   async #refresh(client) {
     const before = this.current
+    const previousBusyError = this.busyError
     const result = await discoverModels(client)
 
     if (result.error) {
@@ -272,6 +280,11 @@ export class Catalog {
       this.current = result.models
       this.source = 'gateway'
       this.refreshedAt = Date.now()
+      this.busyProbeAttempted = true
+      this.busyError = result.busyError
+      if (result.busyError && result.busyError !== previousBusyError) {
+        this.log(`模型繁忙度探测失败（模型目录仍可用）：${result.busyError}`)
+      }
     } else if (this.source !== 'gateway') {
       this.current = result.models
       this.source = 'fallback'
@@ -309,6 +322,7 @@ function sameCatalog(a, b) {
     if (left.ratio !== right.ratio || left.context !== right.context) return false
     if (left.supportsImages !== right.supportsImages) return false
     if (left.busyLevel !== right.busyLevel) return false
+    if (JSON.stringify(left.promoCandidates ?? []) !== JSON.stringify(right.promoCandidates ?? [])) return false
     if (left.strengths.length !== right.strengths.length) return false
   }
   return true

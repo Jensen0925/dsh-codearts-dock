@@ -12,7 +12,7 @@ import {
   parseBusyLevels,
   resolveBusyBadge,
 } from '../src/busy.ts'
-import { resolveModelPromo } from '../src/promo.ts'
+import { parseWorkBuddyPromos, resolveModelPromo } from '../src/promo.ts'
 import { discoverModels, fetchBusyLevels } from '../src/models.ts'
 import { MODEL_BUSY_PATH, MODELS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 import { Catalog } from '../src/catalog.ts'
@@ -93,6 +93,7 @@ await check('optional busy probe failures and missing rows do not hide discovere
   const firstResult = result.models[0] as (typeof result.models[number] & { busyLevel?: string }) | undefined
   assert.ok(firstResult)
   assert.equal(firstResult.busyLevel, 'unknown')
+  assert.equal(result.busyError, '连接失败或响应异常')
   assert.deepEqual(result.models[0].strengths, ['high'])
   assert.equal(variantCalls.length, 1)
 
@@ -111,7 +112,7 @@ await check('a non-zero busy probe response is rejected by the helper and degrad
   const client = {
     async postJson() { return { code: 1001, msg: 'not supported' } },
   }
-  await assert.rejects(fetchBusyLevels(client, ['m1']), /not supported/)
+  await assert.rejects(fetchBusyLevels(client, ['m1']), /模型繁忙度探测失败/)
 
   const result = await discoverModels({
     async getJson() { return { builtinModels: [{ model_id: 'm1', enable: true }] } },
@@ -123,21 +124,43 @@ await check('a non-zero busy probe response is rejected by the helper and degrad
   const firstResult = result.models[0] as (typeof result.models[number] & { busyLevel?: string }) | undefined
   assert.ok(firstResult)
   assert.equal(firstResult.busyLevel, 'unknown')
+  assert.equal(result.busyError, '响应码 1001')
 })
 
-await check('limited half-price requires explicit promotion evidence', () => {
-  const active = resolveModelPromo({ id: 'm1', description: '限时半价活动进行中' })
-  assert.ok(active)
-  assert.equal(active.label, '限时半价')
-  assert.equal(active.labelEn, 'Limited-time half price')
-  const promoted = resolveModelPromo({ id: 'm2', promotion: { title: '限时五折' } })
-  assert.ok(promoted)
-  assert.equal(promoted.label, '限时半价')
-  const explicit = resolveModelPromo({ id: 'm3', limited_time_half_price: true })
-  assert.ok(explicit)
-  assert.equal(explicit.label, '限时半价')
-  assert.equal(resolveModelPromo({ id: 'm4', ratio: '0.5x' })?.label, undefined)
-  assert.equal(resolveModelPromo({ id: 'm5', description: '当前价格为五折' })?.label, undefined)
+await check('busy probe HTTP errors preserve a safe status for the model page', async () => {
+  const result = await discoverModels({
+    async getJson() { return { builtinModels: [{ model_id: 'm1', enable: true }] } },
+    async postJson(path: string) {
+      if (path === THINKING_VARIANTS_PATH) return { variants: {} }
+      throw Object.assign(new Error('upstream response body is not exposed'), { status: 404, code: 'NOT_FOUND' })
+    },
+  })
+  assert.equal(result.source, 'gateway')
+  assert.equal(result.busyError, 'HTTP 404 (NOT_FOUND)')
+})
+
+await check('promotion badges use the explicit upstream roster and daily schedule', () => {
+  const inferredHints = { id: 'm1', description: '限时半价活动进行中', ratio: '0.5x', limited_time_half_price: true }
+  assert.deepEqual(parseWorkBuddyPromos([inferredHints], []), [], 'model descriptions and prices do not declare a catalog badge')
+  assert.equal(resolveModelPromo({}), undefined)
+
+  const promoCandidates = parseWorkBuddyPromos([
+    {
+      modelIds: ['m1'],
+      badge: { label: '错峰折扣', labelEn: 'Off-peak discount', shortLabel: '错峰' },
+      schedule: { timezone: 'Asia/Shanghai', daily: [{ start: '21:00', end: '08:00' }] },
+    },
+  ], [
+    { modelIds: ['m1'], badge: { label: '标准倍率', labelEn: 'Standard rate' } },
+  ])
+  assert.deepEqual(promoCandidates[0].daily, [{ start: '21:00', end: '08:00' }])
+  const model = { promoCandidates }
+  const active = resolveModelPromo(model, Date.parse('2026-11-29T14:00:00Z'))
+  assert.equal(active?.label, '错峰折扣')
+  assert.equal(active?.labelEn, 'Off-peak discount')
+  assert.equal(active?.shortLabel, '错峰')
+  assert.equal(resolveModelPromo(model, Date.parse('2026-11-29T23:30:00Z'))?.label, '错峰折扣', 'the daily window spans midnight')
+  assert.equal(resolveModelPromo(model, Date.parse('2026-11-30T00:00:00Z'))?.label, '标准倍率', 'the tier resumes at the end of the daily window')
 })
 
 await check('busy values never persist and cached congestion is invalidated on load', () => {

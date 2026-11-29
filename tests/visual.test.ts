@@ -1,5 +1,5 @@
 /**
- * Visual-contract checks against the reference connector card.
+ * Visual-contract checks against the authored client and host sources.
  *
  * The two plugins are both connector cards in the same settings panel, so a
  * user sees them side by side and expects the same visual language. This test
@@ -8,7 +8,8 @@
  * old padding. Every assertion here is a number or a token taken from the
  * reference's stylesheet.
  *
- * It reads the shipped browser half as text, so it runs without a DOM.
+ * It reads the authored sources as text, so it runs without a DOM. Runtime
+ * behavior is exercised separately against the built client bundle.
  */
 
 import assert from 'node:assert/strict'
@@ -25,7 +26,7 @@ const readSource = (rel) => {
   return readFileSync(url, 'utf8')
 }
 
-const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const source = readSource('../src/client.js')
 
 /** Assert one exact declaration substring appears in the stylesheet. */
 const has = (needle, why) => {
@@ -154,7 +155,18 @@ check('account actions and check-in status stay clear on narrow and touch layout
 check('narrow settings layouts follow panel width, not viewport width', () => {
   has('.dca-settings{container:dca-settings / inline-size;', 'the settings root defines the query container')
   has('@container dca-settings (max-width:420px)', 'the narrow rules query the panel')
-  assert.ok(!/@media\s*\(\s*max-width/.test(source), 'settings must also adapt inside a wide window')
+  const viewportRules = [...source.matchAll(/@media\s*\(\s*max-width[^)]*\)\s*\{([^}]*)\}/gs)]
+  assert.ok(viewportRules.every(([, body]) => !body.includes('dca-settings')), 'settings must adapt inside a wide window')
+})
+
+check('settings header matches the branded reference and adapts to narrow panels', () => {
+  has('.dca-brand{display:flex;align-items:center;justify-content:space-between', 'brand row')
+  has('.dca-brand-icon{display:block;width:72px;height:72px', 'brand icon')
+  has('.dca-brand-encourage{display:inline-flex;align-items:center', 'project encouragement link')
+  assert.ok(source.includes("t('brand.title')"), 'the page shows its product name')
+  assert.ok(source.includes("t('brand.version')"), 'the version badge is rendered from the package version')
+  assert.ok(source.includes("{ id: 'activity', count: null"), 'activity appears before diagnostics')
+  assert.ok(source.includes("{ id: 'diagnostics', count: null"), 'diagnostics remains available as the final tab')
 })
 
 check('selection controls retain native checkbox styling', () => {
@@ -170,6 +182,11 @@ check('model tab keeps the busy icon after the promotion badge', () => {
   const promo = source.indexOf("className: `dca-model-promo")
   const busy = source.indexOf("className: 'dca-model-busy'")
   assert.ok(promo >= 0 && busy > promo, 'busy icon is rendered after the promotion badge')
+})
+
+check('model picker omits the separate busy-level row', () => {
+  assert.ok(!source.includes('dca-picker-busy-option'), 'the model menu does not add a busy-level row')
+  assert.ok(!source.includes('dca-picker-busy-pane'), 'the busy-level detail pane is not registered')
 })
 
 check('import opens the system picker, and export downloads a file', () => {
@@ -263,9 +280,12 @@ check('edits are a draft until saved, with a visible dirty marker', () => {
   assert.ok(source.includes("postRoute('/models/select'"), 'saving writes them')
 })
 
-check('account names are editable and replace imported cloud names when customized', () => {
+check('account names open a native modal and replace imported cloud names when customized', () => {
   assert.ok(source.includes("h('b', { className: 'dca-pool-account-name' }, account.label)"), 'saved account names remain visible as text')
-  assert.ok(source.includes('dca-account-name-editor'), 'the row contains an inline name editor')
+  assert.ok(!source.includes('dca-account-name-editor'), 'editing does not expand the account row')
+  assert.match(source, /h\(\s*'dialog',\s*\{[^}]*className: 'dca-account-name-dialog'/, 'the editor uses a native dialog')
+  assert.match(source, /\.showModal\s*(?:\?\.)?\(/, 'the name dialog opens in the browser modal layer')
+  has('.dca-account-name-dialog::backdrop{', 'the name popup has a modal backdrop')
   assert.ok(source.includes("postRoute('/accounts/rename', { id: account.id, label })"), 'saving calls the existing rename route')
   assert.ok(source.includes('account.renameable\n                      ? h(\'span\', null, account.akMasked)'), 'a custom name hides the original cloud name')
   assert.ok(!source.includes("'pool.addLabel'"), 'the add form has no name field')

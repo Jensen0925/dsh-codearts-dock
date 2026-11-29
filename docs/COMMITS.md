@@ -14,4 +14,12 @@
 node scripts/release.mjs X.Y.Z
 ```
 
-提交钩子只检查提交信息格式；发布工作流会检查发布提交的版本号、`vX.Y.Z` tag 和 `package.json` 是否一致。普通提交不会自动发布 npm，完整流程见 [PUBLISHING.md](PUBLISHING.md)。
+仓库不再安装 Husky 或提交钩子。提交前运行 `pnpm run typecheck`、`pnpm test` 和 `pnpm run check:release`；提交后可手动检查最近一条提交信息：
+
+```bash
+node scripts/check-commits.mjs --last 1
+```
+
+也可用 `--message-file <文件>` 在提交前校验拟定的信息，或用 `--range <base>..<head>` 检查指定提交范围。提交信息仅保留单行主题，不写正文；主题最长 74 个字符。
+
+浏览器端改动应同时提交 `src/client.ts` 和由 `pnpm run build:client` 生成的 `client.js`。发布工作流会检查发布提交的版本号、`vX.Y.Z` tag 和 `package.json` 是否一致。普通提交不会自动发布 npm，完整流程见 [PUBLISHING.md](PUBLISHING.md)。

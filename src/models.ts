@@ -18,6 +18,7 @@
 import { MODEL_BUSY_PATH, MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
 import { errorMessage } from './errors.js'
 import { batchModelIds, parseBusyLevels, type BusyLevel } from './busy.js'
+import { parseWorkBuddyPromos, promosByModel } from './promo.js'
 
 /**
  * How much of a model's output cap is reported to the Host.
@@ -43,6 +44,7 @@ const MAX_OUTPUT_CAP = 32768
  * @property {string} [defaultStrength] the upstream default level.
  * @property {string} [description] one-line description.
  * @property {BusyLevel} [busyLevel] current upstream congestion; never persisted.
+ * @property {import('./promo.js').ModelPromoCandidate[]} promoCandidates upstream promotion and tier entries for this model.
  */
 
 /**
@@ -91,6 +93,7 @@ function clampMaxOutput(fromGateway, fallback) {
 export async function discoverModels(client) {
   try {
     const raw = await client.getJson(MODELS_PATH)
+    const payload = raw?.data ?? raw
     const list = raw?.builtinModels ?? raw?.data?.builtinModels ?? []
     if (!Array.isArray(list) || list.length === 0) {
       return { models: FALLBACK_MODELS, source: 'fallback', error: '网关返回了空模型清单' }
@@ -98,6 +101,7 @@ export async function discoverModels(client) {
 
     let variants = {}
     let busyLevels = new Map()
+    let busyError
     const [variantResult, busyResult] = await Promise.allSettled([
       client.postJson(THINKING_VARIANTS_PATH, {
         model_names: list.map((model) => model.model_id).filter(Boolean),
@@ -109,7 +113,13 @@ export async function discoverModels(client) {
       variants = reply?.variants ?? reply?.data?.variants ?? {}
     }
     if (busyResult.status === 'fulfilled') busyLevels = busyResult.value
+    else busyError = describeBusyProbeFailure(busyResult.reason)
 
+    const promoCandidates = parseWorkBuddyPromos(
+      payload?.modelPromotions ?? raw?.modelPromotions,
+      payload?.modelTiers ?? raw?.modelTiers,
+    )
+    const promoMap = promosByModel(promoCandidates)
     const models = list
       .filter((model) => model?.model_id && model.enable !== false)
       .map((model) => {
@@ -128,11 +138,12 @@ export async function discoverModels(client) {
           time_slots: model.time_slots,
           promotion: model.promotion ?? model.promo ?? model.promotion_text ?? model.promo_text,
           limitedTimeHalfPrice: model.limited_time_half_price === true || model.limitedTimeHalfPrice === true,
+          promoCandidates: promoMap.get(model.model_id) ?? [],
           busyLevel: busyLevels.get(model.model_id) ?? 'unknown',
         }
       })
 
-    return { models, source: 'gateway' }
+    return { models, source: 'gateway', busyError }
   } catch (error) {
     return {
       models: FALLBACK_MODELS,
@@ -140,6 +151,16 @@ export async function discoverModels(client) {
       error: errorMessage(error),
     }
   }
+}
+
+/** Keep the optional busy probe's failure visible without exposing response bodies. */
+function describeBusyProbeFailure(error) {
+  const status = error && typeof error === 'object' ? error.status : undefined
+  const code = error && typeof error === 'object' ? error.code : undefined
+  if (Number.isInteger(status)) return `HTTP ${status}${code === undefined ? '' : ` (${String(code).slice(0, 40)})`}`
+  if (code !== undefined && code !== null) return `响应码 ${String(code).slice(0, 40)}`
+  if (error && typeof error === 'object' && error.name === 'TimeoutError') return '请求超时'
+  return '连接失败或响应异常'
 }
 
 /**
@@ -155,7 +176,7 @@ export async function fetchBusyLevels(client, modelIds: string[]): Promise<Map<s
       : {}
     const reply = await client.postJson(MODEL_BUSY_PATH, { models: batch }, options)
     if (reply?.code !== undefined && Number(reply.code) !== 0) {
-      throw new Error(`模型繁忙度探测失败：${reply.msg ?? reply.message ?? reply.code}`)
+      throw Object.assign(new Error('模型繁忙度探测失败'), { code: reply.code })
     }
     for (const [id, level] of parseBusyLevels(reply?.data ?? reply?.models ?? reply)) {
       levels.set(id, level)
