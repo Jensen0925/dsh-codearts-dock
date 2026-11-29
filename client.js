@@ -99,6 +99,63 @@ window.__ModuleLoader__.load({
         const NAV_ICON = 'data:image/png;base64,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';
         /** Localisation text, with an English fallback per key. */
         const STRINGS = {
+            'pool.autoSwitch': ['自动切换', 'Automatic switching'],
+            'pool.autoSwitchLabel': ['账号池自动切换', 'Automatic account switching'],
+            'pool.memberCount': ['已入池 {selected} / {total}', '{selected} / {total} in pool'],
+            'pool.member': ['将{name}加入自动切换账号池', 'Include {name} in the automatic account pool'],
+            'pool.autoOff': ['自动切换默认关闭。可先勾选参与账号；未勾选账号仍可手动切换、签到。', 'Automatic switching is off by default. Choose pool members first; manual switching and check-in remain available for every account.'],
+            'pool.autoOn': ['仅使用勾选的账号，池内当前账号优先；仅明确的额度不足或账号级限流触发备用切换。', 'Only checked accounts participate, with the current pool member preferred. Only explicit account credit or account rate limits trigger failover.'],
+            'pool.autoEmpty': ['尚未选择参与账号；请先勾选账号，或关闭自动切换使用当前账号。', 'No pool members selected. Select accounts or turn automatic switching off to use the current account.'],
+            'pool.autoExcluded': ['当前账号未入池，新请求仅从勾选账号中分配；已运行请求保持原账号。', 'The current account is outside the pool. New requests use checked accounts; running requests keep their identity.'],
+            'pool.autoEnvironment': ['环境变量凭证优先；入池选择已保留，暂不参与自动切换。', 'Environment credentials take priority. Pool selection is retained and automatic switching is inactive.'],
+            'pool.autoSaving': ['保存账号池设置…', 'Saving account pool…'],
+            'pool.autoFailed': ['保存账号池设置失败', 'Could not save account pool settings'],
+            'pool.lastSwitch': ['上次自动选择：{from} → {to} · {reason}', 'Last automatic selection: {from} → {to} · {reason}'],
+            'pool.reason.selection': ['当前账号未入池', 'Current account is outside the pool'],
+            'pool.reason.insufficient': ['明确的账号额度不足', 'Explicit account credit limit'],
+            'pool.reason.rate_limited': ['明确的账号级限流', 'Explicit account rate limit'],
+            'pool.unknownAccount': ['原账号', 'Previous account'],
+            'auth.keys': ['AK / SK', 'AK / SK'],
+            'auth.browser': ['浏览器授权 · 待验证', 'Browser authorization · unverified'],
+            'auth.login': ['使用华为云账号登录', 'Sign in with a Huawei Cloud account'],
+            'auth.unverified': ['浏览器授权尚未接通：临时凭证格式与现有网关兼容，但本插件可用的客户端身份、授权许可和续期仍待验证。请继续使用 AK/SK；不会在插件内收集华为云密码。', 'Browser sign-in is not available yet. The credential format is compatible, but client registration, authorization and renewal for this plugin remain unverified. Use AK/SK; this plugin does not collect Huawei Cloud passwords.'],
+            'activity.action.account.autoswitch': ['自动选择备用账号', 'Automatically selected a backup account'],
+            'cap.title': ['逐项测试模型能力', 'Test model capabilities'],
+            'cap.hint': ['采用当前配置草稿，整组固定使用当前账号；正式请求会消耗积分，仅在主动运行时发送。单次通过不保证后续始终可用。', 'Uses the current draft and one fixed current account for the entire group. Running sends real requests and consumes credits. A pass does not guarantee future availability.'],
+            'cap.text': ['文本回复', 'Text response'],
+            'cap.images': ['图片理解', 'Image understanding'],
+            'cap.tools': ['工具调用', 'Tool call'],
+            'cap.tool-result': ['工具结果回传', 'Tool result round-trip'],
+            'cap.thinking': ['思考档位', 'Thinking level'],
+            'cap.dependency': ['依赖工具调用通过；只回传固定测试结果，不执行任意工具。', 'Requires a valid tool call. Returns a fixed test result and executes no arbitrary tools.'],
+            'cap.unsupported': ['目录未声明支持，跳过', 'Not declared in the catalog; skipped'],
+            'cap.draftOff': ['当前草稿已关闭图片输入，跳过', 'Image input is disabled in this draft; skipped'],
+            'cap.run': ['运行所选测试', 'Run selected tests'],
+            'cap.stop': ['停止测试', 'Stop tests'],
+            'cap.close': ['收起', 'Collapse'],
+            'cap.untested': ['未测试', 'Not tested'],
+            'cap.pending': ['等待结果', 'Awaiting result'],
+            'cap.passed': ['通过', 'Passed'],
+            'cap.failed': ['失败', 'Failed'],
+            'cap.skipped': ['跳过', 'Skipped'],
+            'cap.running': ['测试中… 整组账号已固定', 'Testing… account fixed for this group'],
+            'cap.cancelled': ['测试已停止，本次结果未保存。', 'Tests stopped. Results from this run were not saved.'],
+            'cap.summary': ['{passed}/{total} 项通过 · {elapsedMs} ms', '{passed}/{total} passed · {elapsedMs} ms'],
+            'cap.invalid': ['测试响应不完整，请重试', 'Incomplete test response; try again'],
+            'changes.title': ['目录变化：新增 {added} · 移除 {removed} · 调整 {changed}', 'Catalog changes: {added} added · {removed} removed · {changed} changed'],
+            'changes.hint': ['原有勾选与配置草稿保留；新增模型默认不启用。仅比较成功读取的目录，繁忙度不计入能力变化。', 'Existing selection and drafts are preserved; new models start disabled. Only successful catalogs are compared; congestion is excluded.'],
+            'changes.added': ['新增', 'Added'],
+            'changes.removed': ['目录移除', 'Removed from catalog'],
+            'changes.ratio': ['积分倍率', 'Credit multiplier'],
+            'changes.supportsImages': ['图片输入', 'Image input'],
+            'changes.strengths': ['思考档位', 'Thinking levels'],
+            'changes.defaultStrength': ['默认思考档位', 'Default thinking level'],
+            'changes.context': ['上下文', 'Context'],
+            'changes.maxOutput': ['输出上限', 'Output limit'],
+            'changes.name': ['名称', 'Name'],
+            'changes.allowOff': ['可关闭思考', 'Allow thinking off'],
+            'changes.yes': ['支持', 'Supported'],
+            'changes.no': ['不支持', 'Not supported'],
             'time.justNow': ['刚刚', 'Just now'],
             'time.minutesAgo': ['{count} 分钟前', '{count} min ago'],
             'time.hoursAgo': ['{count} 小时前', '{count} hr ago'],
@@ -464,8 +521,9 @@ window.__ModuleLoader__.load({
             }
         }
         /** POST JSON to one plugin route. */
-        async function postRoute(path, body) {
+        async function postRoute(path, body, options = {}) {
             const response = await fetch(`${ROUTE}${path}`, {
+                ...options,
                 method: 'POST',
                 headers: { 'content-type': 'application/json', accept: 'application/json' },
                 body: JSON.stringify(body ?? {}),
@@ -690,6 +748,21 @@ window.__ModuleLoader__.load({
   border-radius:12px;background:var(--dsw-alias-bg-layer-3,#202126);
   padding:14px 16px;display:flex;flex-direction:column;gap:12px;
 }
+
+.dca-pool-member{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer}
+.dca-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
+.dca-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
+.dca-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-auth-pending{display:flex;flex-direction:column;gap:12px}
+.dca-test-panel{margin-inline-start:22px;border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:12px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.dca-test-item{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);font-size:12px}
+.dca-test-item input{flex:none;margin-top:3px;width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#5686fe)}
+.dca-test-item-main{flex:1;min-width:0}.dca-test-item-reason{font-size:11px;line-height:17px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere;margin-top:4px}
+.dca-test-status{font-size:11px;white-space:nowrap}.dca-test-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dca-catalog-changes{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;padding:10px 12px}
+.dca-catalog-change{font-size:12px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);overflow-wrap:anywhere}
+.dca-checkin-details{font-size:12px}.dca-checkin-detail-item{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);padding-top:9px;display:flex;flex-direction:column;gap:4px}
+@container dca-settings (max-width:420px){.dca-test-panel{margin-inline-start:0}.dca-test-status{white-space:normal;max-width:90px}}
 
 /* ---- account pool rows ------------------------------------------------
    One row per account, two lines each: identity on the first, what the account
@@ -1450,6 +1523,7 @@ window.__ModuleLoader__.load({
                 if (hasAccounts !== null)
                     setExpanded(!hasAccounts);
             }, [hasAccounts]);
+            const [authMode, setAuthMode] = useState('keys');
             const [showSecret, setShowSecret] = useState(false);
             const [ak, setAk] = useState('');
             const [sk, setSk] = useState('');
@@ -1465,6 +1539,7 @@ window.__ModuleLoader__.load({
                 if (!updateTarget)
                     return;
                 setExpanded(true);
+                setAuthMode('keys');
                 setAk('');
                 setSk('');
                 akInput.current?.focus();
@@ -1558,7 +1633,7 @@ window.__ModuleLoader__.load({
             }, exportBusy ? t('pool.exporting') : t('pool.export')) : null), h('details', {
                 id: 'dca-add-account', className: 'dca-card dca-details dca-add-tools',
                 open: expanded, onToggle: (event) => setExpanded(event.currentTarget.open),
-            }, h('summary', null, t('pool.addTitle')), updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, h('form', { className: 'dca-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
+            }, h('summary', null, t('pool.addTitle')), h('div', { className: 'dca-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') }, ...[['keys', 'auth.keys'], ['browser', 'auth.browser']].map(([mode, label]) => h('button', { type: 'button', className: 'dca-btn-xs', 'aria-pressed': authMode === mode, onClick: () => setAuthMode(mode) }, t(label)))), authMode === 'browser' ? h('div', { className: 'dca-auth-pending' }, h('p', { className: 'dca-hint' }, t('auth.unverified')), h('button', { type: 'button', className: 'dca-btn', disabled: true }, t('auth.login'))) : null, updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, h('form', { className: 'dca-form', hidden: authMode !== 'keys', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
                     void add(); } }, h('div', { className: 'dca-fields' }, h('label', { className: 'dca-form-field', htmlFor: 'dca-ak2' }, t('account.ak'), h('input', {
                 ref: akInput, id: 'dca-ak2', className: 'dca-input', value: ak, autoComplete: 'off',
                 placeholder: t('account.placeholderAk'), disabled: actionBusy,
@@ -1749,7 +1824,7 @@ window.__ModuleLoader__.load({
          * Batch checks and check-in sit above the account rows. Each row provides
          * manual switching and keeps identity, balances and health aligned.
          */
-        function AccountPool({ pool, rowAction, rowNotice, busy, onActivate, onRename, onRemove, onCheckAll, onCheckinAll, onTest, dailyCheckinEnabled, dailyCheckinSaving, onDailyCheckinChange, onUpdateCredentials, }) {
+        function AccountPool({ pool, rowAction, rowNotice, busy, onActivate, onRename, onRemove, onCheckAll, onCheckinAll, onTest, dailyCheckinEnabled, dailyCheckinSaving, onDailyCheckinChange, onUpdateCredentials, routingPreferences, routingSaving, onRoutingChange, onRetryCheckin, }) {
             const [now, setNow] = useState(Date.now);
             const [editingId, setEditingId] = useState(null);
             useEffect(() => {
@@ -1761,13 +1836,13 @@ window.__ModuleLoader__.load({
             const busyId = rowAction?.id ?? null;
             // `busy` is the KIND ('checkin' | 'test' | null); most checks only care
             // whether anything is running.
-            const anyBusy = dailyCheckinSaving || (busy !== null && busy !== undefined && busy !== false);
+            const anyBusy = routingSaving || dailyCheckinSaving || (busy !== null && busy !== undefined && busy !== false);
             // Something to claim right now? The button is disabled otherwise, so a
             // press that cannot do anything never looks like a broken button.
             const anyClaimable = accounts.some((account) => account.checkin?.claimable);
             const allSigned = accounts.length > 0 && accounts.every((account) => account.checkin?.claimedToday === true);
             const active = accounts.find((account) => account.active || account.id === pool?.activeId);
-            return h('div', { className: 'dca-pool' }, h('div', { className: 'dca-pool-head' }, h('h2', { className: 'dca-pool-card-title' }, t('pool.title'))), h('div', { className: 'dca-pool-modebar' }, h('div', { className: 'dca-pool-modebar-row' }, h('button', {
+            return h('div', { className: 'dca-pool' }, h('div', { className: 'dca-pool-card-head' }, h('div', { className: 'dca-pool-head' }, h('h2', { className: 'dca-pool-card-title' }, t('pool.title')), h('span', { className: 'dca-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(accounts.filter(account => routingPreferences.memberIds.includes(account.id)).length)).replace('{total}', String(accounts.length)))), h('div', { className: 'dca-pool-auto-control' }, h('span', null, t('pool.autoSwitch')), h('button', { type: 'button', className: `dca-switch${routingPreferences.enabled ? ' dca-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dca-pool-routing-hint', disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange({ accountAutoSwitchEnabled: !routingPreferences.enabled }) }))), h('div', { className: 'dca-pool-modebar' }, h('div', { className: 'dca-pool-modebar-row' }, h('button', {
                 type: 'button',
                 className: `dca-switch${dailyCheckinEnabled === true ? ' dca-switch-on' : ''}`,
                 role: 'switch',
@@ -1789,7 +1864,7 @@ window.__ModuleLoader__.load({
             }, busy === 'checkin' ? t('pool.checkinClaiming') : allSigned ? t('pool.allSigned') : t('pool.checkinAll')), onTest ? h('button', {
                 type: 'button', className: 'dca-btn dca-btn-xs',
                 onClick: onTest, disabled: anyBusy || busyId !== null,
-            }, busy === 'test' ? t('account.testing') : t('account.test')) : null) : null, accounts.length === 0
+            }, busy === 'test' ? t('account.testing') : t('account.test')) : null) : null, h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !routingPreferences.memberIds.length ? ' dca-msg-warn' : ''}`, role: 'status' }, routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !routingPreferences.enabled ? t('pool.autoOff') : !accounts.some(account => routingPreferences.memberIds.includes(account.id)) ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')), pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dca-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null, accounts.length === 0
                 ? h('p', { className: 'dca-hint' }, t('pool.empty'))
                 : h('div', { className: 'dca-pool-table' }, ...accounts.map((account) => {
                     const rowBusy = busyId === account.id;
@@ -1799,7 +1874,7 @@ window.__ModuleLoader__.load({
                         key: account.id,
                         className: `dca-pool-row${account.active ? ' dca-pool-row-current' : ''}`,
                         'aria-busy': rowBusy,
-                    }, h('div', { className: 'dca-pool-col-account' }, h('div', { className: 'dca-pool-account-row' }, account.active ? h('span', { className: 'dca-current-tag' }, t('pool.current')) : null, h('b', { className: 'dca-pool-account-name' }, account.label), h('button', {
+                    }, h('div', { className: 'dca-pool-col-account' }, h('div', { className: 'dca-pool-account-row' }, h('input', { type: 'checkbox', className: 'dca-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null, 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dca-pool-routing-hint', onChange: (event) => onRoutingChange({ accountPoolIds: event.target.checked ? [...new Set([...routingPreferences.memberIds, account.id])] : routingPreferences.memberIds.filter(id => id !== account.id) }) }), account.active ? h('span', { className: 'dca-current-tag' }, t('pool.current')) : null, h('b', { className: 'dca-pool-account-name' }, account.label), h('button', {
                         type: 'button', className: 'dca-btn-xs',
                         disabled: rowBusy || anyBusy || busyId !== null,
                         'aria-label': `${t('pool.editName')}：${account.label}`,
@@ -1864,6 +1939,12 @@ window.__ModuleLoader__.load({
             const preferencesPending = useRef(false);
             const [dailyCheckinEnabled, setDailyCheckinEnabled] = useState(status?.settings?.dailyCheckinEnabled === true);
             const [dailyCheckinSaving, setDailyCheckinSaving] = useState(false);
+            const [routingPreferences, setRoutingPreferences] = useState(() => ({ enabled: (status?.settings?.accountAutoSwitchEnabled ?? pool?.routing?.enabled) === true, memberIds: status?.settings?.accountPoolIds ?? pool?.routing?.memberIds ?? [] }));
+            const [routingSaving, setRoutingSaving] = useState(false);
+            useEffect(() => {
+                if (!preferencesPending.current)
+                    setRoutingPreferences({ enabled: (status?.settings?.accountAutoSwitchEnabled ?? pool?.routing?.enabled) === true, memberIds: status?.settings?.accountPoolIds ?? pool?.routing?.memberIds ?? [] });
+            }, [status?.settings?.accountAutoSwitchEnabled, status?.settings?.accountPoolIds, pool?.routing?.enabled, pool?.routing?.memberIds]);
             useEffect(() => {
                 setDailyCheckinEnabled(status?.settings?.dailyCheckinEnabled === true);
             }, [status?.settings?.dailyCheckinEnabled]);
@@ -2017,6 +2098,27 @@ window.__ModuleLoader__.load({
                     setDailyCheckinSaving(false);
                 }
             }, [dailyCheckinEnabled, reload, report]);
+            const changeRouting = useCallback(async (patch) => {
+                if (preferencesPending.current)
+                    return;
+                preferencesPending.current = true;
+                setRoutingSaving(true);
+                try {
+                    const result = await postRoute('/preferences/save', patch);
+                    const preferences = result.preferences;
+                    if (!result.ok || typeof preferences?.accountAutoSwitchEnabled !== 'boolean' || !Array.isArray(preferences.accountPoolIds))
+                        throw new Error(result.error ?? t('pool.autoFailed'));
+                    setRoutingPreferences({ enabled: preferences.accountAutoSwitchEnabled, memberIds: preferences.accountPoolIds });
+                    await reload();
+                }
+                catch (error) {
+                    report({ kind: 'error', text: `${t('pool.autoFailed')}：${error.message}` });
+                }
+                finally {
+                    preferencesPending.current = false;
+                    setRoutingSaving(false);
+                }
+            }, [reload, report]);
             const test = useCallback(async () => {
                 setBusy('test');
                 setNotice(null);
@@ -2080,6 +2182,7 @@ window.__ModuleLoader__.load({
                 busy,
                 dailyCheckinEnabled,
                 dailyCheckinSaving,
+                routingPreferences, routingSaving, onRoutingChange: changeRouting,
                 onActivate: activate,
                 onRename: rename,
                 onRemove: remove,
@@ -2091,7 +2194,7 @@ window.__ModuleLoader__.load({
             }), h(AccountTools, {
                 onChanged, onResult: report, hasAccounts: pool ? accounts.length > 0 : null, updateTarget,
                 onExport: doExport, exportBusy: busy === 'export',
-                disabled: busy !== null || rowAction !== null || dailyCheckinSaving,
+                disabled: busy !== null || rowAction !== null || dailyCheckinSaving || routingSaving,
             }));
         }
         function FeatureNotice({ notice }) {
@@ -2134,6 +2237,103 @@ window.__ModuleLoader__.load({
             }
             return override;
         }
+        function capabilityItems(model, override) {
+            const images = (model.declaredImages ?? model.supportsImages) === true && (override.images ?? model.supportsImages) === true;
+            return [
+                { key: 'text', label: t('cap.text'), supported: true },
+                { key: 'images', label: t('cap.images'), supported: images, reason: (model.declaredImages ?? model.supportsImages) !== true ? t('cap.unsupported') : t('cap.draftOff') },
+                { key: 'tools', label: t('cap.tools'), supported: true },
+                { key: 'tool-result', label: t('cap.tool-result'), supported: true, reason: t('cap.dependency') },
+                ...(model.strengths?.length ? model.strengths.map(level => ({ key: `thinking:${level}`, label: `${t('cap.thinking')} · ${level}`, supported: true })) : [{ key: 'thinking', label: t('cap.thinking'), supported: false, reason: t('cap.unsupported') }]),
+            ];
+        }
+        function ModelCapabilityTests({ model, override, disabled, onResult, onRunning, onClose }) {
+            const items = capabilityItems(model, override);
+            const [selected, setSelected] = useState(() => items.filter(item => item.supported).map(item => item.key));
+            const [results, setResults] = useState([]);
+            const [running, setRunning] = useState(false);
+            const [notice, setNotice] = useState('');
+            const request = useRef(null);
+            const configurationKey = JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths]);
+            useEffect(() => {
+                setResults([]);
+                setNotice('');
+                setSelected(current => current.filter(key => items.some(item => item.key === key && item.supported)));
+            }, [configurationKey]);
+            useEffect(() => () => { request.current?.abort(); }, []);
+            const stop = () => {
+                request.current?.abort();
+                request.current = null;
+                setRunning(false);
+                onRunning(false);
+                setNotice(t('cap.cancelled'));
+            };
+            const run = async () => {
+                if (request.current || disabled)
+                    return;
+                const keys = selected.filter(key => items.some(item => item.key === key && item.supported));
+                if (!keys.length)
+                    return;
+                const controller = new AbortController();
+                request.current = controller;
+                setRunning(true);
+                onRunning(true);
+                setResults([]);
+                setNotice('');
+                try {
+                    const result = await postRoute('/models/test', { modelId: model.id, overrides: override, capabilities: true, items: keys }, { signal: controller.signal });
+                    if (request.current !== controller || controller.signal.aborted)
+                        return;
+                    if (!Array.isArray(result.results))
+                        throw new Error(result.error ?? t('cap.invalid'));
+                    const replies = result.results.filter(item => item && typeof item.key === 'string' && ['passed', 'failed', 'skipped'].includes(item.status));
+                    setResults(replies);
+                    const elapsedMs = Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : 0;
+                    const summary = t('cap.summary').replace('{passed}', String(replies.filter(item => item.status === 'passed').length)).replace('{total}', String(replies.length)).replace('{elapsedMs}', String(elapsedMs));
+                    setNotice(summary);
+                    onResult({ ok: result.ok === true, elapsedMs, results: replies });
+                    creditsChanged();
+                }
+                catch (error) {
+                    if (request.current === controller && !controller.signal.aborted)
+                        setNotice(`${t('models.testFailed')}：${error.message}`);
+                }
+                finally {
+                    if (request.current === controller) {
+                        request.current = null;
+                        setRunning(false);
+                        onRunning(false);
+                    }
+                }
+            };
+            return h('section', { className: 'dca-test-panel', 'aria-label': `${t('cap.title')} — ${model.name}`, 'aria-busy': running }, h('div', { className: 'dca-pool-card-head' }, h('h3', { className: 'dca-subtitle' }, t('cap.title')), h('button', { type: 'button', className: 'dca-btn-xs', onClick: () => { if (request.current)
+                    stop(); onClose(); } }, t('cap.close'))), h('p', { className: 'dca-hint' }, t('cap.hint')), h('div', null, ...items.map(item => {
+                const result = results.find(entry => entry.key === item.key);
+                const status = result?.status ?? (!item.supported ? 'skipped' : running && selected.includes(item.key) ? 'pending' : 'untested');
+                return h('div', { key: item.key, className: 'dca-test-item' }, h('input', { type: 'checkbox', 'aria-label': `${t('models.test')} — ${item.label}`, checked: item.supported && selected.includes(item.key), disabled: running || !item.supported || disabled,
+                    onChange: event => setSelected(current => {
+                        const next = new Set(current);
+                        if (event.target.checked) {
+                            next.add(item.key);
+                            if (item.key === 'tool-result')
+                                next.add('tools');
+                        }
+                        else {
+                            next.delete(item.key);
+                            if (item.key === 'tools')
+                                next.delete('tool-result');
+                        }
+                        return [...next];
+                    }) }), h('div', { className: 'dca-test-item-main' }, h('span', null, item.label), (result?.reason || item.reason) ? h('p', { className: 'dca-test-item-reason' }, result?.reason || item.reason) : null), h('span', { className: `dca-test-status${status === 'passed' ? ' dca-msg-ok' : status === 'failed' ? ' dca-msg-error' : ' dca-hint'}` }, t(`cap.${status}`)));
+            })), h('div', { className: 'dca-test-actions' }, h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, running ? t('cap.running') : notice || t('models.testHint')), running ? h('button', { type: 'button', className: 'dca-btn', onClick: stop }, t('cap.stop')) : h('button', { type: 'button', className: 'dca-btn dca-btn-primary', disabled: disabled || !selected.length, onClick: run }, t('cap.run'))));
+        }
+        function CatalogChanges({ changes }) {
+            if (!changes?.hasChanges)
+                return null;
+            const added = changes.added ?? [], removed = changes.removed ?? [], changed = changes.changed ?? [];
+            const value = item => item === null || item === undefined ? '—' : typeof item === 'boolean' ? t(item ? 'changes.yes' : 'changes.no') : Array.isArray(item) ? item.join(' / ') || '—' : String(item);
+            return h('details', { className: 'dca-details dca-catalog-changes' }, h('summary', null, t('changes.title').replace('{added}', String(added.length)).replace('{removed}', String(removed.length)).replace('{changed}', String(changed.length)), changes.at ? ` · ${formatTime(changes.at)}` : ''), h('div', { className: 'dca-details-body' }, h('p', { className: 'dca-hint' }, t('changes.hint')), ...added.map(model => h('p', { key: `add:${model.id}`, className: 'dca-catalog-change' }, `${t('changes.added')} · ${model.name}`)), ...removed.map(model => h('p', { key: `remove:${model.id}`, className: 'dca-catalog-change' }, `${t('changes.removed')} · ${model.name}`)), ...changed.map(model => h('div', { key: `change:${model.id}`, className: 'dca-catalog-change' }, h('b', null, model.name), ...(model.fields ?? []).map(field => h('p', { key: field.field, className: 'dca-hint' }, `${t(`changes.${field.field}`)}：${value(field.before)} → ${value(field.after)}`))))));
+        }
         function ModelsTab({ models, onRefresh, onSaved }) {
             const [busy, setBusy] = useState(null);
             const [query, setQuery] = useState('');
@@ -2146,7 +2346,7 @@ window.__ModuleLoader__.load({
             const [enabledIds, setEnabledIds] = useState(null);
             const [overrides, setOverrides] = useState({});
             const [testResults, setTestResults] = useState({});
-            const testPending = useRef(false);
+            const [capabilityId, setCapabilityId] = useState(null);
             const list = models?.models ?? [];
             const selectionIsDefault = models?.enabledIds === null || models?.enabledIds === undefined;
             // The rows as they should LOOK: the draft when there is one, the saved
@@ -2246,30 +2446,6 @@ window.__ModuleLoader__.load({
                     setBusy(null);
                 }
             }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault]);
-            const testModel = useCallback(async (model) => {
-                if (testPending.current || busy !== null)
-                    return;
-                const override = normalizeModelOverride(model, overrides[model.id]);
-                testPending.current = true;
-                setBusy(`test:${model.id}`);
-                setTestResults((current) => ({ ...current, [model.id]: null }));
-                try {
-                    const result = await postRoute('/models/test', { modelId: model.id, overrides: override });
-                    const elapsedMs = Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : null;
-                    setTestResults((current) => ({ ...current, [model.id]: result.ok && elapsedMs !== null
-                            ? { ok: true, elapsedMs }
-                            : { ok: false, error: result.error ?? t('models.testFailed') },
-                    }));
-                    creditsChanged();
-                }
-                catch (error) {
-                    setTestResults((current) => ({ ...current, [model.id]: { ok: false, error: error.message } }));
-                }
-                finally {
-                    testPending.current = false;
-                    setBusy(null);
-                }
-            }, [busy, overrides]);
             const discard = useCallback(() => {
                 setEnabledIds(null);
                 setOverrides({});
@@ -2293,7 +2469,7 @@ window.__ModuleLoader__.load({
                 }
             }, [onRefresh]);
             const source = catalogSourceLabel(models.source);
-            return h('div', { className: 'dca-page dca-model-page' }, h('div', { className: 'dca-pool-card-head' }, h('div', null, h('h2', { className: 'dca-title' }, t('models.title'), dirty ? h('span', { className: 'dca-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dca-pool-actions-group' }, h('span', { className: 'dca-pool-tag' }, source), h('button', { type: 'button', className: 'dca-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dca-catalog-meta' }, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), h('p', { className: 'dca-hint' }, t('models.saveHint')), h('div', { className: 'dca-toolbar' }, h('input', {
+            return h('div', { className: 'dca-page dca-model-page' }, h('div', { className: 'dca-pool-card-head' }, h('div', null, h('h2', { className: 'dca-title' }, t('models.title'), dirty ? h('span', { className: 'dca-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dca-pool-actions-group' }, h('span', { className: 'dca-pool-tag' }, source), h('button', { type: 'button', className: 'dca-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dca-catalog-meta' }, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), h('p', { className: 'dca-hint' }, t('models.saveHint')), h(CatalogChanges, { changes: models.changes }), h('div', { className: 'dca-toolbar' }, h('input', {
                 type: 'search', className: 'dca-input dca-search', value: query,
                 placeholder: t('models.search'), 'aria-label': t('models.search'),
                 onChange: (event) => setQuery(event.target.value),
@@ -2390,13 +2566,14 @@ window.__ModuleLoader__.load({
                             'aria-label': `${t('models.test')} — ${model.name}`,
                             title: t('models.testHint'),
                             disabled: busy !== null,
-                            onClick: () => testModel(model),
+                            onClick: () => { if (busy === null)
+                                setCapabilityId(current => current === model.id ? null : model.id); },
                         }, busy === `test:${model.id}` ? t('account.testing') : t('models.test'))), testResult ? h('p', {
                             className: `dca-model-feedback dca-msg-${testResult.ok ? 'ok' : 'error'}`,
                             role: testResult.ok ? 'status' : 'alert',
                         }, testResult.ok
-                            ? t('models.testSuccess').replace('{elapsedMs}', testResult.elapsedMs)
-                            : `${t('models.testFailed')}：${testResult.error}`) : null);
+                            ? testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : t('models.testSuccess').replace('{elapsedMs}', testResult.elapsedMs)
+                            : testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : `${t('models.testFailed')}：${testResult.error}`) : null, capabilityId === model.id ? h(ModelCapabilityTests, { key: model.id, model, override, disabled: busy !== null && busy !== `test:${model.id}`, onRunning: running => setBusy(running ? `test:${model.id}` : null), onResult: result => setTestResults(current => ({ ...current, [model.id]: result })), onClose: () => { setBusy(null); setCapabilityId(null); } }) : null);
                     }))), h('p', { className: 'dca-hint' }, t('models.footnote')),
             // The action bar is ALWAYS present and merely disabled when there is
             // nothing to save. A bar that appears only once something is dirty moves

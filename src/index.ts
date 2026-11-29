@@ -59,6 +59,10 @@ import {
   readCheckinState,
   claimAllDaily,
   todaySummary,
+  todayKey,
+  retryStatus,
+  nextCheckinRetryAt,
+  recordCheckinReadFailure,
 } from './checkin.js'
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
@@ -67,6 +71,9 @@ import { registerFeatureRoutes, applyPreferences, recordActivity, recordOperatio
 import { accountHealth } from './health.js'
 import { ACTIVITY_LIMIT, createActivityStore } from './activity.js'
 import { resolveModelPromo } from './promo.js'
+import { createAccountPool } from './pool.js'
+import { testModelCapabilities } from './model-tests.js'
+import { ENV_AK, ENV_SK } from './paths.js'
 
 /** Plugin name; also the client module id. */
 export const name = 'dsh-codearts-dock'
@@ -95,6 +102,8 @@ export const Config = z.object({
   refreshIntervalMs: z.number().description('模型目录与积分的刷新间隔（毫秒）'),
   composerChip: z.boolean().default(true).description('在输入框旁显示积分'),
   dailyCheckinEnabled: z.boolean().default(false).description('开启后每天自动领取可领取的每日签到活动'),
+  accountAutoSwitchEnabled: z.boolean().default(false).description('仅从勾选账号中自动选择，默认关闭'),
+  accountPoolIds: z.array(z.string()).description('参与自动切换的本地账号 id；新增账号默认不入池'),
   registerProvider: z.boolean().default(true).description('是否注册码道这个 provider 路由'),
   enabledModelIds: z.array(z.string()).description('启用的模型；留空表示全部'),
   modelOverrides: z.dict(z.object({
@@ -230,12 +239,25 @@ export function apply(ctx, config = {}) {
     return { client: next, resolved }
   }
 
+  const accountPool = createAccountPool({
+    settings: () => settings,
+    store: readStore,
+    hasEnvironment: () => Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
+    resolveDefault: () => credentials.resolve(),
+    resolveAccount: async (account) => ({
+      key: await tripleOf(account), accountId: account.id, source: 'file',
+      label: account.label ?? defaultLabel(account.ak),
+    }),
+    onSwitch: (change) => recordActivity({ activity }, 'account.autoswitch', 'success', { reason: change.reason }),
+  })
+
   // ── the LLM adapter ──────────────────────────────────────────────────────
   if (settings.registerProvider !== false) {
     // Reasons are a fixed six-value vocabulary; retries cannot flood history.
     const modelFailureAt = new Map()
     const adapter = createCodeArtsAdapter({
       credentials,
+      accountPool,
       catalog,
       gateway: () => settings.gateway,
       attachments: () => ctx.get('attachments'),
@@ -306,7 +328,13 @@ export function apply(ctx, config = {}) {
     refreshing = (async () => {
       try {
         const { client: gateway } = await client()
+        const priorIds = catalog.models().map(model => model.id)
+        const hadLiveBaseline = catalog.source === 'gateway' || catalog.source === 'cache'
         const result = await catalog.refresh(gateway)
+        if (result.changes?.added?.length && hadLiveBaseline && settings.enabledModelIds === null) {
+          // Preserve the previous checked set; a new upstream model needs explicit consent.
+          await applyPreferences({ settings, catalog, ctx }, { enabledModelIds: priorIds, modelOverrides: settings.modelOverrides })
+        }
         if (result.changed) {
           // Persist before announcing, so a crash between the two leaves the
           // cache consistent with what listeners were told.
@@ -345,29 +373,49 @@ export function apply(ctx, config = {}) {
     return () => { disposed = true; clearTimeout(timer); rescheduleCatalog = () => {} }
   }, 'codearts: catalog refresh timer')
 
-  // Automatic check-in is opt-in and belongs to the plugin lifecycle. It runs
-  // once after activation (to cover today's sign-in), then shortly after each
-  // local midnight while the plugin remains active.
+  // Automatic check-in is opt-in. Alongside the next local midnight, the
+  // lifecycle timer also honours durable, bounded retries for daily campaigns
+  // and transient failures before eligibility can be read.
   ctx.effect(() => {
     let disposed = false
     let timer
     let running = null
     const enabled = () => !disposed && settings.dailyCheckinEnabled === true
+    const schedule = () => {
+      clearTimeout(timer)
+      timer = undefined
+      if (!enabled() || running) return
+      const now = new Date()
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 5, 0, 0).getTime()
+      const retryAt = nextCheckinRetryAt({ accountIds: readStore().accounts.map(account => account.id), dailyOnly: true, now })
+      const next = retryAt === null ? midnight : Math.min(midnight, retryAt)
+      timer = setTimeout(() => {
+        timer = undefined
+        void run()
+      }, Math.max(1000, next - now.getTime()))
+      timer.unref?.()
+    }
     const run = () => {
       if (!enabled()) return Promise.resolve(null)
       if (running) return running
+      clearTimeout(timer)
+      timer = undefined
       running = (async () => {
         const targets = []
         const credentialFailures = []
         for (const account of readStore().accounts) {
           if (!enabled()) break
           if (!hasAccount(account.id)) continue
+          const now = new Date()
+          const pendingRead = readCheckinState().readFailures[account.id]
+          if (pendingRead?.day === todayKey(now) && !['ready', 'not_attempted'].includes(retryStatus(pendingRead, now).retryState)) continue
           try {
             targets.push({
               id: account.id,
               client: new MadaoClient({ credentials: await tripleOf(account), gateway: settings.gateway }),
             })
           } catch (error) {
+            await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败' })
             credentialFailures.push({ id: account.id, reason: message(error) })
             logger(`每日自动签到跳过账号「${account.label ?? defaultLabel(account.ak)}」：${error?.message ?? error}`)
           }
@@ -376,10 +424,10 @@ export function apply(ctx, config = {}) {
         const summary = await serializeCheckin(() => claimAllDaily({ targets, dailyOnly: true, shouldContinue: enabled, shouldInclude: hasAccount }))
         summary.attempted += credentialFailures.length
         summary.failures.push(...credentialFailures)
-        if (summary.claimed > 0) {
-          healthCache.clear()
-          healthChecks.clear()
-        }
+        // A retry state also changes after an unsuccessful write or a successful
+        // eligibility re-read, so cached rows must not keep showing old counts.
+        healthCache.clear()
+        healthChecks.clear()
         logger(`每日自动签到完成：${summary.claimed} 个账号已签到，${summary.failures.length} 项失败`)
         const outcome = checkinActivityOutcome(summary)
         await recordActivity({ activity }, 'checkin.auto', outcome.status, outcome.details)
@@ -388,33 +436,17 @@ export function apply(ctx, config = {}) {
         logger(`每日自动签到失败：${error?.message ?? error}`)
         void recordActivity({ activity }, 'checkin.auto', 'error', { reason: activityReason(error) })
         return null
-      }).finally(() => { running = null })
+      }).finally(() => { running = null; schedule() })
       return running
-    }
-    const schedule = () => {
-      clearTimeout(timer)
-      timer = undefined
-      if (!enabled()) return
-      const now = new Date()
-      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 5, 0, 0)
-      timer = setTimeout(async () => {
-        timer = undefined
-        await run()
-        schedule()
-      }, Math.max(1000, next.getTime() - now.getTime()))
-      timer.unref?.()
     }
     rescheduleDailyCheckin = (runNow = false) => {
       clearTimeout(timer)
       timer = undefined
       if (!enabled()) return
       if (runNow) void (running ? running.then(() => run()) : run())
-      schedule()
+      else schedule()
     }
-    if (enabled()) {
-      void run()
-      schedule()
-    }
+    if (enabled()) void run()
     return () => {
       disposed = true
       clearTimeout(timer)
@@ -443,7 +475,7 @@ export function apply(ctx, config = {}) {
       )
     }
 
-    const deps = { credentials, catalog, client, refresh, logger, settings, ctx, settingsNs, activity, healthChecks, healthCache, serializeCheckin, rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear() } }
+    const deps = { credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs, activity, healthChecks, healthCache, serializeCheckin, rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear() } }
 
     registerFeatureRoutes(route, deps, readJsonBody)
 
@@ -577,6 +609,8 @@ async function buildStatus(deps) {
     settings: {
       composerChip: deps.settings.composerChip !== false,
       dailyCheckinEnabled: deps.settings.dailyCheckinEnabled === true,
+      accountAutoSwitchEnabled: deps.settings.accountAutoSwitchEnabled === true,
+      accountPoolIds: (deps.settings.accountPoolIds ?? []).filter(id => located.store.accounts.some(a => a.id === id)),
       refreshIntervalMs: deps.settings.refreshIntervalMs ?? DEFAULT_REFRESH_MS,
       gateway: deps.settings.gateway ?? null,
     },
@@ -594,6 +628,7 @@ async function buildModels(deps) {
     ok: true,
     source: deps.catalog.source,
     refreshedAt: deps.catalog.refreshedAt ?? null,
+    changes: deps.catalog.lastChanges ?? null,
     error: deps.catalog.lastError ?? null,
     busyStatus: {
       attempted: deps.catalog.busyProbeAttempted,
@@ -616,6 +651,7 @@ async function buildModels(deps) {
       },
       ratio: model.ratio ?? null,
       supportsImages: model.supportsImages,
+      declaredImages: deps.catalog.find(model.id)?.supportsImages === true,
       allowOff: model.allowOff !== false,
       strengths: model.strengths,
       defaultStrength: model.defaultStrength ?? null,
@@ -715,10 +751,16 @@ async function inspectAccount(account, deps, force = false) {
         amount: checkin.amount,
         title: checkin.title,
         reason: checkin.reason ?? null,
+        nextRetryAt: checkin.nextRetryAt ?? null,
+        retryable: checkin.retryable === true,
+        retryState: checkin.retryState ?? null,
+        attemptCount: checkin.attemptCount ?? 0,
+        maxAttempts: checkin.maxAttempts ?? 3,
+        lastError: checkin.lastError ?? null,
         // The eligible campaigns, discovered from the upstream list rather than
         // hardcoded, are what the row expands into; the fields above stay as the
         // aggregate the compact row was built around.
-        campaigns: checkin.campaigns.map(({ key, campaignId, label, claimable, claimedToday, amount, reason, description }) => ({
+        campaigns: checkin.campaigns.map(({ key, campaignId, label, claimable, claimedToday, amount, reason, description, attemptCount, maxAttempts, retryable, retryState, nextRetryAt, lastError }) => ({
           key,
           campaignId,
           label,
@@ -727,6 +769,7 @@ async function inspectAccount(account, deps, force = false) {
           amount,
           description: description ?? null,
           reason: reason ?? null,
+          attemptCount, maxAttempts, retryable, retryState, nextRetryAt, lastError,
         })),
         // Campaigns that exist upstream but cannot be claimed by this account
         // (student certification, auto-grant) so the UI can explain the gap.
@@ -740,6 +783,8 @@ async function inspectAccount(account, deps, force = false) {
     } catch (error) {
       failure = error
       entry.error = message(error)
+      const pending = readCheckinState().readFailures[account.id]
+      if (pending?.day === todayKey()) entry.checkin = { available: false, claimable: false, claimedToday: false, amount: 0, title: null, reason: pending.error, campaigns: [], unavailable: [], ...retryStatus(pending) }
     }
     entry.health = accountHealth({ error: failure, credit: entry.credit })
     const current = readStore().accounts.find((item) => item.id === account.id)
@@ -778,8 +823,14 @@ async function handleAccounts(deps) {
   const current = readStore()
   return {
     ok: true, version: STORE_VERSION, activeId: current.activeId,
+    routing: {
+      enabled: deps.settings.accountAutoSwitchEnabled === true,
+      memberIds: (deps.settings.accountPoolIds ?? []).filter(id => current.accounts.some(a => a.id === id)),
+      environmentOverride: Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
+      lastSwitch: deps.accountPool.lastSwitch,
+    },
     accounts: accounts.filter((account) => current.accounts.some((entry) => entry.id === account.id))
-      .map((account) => ({ ...account, active: account.id === current.activeId })),
+      .map((account) => ({ ...account, active: account.id === current.activeId, inPool: (deps.settings.accountPoolIds ?? []).includes(account.id) })),
     today: todaySummary(current.accounts.map(({ id, label, ak }) => ({ id, label: label ?? defaultLabel(ak) })), new Date()),
   }
 }
@@ -904,6 +955,7 @@ async function handleAccountRemove(req, deps) {
   tripleCache.delete(body.id)
   deps.healthCache.delete(body.id)
   deps.healthChecks.delete(body.id)
+  deps.accountPool.clear(body.id)
   deps.credentials.invalidate()
   void deps.refresh()
   return { ok: true }
@@ -914,6 +966,7 @@ async function handleAccountActivate(req, deps) {
   if (typeof body.id !== 'string') throw new HttpError(400, '缺少账号 id')
   if (!readStore().accounts.some((account) => account.id === body.id)) throw new HttpError(404, '账号不存在')
   await setActiveAccount(body.id)
+  deps.accountPool.clear(body.id)
   deps.credentials.invalidate()
   void deps.refresh()
   return { ok: true }
@@ -970,7 +1023,12 @@ async function handleModelTest(req, deps) {
   const preview = new Catalog()
   preview.configure({ overrides: modelOverrides })
   const effective = preview.effective(model)
+  if (body.capabilities !== undefined && typeof body.capabilities !== 'boolean') throw new InputError('测试模式格式不正确')
+  if (body.items !== undefined && (!Array.isArray(body.items) || body.items.length > 30 || !body.items.every(item => typeof item === 'string' && item.length > 0 && item.length <= 100))) throw new InputError('测试项目格式不正确')
   const controller = new AbortController()
+  const cancel = () => controller.abort()
+  req.codeartsSignal?.addEventListener('abort', cancel, { once: true })
+  if (req.codeartsSignal?.aborted) controller.abort()
   const started = Date.now()
   let timer
   const run = async () => {
@@ -987,6 +1045,9 @@ async function handleModelTest(req, deps) {
     try {
       await client.heartbeat('busy')
       controller.signal.throwIfAborted()
+      if (body.capabilities === true) {
+        return await testModelCapabilities({ client, model: { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }, items: body.items, signal: controller.signal })
+      }
       for await (const event of client.streamChat({
         model: model.id,
         messages: [{ role: 'user', content: '请只回复 OK。' }],
@@ -1009,17 +1070,18 @@ async function handleModelTest(req, deps) {
   try {
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        const error = new Error('模型测试超时（30 秒），请稍后重试')
+        const error = new Error(body.capabilities === true ? '模型能力测试超时，请稍后重试' : '模型测试超时（30 秒），请稍后重试')
         reject(error)
         controller.abort(error)
-      }, 30000)
+      }, body.capabilities === true ? 180000 : 30000)
     })
-    await Promise.race([run(), deadline])
-    return { ok: true, elapsedMs: Date.now() - started }
+    const result = await Promise.race([run(), deadline])
+    return result ?? { ok: true, elapsedMs: Date.now() - started }
   } catch (error) {
     return { ok: false, elapsedMs: Date.now() - started, error: message(error) }
   } finally {
     clearTimeout(timer)
+    req.codeartsSignal?.removeEventListener('abort', cancel)
     controller.abort()
   }
 }
@@ -1067,7 +1129,12 @@ async function handleCheckinClaim(req, deps) {
       label: account.label ?? defaultLabel(account.ak),
     }
   } catch (error) {
-    return { ok: false, claimed: false, reason: error?.message ?? String(error) }
+    deps.healthCache.delete(account.id)
+    deps.healthChecks.delete(account.id)
+    const failure = await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败' })
+    return { ok: false, claimed: false, reason: error?.message ?? String(error), ...retryStatus(failure) }
+  } finally {
+    deps.rescheduleDailyCheckin(false)
   }
 }
 
@@ -1086,6 +1153,7 @@ async function handleCheckinClaimAll(req, deps) {
       })
     } catch (error) {
       // An account whose key cannot be exchanged is skipped, not fatal.
+      await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败' })
       credentialFailures.push({ id: account.id, reason: message(error) })
     }
   }
@@ -1094,6 +1162,7 @@ async function handleCheckinClaimAll(req, deps) {
   summary.failures.push(...credentialFailures)
   deps.healthCache.clear()
   deps.healthChecks.clear()
+  deps.rescheduleDailyCheckin(false)
   return { ok: true, summary }
 }
 
@@ -1256,6 +1325,12 @@ function isSameOrigin(req) {
  * it from a browser.
  */
 async function handleRoute(req, res, handler) {
+  const controller = new AbortController()
+  const closed = () => { if (!res.writableEnded) controller.abort() }
+  req.codeartsSignal = controller.signal
+  res.once?.('close', closed)
+  req.once?.('aborted', closed)
+  if (req.aborted) controller.abort()
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   try {
     if (!isLoopback(req)) {
@@ -1281,6 +1356,9 @@ async function handleRoute(req, res, handler) {
   } catch (error) {
     const status = error instanceof HttpError ? error.status : error instanceof InputError ? 400 : 500
     return json(res, status, { ok: false, error: message(error) })
+  } finally {
+    res.removeListener?.('close', closed)
+    req.removeListener?.('aborted', closed)
   }
 }
 

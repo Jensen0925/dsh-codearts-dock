@@ -74,6 +74,47 @@ function adapterWith(chunks: GatewayEvent[], credential = { key:{ ak:'AK', sk:'S
   return { adapter, sent };
 }
 
+function adapterWithPendingAccountSwitch() {
+  const controller = new AbortController();
+  const primary = { key: { ak: 'primary', sk: 'TEST_SK', securityToken: 'PRIMARY_TOKEN' } };
+  const backup = { key: { ak: 'backup', sk: 'TEST_SK', securityToken: 'BACKUP_TOKEN' } };
+  const failure = Object.assign(new Error('账号余额不足'), { status: 402 });
+  const reported: unknown[] = [];
+  const requested: string[] = [];
+  let notifyStarted!: () => void;
+  let resolveBackup!: (value: typeof backup) => void;
+  let rejectBackup!: (error: unknown) => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const pending = new Promise<typeof backup>((resolve, reject) => { resolveBackup = resolve; rejectBackup = reject; });
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => primary },
+    accountPool: {
+      bind: (signal?: AbortSignal) => ({
+        resolve: async () => primary,
+        next: async (error) => {
+          assert.equal(error, failure);
+          notifyStarted();
+          const credential = await pending;
+          signal?.throwIfAborted();
+          return credential;
+        },
+      }),
+    },
+    catalog: fakeCatalog(models),
+    onError: (error) => { reported.push(error); },
+    createClient: (key) => ({
+      heartbeat: async () => true,
+      streamChat: async function* () {
+        requested.push(key.ak);
+        if (key.ak === primary.key.ak) throw failure;
+        yield { text: 'backup response' };
+        yield { finish: 'stop' };
+      },
+    }),
+  });
+  return { adapter, controller, started, resolveBackup: () => resolveBackup(backup), rejectBackup, failure, reported, requested };
+}
+
 // The adapter caches clients behind #client; drive stream with a stubbed one.
 async function collect(adapter: ReturnType<typeof createCodeArtsAdapter>, options: Record<string, unknown>): Promise<StreamChunk[]> {
   const out: StreamChunk[] = [];
@@ -377,6 +418,43 @@ await check('successful streams and user cancellations never notify request fail
   });
   await assert.rejects(collect(cancelledCredential, { provider: PROVIDER_ID, model: 'm1', messages: [] }), { name: 'AbortError' });
   assert.deepEqual(reported, []);
+});
+
+await check('cancelling while backup credentials resolve finishes as aborted without reporting the original failure', async () => {
+  const setup = adapterWithPendingAccountSwitch();
+  const pending = collect(setup.adapter, { provider: PROVIDER_ID, model: 'm1', messages: [], signal: setup.controller.signal });
+  await setup.started;
+  setup.controller.abort();
+  setup.resolveBackup();
+  const out = await pending;
+  assert.deepEqual(finishChunk(out).reason, { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } });
+  assert.equal(out.filter(chunk => chunk.type === 'finish').length, 1);
+  assert.deepEqual(setup.reported, []);
+  assert.deepEqual(setup.requested, ['primary'], 'cancellation must not start a backup model request');
+});
+
+await check('ordinary backup credential failures preserve and report the original upstream error', async () => {
+  const setup = adapterWithPendingAccountSwitch();
+  const pending = collect(setup.adapter, { provider: PROVIDER_ID, model: 'm1', messages: [], signal: setup.controller.signal });
+  await setup.started;
+  setup.rejectBackup(new Error('backup credential exchange unavailable'));
+  const out = await pending;
+  assert.equal(finishChunk(out).reason.kind, 'error');
+  assert.equal(finishChunk(out).reason.failure?.message, setup.failure.message);
+  assert.deepEqual(setup.reported, [setup.failure]);
+  assert.deepEqual(setup.requested, ['primary']);
+});
+
+await check('successfully resolved backup credentials still retry before output', async () => {
+  const setup = adapterWithPendingAccountSwitch();
+  const pending = collect(setup.adapter, { provider: PROVIDER_ID, model: 'm1', messages: [], signal: setup.controller.signal });
+  await setup.started;
+  setup.resolveBackup();
+  const out = await pending;
+  assert.equal(finishChunk(out).reason.kind, 'stop');
+  assert.equal(textDeltas(out).map(chunk => chunk.text).join(''), 'backup response');
+  assert.deepEqual(setup.reported, []);
+  assert.deepEqual(setup.requested, ['primary', 'backup']);
 });
 
 await check('a slow busy heartbeat cannot block starting the model stream', async () => {

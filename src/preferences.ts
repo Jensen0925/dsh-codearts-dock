@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { CONFIG_DIR, configCandidates } from './paths.js'
 
 export class InputError extends Error {}
-export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false })
+export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] })
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (message) => { throw new InputError(message) }
 const safeId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && !['__proto__', 'constructor', 'prototype'].includes(id)
@@ -51,6 +51,15 @@ export function validatePreferences(input) {
   if ('dailyCheckinEnabled' in input) {
     if (typeof input.dailyCheckinEnabled !== 'boolean') fail('dailyCheckinEnabled 必须为布尔值')
     out.dailyCheckinEnabled = input.dailyCheckinEnabled
+  }
+  // New keys: retired accountPoolEnabled/accountPoolMemberIds must never opt users in.
+  if ('accountAutoSwitchEnabled' in input) {
+    if (typeof input.accountAutoSwitchEnabled !== 'boolean') fail('accountAutoSwitchEnabled 必须为布尔值')
+    out.accountAutoSwitchEnabled = input.accountAutoSwitchEnabled
+  }
+  if ('accountPoolIds' in input) {
+    if (!Array.isArray(input.accountPoolIds) || input.accountPoolIds.length > 500 || !input.accountPoolIds.every(safeId)) fail('账号池选择格式不正确')
+    out.accountPoolIds = [...new Set(input.accountPoolIds)]
   }
   // Ignore retired account selection, model pinning and preset fields so old
   // preferences remain readable without carrying those features forward.
@@ -96,6 +105,8 @@ export function portablePreferences(settings) {
   return validatePreferences({
     composerChip: settings.composerChip !== false,
     dailyCheckinEnabled: settings.dailyCheckinEnabled === true,
+    accountAutoSwitchEnabled: settings.accountAutoSwitchEnabled === true,
+    accountPoolIds: settings.accountPoolIds ?? [],
     enabledModelIds: settings.enabledModelIds ?? null, modelOverrides: settings.modelOverrides ?? {},
     refreshIntervalMs: Math.max(60000, Math.min(86400000, Number(settings.refreshIntervalMs) || 300000)),
   })

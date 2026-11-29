@@ -10,7 +10,7 @@ const MAX_READ_BYTES = 256 * 1024
 const MAX_TIMESTAMP = 8_640_000_000_000_000 // Largest timestamp supported by JavaScript Date.
 const ACTIONS = new Set([
   'account.add', 'account.update', 'account.import', 'account.remove',
-  'account.activate', 'account.rename', 'account.export', 'account.check',
+  'account.activate', 'account.autoswitch', 'account.rename', 'account.export', 'account.check',
   'credentials.save', 'credentials.clear', 'models.save', 'models.request', 'models.test',
   'settings.save', 'checkin.enable', 'checkin.disable',
   'checkin.manual', 'checkin.auto', 'catalog.update', 'catalog.refresh',

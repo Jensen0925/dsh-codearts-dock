@@ -24,7 +24,7 @@ const once = process.argv.includes('--once')
 
 const files = readdirSync(new URL('../tests/', import.meta.url)).filter((name) => name.endsWith('.test.ts')).sort()
 const run = (file: string, env: NodeJS.ProcessEnv) =>
-  spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', `tests/${file}`, '--reporter=dot', '--silent=passed-only'], { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } })
+  spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', `tests/${file}`], { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } })
 
 for (const file of files) {
   const result = run(file, {})

@@ -85,7 +85,7 @@ export class GatewayError extends Error {
    * @param {string} [details.code] gateway business code.
    * @param {boolean} [details.retryable] whether a retry could succeed.
    */
-  constructor(message, { status, code, retryable = false } = {}) {
+  constructor(message: string, { status, code, retryable = false }: { status?: number; code?: string; retryable?: boolean } = {}) {
     super(message)
     this.name = 'GatewayError'
     this.status = status

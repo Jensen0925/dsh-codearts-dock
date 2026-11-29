@@ -126,6 +126,63 @@ window.__ModuleLoader__.load({
 
     /** Localisation text, with an English fallback per key. */
     const STRINGS = {
+      'pool.autoSwitch': ['自动切换', 'Automatic switching'],
+      'pool.autoSwitchLabel': ['账号池自动切换', 'Automatic account switching'],
+      'pool.memberCount': ['已入池 {selected} / {total}', '{selected} / {total} in pool'],
+      'pool.member': ['将{name}加入自动切换账号池', 'Include {name} in the automatic account pool'],
+      'pool.autoOff': ['自动切换默认关闭。可先勾选参与账号；未勾选账号仍可手动切换、签到。', 'Automatic switching is off by default. Choose pool members first; manual switching and check-in remain available for every account.'],
+      'pool.autoOn': ['仅使用勾选的账号，池内当前账号优先；仅明确的额度不足或账号级限流触发备用切换。', 'Only checked accounts participate, with the current pool member preferred. Only explicit account credit or account rate limits trigger failover.'],
+      'pool.autoEmpty': ['尚未选择参与账号；请先勾选账号，或关闭自动切换使用当前账号。', 'No pool members selected. Select accounts or turn automatic switching off to use the current account.'],
+      'pool.autoExcluded': ['当前账号未入池，新请求仅从勾选账号中分配；已运行请求保持原账号。', 'The current account is outside the pool. New requests use checked accounts; running requests keep their identity.'],
+      'pool.autoEnvironment': ['环境变量凭证优先；入池选择已保留，暂不参与自动切换。', 'Environment credentials take priority. Pool selection is retained and automatic switching is inactive.'],
+      'pool.autoSaving': ['保存账号池设置…', 'Saving account pool…'],
+      'pool.autoFailed': ['保存账号池设置失败', 'Could not save account pool settings'],
+      'pool.lastSwitch': ['上次自动选择：{from} → {to} · {reason}', 'Last automatic selection: {from} → {to} · {reason}'],
+      'pool.reason.selection': ['当前账号未入池', 'Current account is outside the pool'],
+      'pool.reason.insufficient': ['明确的账号额度不足', 'Explicit account credit limit'],
+      'pool.reason.rate_limited': ['明确的账号级限流', 'Explicit account rate limit'],
+      'pool.unknownAccount': ['原账号', 'Previous account'],
+      'auth.keys': ['AK / SK', 'AK / SK'],
+      'auth.browser': ['浏览器授权 · 待验证', 'Browser authorization · unverified'],
+      'auth.login': ['使用华为云账号登录', 'Sign in with a Huawei Cloud account'],
+      'auth.unverified': ['浏览器授权尚未接通：临时凭证格式与现有网关兼容，但本插件可用的客户端身份、授权许可和续期仍待验证。请继续使用 AK/SK；不会在插件内收集华为云密码。', 'Browser sign-in is not available yet. The credential format is compatible, but client registration, authorization and renewal for this plugin remain unverified. Use AK/SK; this plugin does not collect Huawei Cloud passwords.'],
+      'activity.action.account.autoswitch': ['自动选择备用账号', 'Automatically selected a backup account'],
+      'cap.title': ['逐项测试模型能力', 'Test model capabilities'],
+      'cap.hint': ['采用当前配置草稿，整组固定使用当前账号；正式请求会消耗积分，仅在主动运行时发送。单次通过不保证后续始终可用。', 'Uses the current draft and one fixed current account for the entire group. Running sends real requests and consumes credits. A pass does not guarantee future availability.'],
+      'cap.text': ['文本回复', 'Text response'],
+      'cap.images': ['图片理解', 'Image understanding'],
+      'cap.tools': ['工具调用', 'Tool call'],
+      'cap.tool-result': ['工具结果回传', 'Tool result round-trip'],
+      'cap.thinking': ['思考档位', 'Thinking level'],
+      'cap.dependency': ['依赖工具调用通过；只回传固定测试结果，不执行任意工具。', 'Requires a valid tool call. Returns a fixed test result and executes no arbitrary tools.'],
+      'cap.unsupported': ['目录未声明支持，跳过', 'Not declared in the catalog; skipped'],
+      'cap.draftOff': ['当前草稿已关闭图片输入，跳过', 'Image input is disabled in this draft; skipped'],
+      'cap.run': ['运行所选测试', 'Run selected tests'],
+      'cap.stop': ['停止测试', 'Stop tests'],
+      'cap.close': ['收起', 'Collapse'],
+      'cap.untested': ['未测试', 'Not tested'],
+      'cap.pending': ['等待结果', 'Awaiting result'],
+      'cap.passed': ['通过', 'Passed'],
+      'cap.failed': ['失败', 'Failed'],
+      'cap.skipped': ['跳过', 'Skipped'],
+      'cap.running': ['测试中… 整组账号已固定', 'Testing… account fixed for this group'],
+      'cap.cancelled': ['测试已停止，本次结果未保存。', 'Tests stopped. Results from this run were not saved.'],
+      'cap.summary': ['{passed}/{total} 项通过 · {elapsedMs} ms', '{passed}/{total} passed · {elapsedMs} ms'],
+      'cap.invalid': ['测试响应不完整，请重试', 'Incomplete test response; try again'],
+      'changes.title': ['目录变化：新增 {added} · 移除 {removed} · 调整 {changed}', 'Catalog changes: {added} added · {removed} removed · {changed} changed'],
+      'changes.hint': ['原有勾选与配置草稿保留；新增模型默认不启用。仅比较成功读取的目录，繁忙度不计入能力变化。', 'Existing selection and drafts are preserved; new models start disabled. Only successful catalogs are compared; congestion is excluded.'],
+      'changes.added': ['新增', 'Added'],
+      'changes.removed': ['目录移除', 'Removed from catalog'],
+      'changes.ratio': ['积分倍率', 'Credit multiplier'],
+      'changes.supportsImages': ['图片输入', 'Image input'],
+      'changes.strengths': ['思考档位', 'Thinking levels'],
+      'changes.defaultStrength': ['默认思考档位', 'Default thinking level'],
+      'changes.context': ['上下文', 'Context'],
+      'changes.maxOutput': ['输出上限', 'Output limit'],
+      'changes.name': ['名称', 'Name'],
+      'changes.allowOff': ['可关闭思考', 'Allow thinking off'],
+      'changes.yes': ['支持', 'Supported'],
+      'changes.no': ['不支持', 'Not supported'],
       'time.justNow': ['刚刚', 'Just now'],
       'time.minutesAgo': ['{count} 分钟前', '{count} min ago'],
       'time.hoursAgo': ['{count} 小时前', '{count} hr ago'],
@@ -499,8 +556,9 @@ window.__ModuleLoader__.load({
     }
 
     /** POST JSON to one plugin route. */
-    async function postRoute(path, body) {
+    async function postRoute(path, body, options = {}) {
       const response = await fetch(`${ROUTE}${path}`, {
+        ...options,
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(body ?? {}),
@@ -722,6 +780,21 @@ window.__ModuleLoader__.load({
   border-radius:12px;background:var(--dsw-alias-bg-layer-3,#202126);
   padding:14px 16px;display:flex;flex-direction:column;gap:12px;
 }
+
+.dca-pool-member{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer}
+.dca-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
+.dca-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
+.dca-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-auth-pending{display:flex;flex-direction:column;gap:12px}
+.dca-test-panel{margin-inline-start:22px;border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:12px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.dca-test-item{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);font-size:12px}
+.dca-test-item input{flex:none;margin-top:3px;width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#5686fe)}
+.dca-test-item-main{flex:1;min-width:0}.dca-test-item-reason{font-size:11px;line-height:17px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere;margin-top:4px}
+.dca-test-status{font-size:11px;white-space:nowrap}.dca-test-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dca-catalog-changes{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;padding:10px 12px}
+.dca-catalog-change{font-size:12px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);overflow-wrap:anywhere}
+.dca-checkin-details{font-size:12px}.dca-checkin-detail-item{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);padding-top:9px;display:flex;flex-direction:column;gap:4px}
+@container dca-settings (max-width:420px){.dca-test-panel{margin-inline-start:0}.dca-test-status{white-space:normal;max-width:90px}}
 
 /* ---- account pool rows ------------------------------------------------
    One row per account, two lines each: identity on the first, what the account
@@ -1501,6 +1574,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (hasAccounts !== null) setExpanded(!hasAccounts)
       }, [hasAccounts])
+      const [authMode, setAuthMode] = useState('keys')
       const [showSecret, setShowSecret] = useState(false)
       const [ak, setAk] = useState('')
       const [sk, setSk] = useState('')
@@ -1514,7 +1588,7 @@ window.__ModuleLoader__.load({
       const akInput = useRef(null)
       useEffect(() => {
         if (!updateTarget) return
-        setExpanded(true); setAk(''); setSk('')
+        setExpanded(true); setAuthMode('keys'); setAk(''); setSk('')
         akInput.current?.focus()
       }, [updateTarget])
 
@@ -1603,10 +1677,14 @@ window.__ModuleLoader__.load({
           open: expanded, onToggle: (event) => setExpanded(event.currentTarget.open),
         },
           h('summary', null, t('pool.addTitle')),
+          h('div', { className: 'dca-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') },
+            ...[['keys', 'auth.keys'], ['browser', 'auth.browser']].map(([mode, label]) => h('button', { type: 'button', className: 'dca-btn-xs', 'aria-pressed': authMode === mode, onClick: () => setAuthMode(mode) }, t(label))),
+          ),
+          authMode === 'browser' ? h('div', { className: 'dca-auth-pending' }, h('p', { className: 'dca-hint' }, t('auth.unverified')), h('button', { type: 'button', className: 'dca-btn', disabled: true }, t('auth.login'))) : null,
           updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null,
           h(
             'form',
-            { className: 'dca-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy) void add() } },
+            { className: 'dca-form', hidden: authMode !== 'keys', onSubmit: (event) => { event.preventDefault(); if (!actionBusy) void add() } },
             h(
               'div',
               { className: 'dca-fields' },
@@ -1875,6 +1953,10 @@ window.__ModuleLoader__.load({
       dailyCheckinSaving,
       onDailyCheckinChange,
       onUpdateCredentials,
+      routingPreferences,
+      routingSaving,
+      onRoutingChange,
+      onRetryCheckin,
     }) {
       const [now, setNow] = useState(Date.now)
       const [editingId, setEditingId] = useState(null)
@@ -1888,7 +1970,7 @@ window.__ModuleLoader__.load({
       const busyId = rowAction?.id ?? null
       // `busy` is the KIND ('checkin' | 'test' | null); most checks only care
       // whether anything is running.
-      const anyBusy = dailyCheckinSaving || (busy !== null && busy !== undefined && busy !== false)
+      const anyBusy = routingSaving || dailyCheckinSaving || (busy !== null && busy !== undefined && busy !== false)
       // Something to claim right now? The button is disabled otherwise, so a
       // press that cannot do anything never looks like a broken button.
       const anyClaimable = accounts.some((account) => account.checkin?.claimable)
@@ -1898,8 +1980,15 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dca-pool' },
 
-        h('div', { className: 'dca-pool-head' },
-          h('h2', { className: 'dca-pool-card-title' }, t('pool.title')),
+        h('div', { className: 'dca-pool-card-head' },
+          h('div', { className: 'dca-pool-head' },
+            h('h2', { className: 'dca-pool-card-title' }, t('pool.title')),
+            h('span', { className: 'dca-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(accounts.filter(account => routingPreferences.memberIds.includes(account.id)).length)).replace('{total}', String(accounts.length))),
+          ),
+          h('div', { className: 'dca-pool-auto-control' },
+            h('span', null, t('pool.autoSwitch')),
+            h('button', { type: 'button', className: `dca-switch${routingPreferences.enabled ? ' dca-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dca-pool-routing-hint', disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange({ accountAutoSwitchEnabled: !routingPreferences.enabled }) }),
+          ),
         ),
 
         h('div', { className: 'dca-pool-modebar' },
@@ -1939,6 +2028,10 @@ window.__ModuleLoader__.load({
           }, busy === 'test' ? t('account.testing') : t('account.test')) : null,
         ) : null,
 
+        h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !routingPreferences.memberIds.length ? ' dca-msg-warn' : ''}`, role: 'status' },
+          routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !routingPreferences.enabled ? t('pool.autoOff') : !accounts.some(account => routingPreferences.memberIds.includes(account.id)) ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')),
+        pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dca-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null,
+
         accounts.length === 0
           ? h('p', { className: 'dca-hint' }, t('pool.empty'))
           : h(
@@ -1961,6 +2054,7 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'dca-pool-account-row' },
+                      h('input', { type: 'checkbox', className: 'dca-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null, 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dca-pool-routing-hint', onChange: (event) => onRoutingChange({ accountPoolIds: event.target.checked ? [...new Set([...routingPreferences.memberIds, account.id])] : routingPreferences.memberIds.filter(id => id !== account.id) }) }),
                       account.active ? h('span', { className: 'dca-current-tag' }, t('pool.current')) : null,
                       h('b', { className: 'dca-pool-account-name' }, account.label),
                       h('button', {
@@ -2092,6 +2186,12 @@ window.__ModuleLoader__.load({
       const preferencesPending = useRef(false)
       const [dailyCheckinEnabled, setDailyCheckinEnabled] = useState(status?.settings?.dailyCheckinEnabled === true)
       const [dailyCheckinSaving, setDailyCheckinSaving] = useState(false)
+      const [routingPreferences, setRoutingPreferences] = useState(() => ({ enabled: (status?.settings?.accountAutoSwitchEnabled ?? pool?.routing?.enabled) === true, memberIds: status?.settings?.accountPoolIds ?? pool?.routing?.memberIds ?? [] }))
+      const [routingSaving, setRoutingSaving] = useState(false)
+      useEffect(() => {
+        if (!preferencesPending.current) setRoutingPreferences({ enabled: (status?.settings?.accountAutoSwitchEnabled ?? pool?.routing?.enabled) === true, memberIds: status?.settings?.accountPoolIds ?? pool?.routing?.memberIds ?? [] })
+      }, [status?.settings?.accountAutoSwitchEnabled, status?.settings?.accountPoolIds, pool?.routing?.enabled, pool?.routing?.memberIds])
+
 
       useEffect(() => {
         setDailyCheckinEnabled(status?.settings?.dailyCheckinEnabled === true)
@@ -2226,6 +2326,19 @@ window.__ModuleLoader__.load({
         }
       }, [dailyCheckinEnabled, reload, report])
 
+      const changeRouting = useCallback(async (patch) => {
+        if (preferencesPending.current) return
+        preferencesPending.current = true; setRoutingSaving(true)
+        try {
+          const result = await postRoute('/preferences/save', patch)
+          const preferences = result.preferences
+          if (!result.ok || typeof preferences?.accountAutoSwitchEnabled !== 'boolean' || !Array.isArray(preferences.accountPoolIds)) throw new Error(result.error ?? t('pool.autoFailed'))
+          setRoutingPreferences({ enabled: preferences.accountAutoSwitchEnabled, memberIds: preferences.accountPoolIds })
+          await reload()
+        } catch (error) { report({ kind: 'error', text: `${t('pool.autoFailed')}：${error.message}` }) }
+        finally { preferencesPending.current = false; setRoutingSaving(false) }
+      }, [reload, report])
+
       const test = useCallback(async () => {
         setBusy('test')
         setNotice(null)
@@ -2290,6 +2403,7 @@ window.__ModuleLoader__.load({
           busy,
           dailyCheckinEnabled,
           dailyCheckinSaving,
+          routingPreferences, routingSaving, onRoutingChange: changeRouting,
           onActivate: activate,
           onRename: rename,
           onRemove: remove,
@@ -2303,7 +2417,7 @@ window.__ModuleLoader__.load({
         h(AccountTools, {
           onChanged, onResult: report, hasAccounts: pool ? accounts.length > 0 : null, updateTarget,
           onExport: doExport, exportBusy: busy === 'export',
-          disabled: busy !== null || rowAction !== null || dailyCheckinSaving,
+          disabled: busy !== null || rowAction !== null || dailyCheckinSaving || routingSaving,
         }),
       )
     }
@@ -2352,6 +2466,96 @@ window.__ModuleLoader__.load({
       return override
     }
 
+    function capabilityItems(model, override) {
+      const images = (model.declaredImages ?? model.supportsImages) === true && (override.images ?? model.supportsImages) === true
+      return [
+        { key: 'text', label: t('cap.text'), supported: true },
+        { key: 'images', label: t('cap.images'), supported: images, reason: (model.declaredImages ?? model.supportsImages) !== true ? t('cap.unsupported') : t('cap.draftOff') },
+        { key: 'tools', label: t('cap.tools'), supported: true },
+        { key: 'tool-result', label: t('cap.tool-result'), supported: true, reason: t('cap.dependency') },
+        ...(model.strengths?.length ? model.strengths.map(level => ({ key: `thinking:${level}`, label: `${t('cap.thinking')} · ${level}`, supported: true })) : [{ key: 'thinking', label: t('cap.thinking'), supported: false, reason: t('cap.unsupported') }]),
+      ]
+    }
+
+    function ModelCapabilityTests({ model, override, disabled, onResult, onRunning, onClose }) {
+      const items = capabilityItems(model, override)
+      const [selected, setSelected] = useState(() => items.filter(item => item.supported).map(item => item.key))
+      const [results, setResults] = useState([])
+      const [running, setRunning] = useState(false)
+      const [notice, setNotice] = useState('')
+      const request = useRef<AbortController | null>(null)
+      const configurationKey = JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths])
+      useEffect(() => {
+        setResults([]); setNotice('')
+        setSelected(current => current.filter(key => items.some(item => item.key === key && item.supported)))
+      }, [configurationKey])
+      useEffect(() => () => { request.current?.abort() }, [])
+      const stop = () => {
+        request.current?.abort(); request.current = null
+        setRunning(false); onRunning(false); setNotice(t('cap.cancelled'))
+      }
+      const run = async () => {
+        if (request.current || disabled) return
+        const keys = selected.filter(key => items.some(item => item.key === key && item.supported))
+        if (!keys.length) return
+        const controller = new AbortController()
+        request.current = controller; setRunning(true); onRunning(true); setResults([]); setNotice('')
+        try {
+          const result = await postRoute('/models/test', { modelId: model.id, overrides: override, capabilities: true, items: keys }, { signal: controller.signal })
+          if (request.current !== controller || controller.signal.aborted) return
+          if (!Array.isArray(result.results)) throw new Error(result.error ?? t('cap.invalid'))
+          const replies = result.results.filter(item => item && typeof item.key === 'string' && ['passed', 'failed', 'skipped'].includes(item.status))
+          setResults(replies)
+          const elapsedMs = Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : 0
+          const summary = t('cap.summary').replace('{passed}', String(replies.filter(item => item.status === 'passed').length)).replace('{total}', String(replies.length)).replace('{elapsedMs}', String(elapsedMs))
+          setNotice(summary); onResult({ ok: result.ok === true, elapsedMs, results: replies })
+          creditsChanged()
+        } catch (error) {
+          if (request.current === controller && !controller.signal.aborted) setNotice(`${t('models.testFailed')}：${error.message}`)
+        } finally {
+          if (request.current === controller) { request.current = null; setRunning(false); onRunning(false) }
+        }
+      }
+      return h('section', { className: 'dca-test-panel', 'aria-label': `${t('cap.title')} — ${model.name}`, 'aria-busy': running },
+        h('div', { className: 'dca-pool-card-head' }, h('h3', { className: 'dca-subtitle' }, t('cap.title')), h('button', { type: 'button', className: 'dca-btn-xs', onClick: () => { if (request.current) stop(); onClose() } }, t('cap.close'))),
+        h('p', { className: 'dca-hint' }, t('cap.hint')),
+        h('div', null, ...items.map(item => {
+          const result = results.find(entry => entry.key === item.key)
+          const status = result?.status ?? (!item.supported ? 'skipped' : running && selected.includes(item.key) ? 'pending' : 'untested')
+          return h('div', { key: item.key, className: 'dca-test-item' },
+            h('input', { type: 'checkbox', 'data-capability-key': item.key, 'aria-label': `${t('models.test')} — ${item.label}`, checked: item.supported && selected.includes(item.key), disabled: running || !item.supported || disabled,
+              onChange: event => setSelected(current => {
+                const next = new Set(current)
+                if (event.target.checked) { next.add(item.key); if (item.key === 'tool-result') next.add('tools') }
+                else { next.delete(item.key); if (item.key === 'tools') next.delete('tool-result') }
+                return [...next]
+              }) }),
+            h('div', { className: 'dca-test-item-main' }, h('span', null, item.label), (result?.reason || item.reason) ? h('p', { className: 'dca-test-item-reason' }, result?.reason || item.reason) : null),
+            h('span', { className: `dca-test-status${status === 'passed' ? ' dca-msg-ok' : status === 'failed' ? ' dca-msg-error' : ' dca-hint'}` }, t(`cap.${status}`)),
+          )
+        })),
+        h('div', { className: 'dca-test-actions' },
+          h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, running ? t('cap.running') : notice || t('models.testHint')),
+          running ? h('button', { type: 'button', className: 'dca-btn', onClick: stop }, t('cap.stop')) : h('button', { type: 'button', className: 'dca-btn dca-btn-primary', disabled: disabled || !selected.length, onClick: run }, t('cap.run')),
+        ),
+      )
+    }
+
+    function CatalogChanges({ changes }) {
+      if (!changes?.hasChanges) return null
+      const added = changes.added ?? [], removed = changes.removed ?? [], changed = changes.changed ?? []
+      const value = item => item === null || item === undefined ? '—' : typeof item === 'boolean' ? t(item ? 'changes.yes' : 'changes.no') : Array.isArray(item) ? item.join(' / ') || '—' : String(item)
+      return h('details', { className: 'dca-details dca-catalog-changes' },
+        h('summary', null, t('changes.title').replace('{added}', String(added.length)).replace('{removed}', String(removed.length)).replace('{changed}', String(changed.length)), changes.at ? ` · ${formatTime(changes.at)}` : ''),
+        h('div', { className: 'dca-details-body' },
+          h('p', { className: 'dca-hint' }, t('changes.hint')),
+          ...added.map(model => h('p', { key: `add:${model.id}`, className: 'dca-catalog-change' }, `${t('changes.added')} · ${model.name}`)),
+          ...removed.map(model => h('p', { key: `remove:${model.id}`, className: 'dca-catalog-change' }, `${t('changes.removed')} · ${model.name}`)),
+          ...changed.map(model => h('div', { key: `change:${model.id}`, className: 'dca-catalog-change' }, h('b', null, model.name), ...(model.fields ?? []).map(field => h('p', { key: field.field, className: 'dca-hint' }, `${t(`changes.${field.field}`)}：${value(field.before)} → ${value(field.after)}`)))),
+        ),
+      )
+    }
+
     function ModelsTab({ models, onRefresh, onSaved }) {
       const [busy, setBusy] = useState(null)
       const [query, setQuery] = useState('')
@@ -2364,7 +2568,7 @@ window.__ModuleLoader__.load({
       const [enabledIds, setEnabledIds] = useState(null)
       const [overrides, setOverrides] = useState({})
       const [testResults, setTestResults] = useState({})
-      const testPending = useRef(false)
+      const [capabilityId, setCapabilityId] = useState(null)
 
       const list = models?.models ?? []
       const selectionIsDefault = models?.enabledIds === null || models?.enabledIds === undefined
@@ -2464,28 +2668,6 @@ window.__ModuleLoader__.load({
         }
       }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault])
 
-      const testModel = useCallback(async (model) => {
-        if (testPending.current || busy !== null) return
-        const override = normalizeModelOverride(model, overrides[model.id])
-        testPending.current = true
-        setBusy(`test:${model.id}`)
-        setTestResults((current) => ({ ...current, [model.id]: null }))
-        try {
-          const result = await postRoute('/models/test', { modelId: model.id, overrides: override })
-          const elapsedMs = Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : null
-          setTestResults((current) => ({ ...current, [model.id]: result.ok && elapsedMs !== null
-            ? { ok: true, elapsedMs }
-            : { ok: false, error: result.error ?? t('models.testFailed') },
-          }))
-          creditsChanged()
-        } catch (error) {
-          setTestResults((current) => ({ ...current, [model.id]: { ok: false, error: error.message } }))
-        } finally {
-          testPending.current = false
-          setBusy(null)
-        }
-      }, [busy, overrides])
-
       const discard = useCallback(() => {
         setEnabledIds(null)
         setOverrides({})
@@ -2542,6 +2724,7 @@ window.__ModuleLoader__.load({
           h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`),
         ),
         h('p', { className: 'dca-hint' }, t('models.saveHint')),
+        h(CatalogChanges, { changes: models.changes }),
         h('div', { className: 'dca-toolbar' },
           h('input', {
             type: 'search', className: 'dca-input dca-search', value: query,
@@ -2757,15 +2940,16 @@ window.__ModuleLoader__.load({
                         'aria-label': `${t('models.test')} — ${model.name}`,
                         title: t('models.testHint'),
                         disabled: busy !== null,
-                        onClick: () => testModel(model),
+                        onClick: () => { if (busy === null) setCapabilityId(current => current === model.id ? null : model.id) },
                       }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')),
                     ),
                     testResult ? h('p', {
                       className: `dca-model-feedback dca-msg-${testResult.ok ? 'ok' : 'error'}`,
                       role: testResult.ok ? 'status' : 'alert',
                     }, testResult.ok
-                      ? t('models.testSuccess').replace('{elapsedMs}', testResult.elapsedMs)
-                      : `${t('models.testFailed')}：${testResult.error}`) : null,
+                      ? testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : t('models.testSuccess').replace('{elapsedMs}', testResult.elapsedMs)
+                      : testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : `${t('models.testFailed')}：${testResult.error}`) : null,
+                    capabilityId === model.id ? h(ModelCapabilityTests, { key: model.id, model, override, disabled: busy !== null && busy !== `test:${model.id}`, onRunning: running => setBusy(running ? `test:${model.id}` : null), onResult: result => setTestResults(current => ({ ...current, [model.id]: result })), onClose: () => { setBusy(null); setCapabilityId(null) } }) : null,
                   )
                 }),
               ),

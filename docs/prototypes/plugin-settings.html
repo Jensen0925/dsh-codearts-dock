@@ -1,0 +1,966 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>码道驿站 · 插件设置增量预览</title>
+  <style>
+
+:root{--dsw-alias-label-primary:#111215;--dsw-alias-label-secondary:#646971;--dsw-alias-label-tertiary:#858a93;--dsw-alias-border-l2:#dedfe3;--dsw-alias-border-l1:#ededf0;--dsw-alias-bg-base:#fff;--dsw-alias-bg-l1:#fff;--dsw-alias-bg-layer-1:#f6f7f8;--dsw-alias-bg-layer-2:#fff;--dsw-alias-bg-layer-3:#fff;--dsw-alias-bg-overlay:#fff;--dsw-alias-brand-primary:#5686fe;--dsw-alias-state-success-primary:#24a950;--dsw-alias-state-warn-primary:#b57b20;--dsw-alias-state-error-primary:#dc4545;--surface:var(--dsw-alias-bg-layer-3);--subtle:var(--dsw-alias-bg-layer-1);--ink:var(--dsw-alias-label-primary);--muted:var(--dsw-alias-label-tertiary);--line:var(--dsw-alias-border-l1);--strong-line:var(--dsw-alias-border-l2);--accent:var(--dsw-alias-brand-primary);--accent-soft:rgba(86,134,254,.07);--green:var(--dsw-alias-state-success-primary);--green-soft:rgba(63,185,80,.07);--amber:var(--dsw-alias-state-warn-primary);--amber-soft:rgba(210,153,34,.07);--red:var(--dsw-alias-state-error-primary);--red-soft:rgba(229,83,75,.07);--blue:var(--accent);--blue-soft:var(--accent-soft);--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--shadow:0 12px 40px #0002;color-scheme:light}
+:root[data-theme=dark]{--dsw-alias-label-primary:#e6e6e6;--dsw-alias-label-secondary:#b6b8be;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#36373b;--dsw-alias-border-l1:#2c2d31;--dsw-alias-bg-base:#1c1d21;--dsw-alias-bg-l1:#1c1d21;--dsw-alias-bg-layer-1:#1c1d21;--dsw-alias-bg-layer-2:#24262c;--dsw-alias-bg-layer-3:#202126;--dsw-alias-bg-overlay:#26282e;--dsw-alias-state-success-primary:#3fb950;--dsw-alias-state-warn-primary:#e8b34b;--dsw-alias-state-error-primary:#e5534b;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--subtle);color:var(--ink);font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}body:has(dialog[open]){overflow:hidden}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button{background:transparent}h1,h2,h3,p{margin:0}h2{font-size:16px;font-weight:500}h3{font-size:13px;font-weight:600}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}svg{width:16px;height:16px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}.hidden,[hidden]{display:none!important}.muted{color:var(--muted)}.mono{font-family:var(--mono);font-size:11px}.flex{display:flex;align-items:center;gap:8px}.wrap{flex-wrap:wrap}.between{display:flex;justify-content:space-between;align-items:center;gap:12px}.stack{display:flex;flex-direction:column;gap:4px}.dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:currentColor}.sep{height:14px;width:1px;background:var(--strong-line)}.icon{width:15px;height:15px}.nowrap{white-space:nowrap}
+.review-bar{max-width:1000px;margin:auto;padding:12px 22px;display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--muted);font-size:11px;flex-wrap:wrap}.review-bar strong{font-weight:500;color:var(--ink)}.review-controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.review-controls .btn{font-size:11px;padding:3px 10px;min-height:28px}.preview-shell{width:calc(100% - 40px);max-width:960px;margin:0 auto 32px;padding:22px 24px 25px;background:var(--dsw-alias-bg-base);border:1px solid var(--strong-line);border-radius:12px;min-width:0}.preview-shell main{display:flex;flex-direction:column;gap:18px}.preview-shell .dca-brand-icon{width:72px;height:72px;border-radius:14px}.preview-shell .dca-brand-actions{gap:12px}.page-foot{font-size:11px;color:var(--muted);border-top:1px solid var(--line);padding-top:14px}.page-foot .flex{gap:5px}.page-foot svg{width:12px;height:12px}.page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}.page-head p{margin-top:5px;font-size:12px;color:var(--muted)}.page-head-actions{display:flex;align-items:center;gap:8px}.dca-tab .icon{width:15px;height:15px}.new-label{font-size:10px;color:var(--accent);font-weight:400;border:1px solid #5686fe55;background:var(--accent-soft);border-radius:5px;padding:0 5px;line-height:17px}
+.btn{box-sizing:border-box;appearance:none;font:inherit;font-size:13px;line-height:20px;font-weight:500;padding:5px 14px;border-radius:8px;min-height:32px;cursor:pointer;white-space:nowrap;border:1px solid var(--strong-line);background:var(--surface);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;gap:6px}.btn:hover:not(:disabled){border-color:var(--muted)}.btn.primary{background:var(--ink);border-color:var(--ink);color:var(--dsw-alias-bg-base)}.btn.small{font-size:12px;min-height:26px;padding:3px 10px}.btn.ghost{background:transparent}.btn.text{border:0;background:transparent;padding:0;min-height:auto;color:var(--accent);font-size:12px}.btn.danger{color:var(--red)}.btn svg{width:13px;height:13px}.icon-btn{width:26px;height:26px;border:0;display:grid;place-items:center;border-radius:6px;color:var(--muted);padding:0}.icon-btn:hover{background:var(--subtle)}.select,.input{border:1px solid var(--strong-line);border-radius:6px;padding:4px 8px;background:var(--dsw-alias-bg-l1);font:12px/20px var(--mono);min-height:30px;max-width:100%}.input{width:100%}.select.full{width:100%}.form-label{display:block;margin:14px 0 5px;font-size:12px}.form-hint,.setting-note{font-size:12px;color:var(--muted);line-height:1.6;margin-top:7px}.setting-label{font-size:12px;display:block;margin-bottom:7px}.setting-separator{height:1px;background:var(--line);margin:16px 0}.segmented{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--strong-line);border-radius:9px}.segmented button{border:0;border-radius:6px;padding:3px 10px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px}.segmented button[aria-pressed=true]{background:var(--ink);color:var(--dsw-alias-bg-base)}input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px;flex:none;margin:0}.switch{appearance:none;position:relative;flex:none;width:38px;height:22px;padding:0;border:0;border-radius:999px;background:var(--strong-line)}.switch::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:white;box-shadow:0 1px 3px #0003;transition:transform .18s}.switch[aria-checked=true]{background:var(--accent)}.switch[aria-checked=true]::after{transform:translateX(16px)}.badge{display:inline-flex;align-items:center;gap:4px;border-radius:6px;border:1px solid var(--strong-line);padding:1px 7px;line-height:17px;font-size:11px;color:var(--muted);white-space:nowrap}.badge svg{width:11px;height:11px}.badge.green{color:var(--green);border-color:color-mix(in srgb,var(--green) 35%,transparent);background:var(--green-soft)}.badge.amber{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 35%,transparent);background:var(--amber-soft)}.badge.red{color:var(--red);border-color:color-mix(in srgb,var(--red) 35%,transparent);background:var(--red-soft)}.badge.accent,.badge.blue{color:var(--accent);border-color:#5686fe55;background:var(--accent-soft)}.notice{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid var(--strong-line);border-radius:8px;font-size:12px}.notice p{color:var(--muted);font-size:12px;line-height:18px;margin-top:3px}.notice>svg{color:var(--accent);margin-top:2px}.notice .btn{margin-left:auto;align-self:center}.notice.warning{background:var(--amber-soft)}.notice.warning>svg{color:var(--amber)}.notice.success{background:var(--green-soft)}.notice.success>svg{color:var(--green)}
+.demo-menu{position:relative}.demo-menu summary{list-style:none;cursor:pointer}.demo-menu summary::-webkit-details-marker{display:none}.demo-popover{position:absolute;right:0;top:calc(100% + 6px);width:270px;max-height:70vh;overflow:auto;padding:6px;border:1px solid var(--strong-line);background:var(--surface);border-radius:9px;box-shadow:var(--shadow);z-index:50}.demo-popover .demo-caption{font-size:11px;padding:6px 9px 9px;border-bottom:1px solid var(--line)}.demo-popover button{display:flex;flex-direction:column;gap:2px;width:100%;border:0;padding:8px 9px;border-radius:5px;text-align:left;font-size:12px}.demo-popover button:hover{background:var(--subtle)}.demo-popover small{font-size:11px;color:var(--muted)}
+.routing-option{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.routing-option+.routing-option{border-top:1px solid var(--line);padding-top:12px}.routing-control{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.routing-control label{font-size:12px;color:var(--dsw-alias-label-secondary)}.routing-option .select{font-family:inherit}.routing-note{font-size:12px;color:var(--muted);margin-top:7px}.routing-detail{font-size:12px;color:var(--muted);margin-top:7px}.routing-detail summary{cursor:pointer}.routing-detail p{margin-top:8px;line-height:1.8}.pool-meta{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:7px;flex-wrap:wrap}.pool-meta .capacity{color:var(--dsw-alias-label-secondary)}.pool-checkin{padding:0;border:0;background:transparent}.pool-checkin .badge{font-size:12px;border-radius:999px}.dca-pool-probe-cell{cursor:pointer}.credit-meta{font-size:11px;color:var(--muted)}.dca-pool-actions .btn{font-size:12px}.request-list{margin-top:9px;border:1px solid var(--strong-line);border-radius:9px;overflow:hidden}.request{display:grid;grid-template-columns:minmax(0,1fr) 112px 100px 42px;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:12px}.request:first-child{border-top:0}.request.waiting{background:var(--amber-soft)}.request-name{font-weight:500;display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.request-name svg{width:13px;height:13px;color:var(--muted)}.request-detail{font-size:11px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}.request-owner{font-size:11px;color:var(--muted)}.request-owner svg{width:11px;height:11px}.request-state{font-size:11px;color:var(--green);display:flex;align-items:center;gap:5px}.request-state.waiting{color:var(--amber)}.request .btn{justify-self:end}.queue-empty{padding:18px 12px;color:var(--muted);font-size:12px;text-align:center}.queue-caption{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px}.queue-caption .btn{font-size:11px}
+.inline-panel{margin-top:0;border:1px solid var(--strong-line);border-radius:9px;padding:14px;background:var(--surface);min-width:0}.inline-test{margin:2px 0 0 22px;min-width:0;border-top:1px solid var(--line);padding-top:10px}.inline-panel .overlay-head,.inline-test .overlay-head{padding:0 0 10px;border-bottom:1px solid var(--line)}.inline-panel .overlay-head h2,.inline-test .overlay-head h2{font-size:14px;font-weight:500}.inline-panel .eyebrow,.inline-test .eyebrow{display:none}.inline-panel .overlay-head p,.inline-test .overlay-head p{font-size:12px}.inline-panel .overlay-content,.inline-test .overlay-content{padding:12px 0;overflow:visible}.inline-panel .overlay-foot,.inline-test .overlay-foot{padding:10px 0 0;background:transparent;flex-wrap:wrap;gap:10px}.inline-panel .overlay-foot p,.inline-test .overlay-foot p{font-size:11px}.inline-test .test-item{padding:12px 0}.inline-test .test-item-detail{font-size:11px}.inline-test .notice{margin-bottom:12px}.inline-test .test-info{margin-bottom:12px;gap:6px}.inline-test .test-summary{margin-top:10px}.inline-test .test-status{font-size:11px}.inline-test .progress-track{height:3px;margin-top:10px}.inline-test .select{font-family:inherit}.inline-test .overlay-foot .btn{font-size:12px}.inline-test .test-item-title{font-size:12px}.diff-inline{border:1px solid var(--strong-line);border-radius:8px;padding:10px 12px}.diff-inline summary{color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer}.diff-inline .diff-item{padding:12px 0}.diff-inline .diff-item p{font-size:12px}.diff-inline .new-value{font-weight:500}.diff-inline .diff-values{font-size:12px}.prototype-model-context{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}.prototype-model-context .select{min-height:24px;padding:1px 6px;background:var(--subtle);border:0;font-family:inherit;max-width:180px}.model-strength{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}.model-strength .select{padding:1px 6px;min-height:24px;background:var(--subtle);border:0;font-family:inherit}.model-result{margin-left:auto;font-size:11px;color:var(--green)}.dca-model .dca-model-feedback{margin:0;padding-left:22px}.dca-model-flag input{accent-color:var(--ink)}.prototype-filter-label{display:flex;align-items:center;gap:7px;font-size:12px}.new-model-controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.prototype-catalog-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.preview-shell .dca-model-actions{bottom:0;background:var(--dsw-alias-bg-base)}.preview-shell .dca-tabs{z-index:5;background:var(--dsw-alias-bg-base)}.proto-save-message{font-size:12px;color:var(--dsw-alias-label-secondary)}.empty-result{padding:24px;text-align:center;color:var(--muted)}.diag-row{display:flex;justify-content:space-between;gap:16px;padding:8px 12px;font-size:12px;border-top:1px solid var(--line)}.diag-row:first-child{border-top:0}.log-preview{font:11px/18px var(--mono);padding:10px;border:1px solid var(--strong-line);border-radius:8px;background:var(--subtle);white-space:pre-wrap;overflow-wrap:anywhere}.mini-heading{font-size:13px;font-weight:600}.test-status.pass{color:var(--green)}.test-status.fail{color:var(--red)}
+@container dca-settings (max-width:640px){.preview-shell .dca-brand-main{gap:12px}.new-model-controls{margin-left:22px}.request{grid-template-columns:minmax(0,1fr) 92px 90px 36px;gap:7px}.inline-test{margin-left:0}.dca-model-tools .btn{font-size:12px}.preview-shell .dca-brand-encourage{display:none}}
+@container dca-settings (max-width:420px){.request{grid-template-columns:minmax(0,1fr) 85px 34px}.request-owner{grid-column:1;grid-row:auto}.request-state{grid-column:2;grid-row:1 / 3}.request .btn,.request>.mono{grid-column:3;grid-row:1 / 3}.request-detail{font-size:10px}.request-name svg{display:none}.request-owner{font-size:10px}.request-state{font-size:10px}.request-list{margin-top:8px}.routing-option{align-items:flex-start}.routing-control{gap:7px}.inline-panel{padding:12px}.inline-test .overlay-foot{align-items:flex-start}.new-model-controls{gap:7px}.dca-pool-probe .pool-meta{font-size:10px}.dca-model-details{padding-left:22px}.prototype-catalog-tools{gap:7px}.prototype-model-context .select{max-width:140px}.notice{flex-wrap:wrap}.notice .btn{margin-left:23px}.dca-pool-modebar-note{font-size:12px}}
+@media(max-width:640px){.review-bar{padding:10px 14px;gap:8px}.review-bar>span{font-size:10px}.review-controls{gap:8px}.preview-shell{width:100%;margin-bottom:0;padding:16px;border-radius:0;border-left:0;border-right:0}.review-controls .select{font-family:inherit;min-height:26px;font-size:11px;padding:2px 5px}.overlay{max-width:calc(100vw - 24px)}.overlay-head,.overlay-content,.overlay-foot{padding-left:18px;padding-right:18px}.preview-shell .dca-brand-actions{gap:6px}.preview-shell .dca-brand-icon{width:48px;height:48px;border-radius:11px}.preview-shell .dca-brand-main{gap:10px}.preview-shell .dca-brand-version{font-size:10px;padding:2px 7px}.toast{left:50%;width:max-content;max-width:calc(100vw - 24px);font-size:12px}.toast p{font-size:11px}}
+
+/* Existing plugin stylesheet, copied from src/client.ts without redesign. */
+
+/* The app ships no global reset, so a padded, bordered element with width:100%
+   overflows its container by exactly its padding plus border. Every box here
+   opts in explicitly. */
+.dca-page,.dca-page *{box-sizing:border-box}
+
+/* ---- shared shell ------------------------------------------------------ */
+.dca-page,.dca-chip{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+.dca-settings{container:dca-settings / inline-size;width:100%;min-width:0;max-width:100%}
+.dca-page{min-width:0;max-width:100%;display:flex;flex-direction:column;gap:18px;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;line-height:1.6}
+.dca-head{display:flex;flex-direction:column;gap:4px}
+.dca-title{margin:0;font-size:16px;font-weight:500;line-height:24px}
+.dca-hint{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dca-brand{display:flex;align-items:center;justify-content:space-between;gap:18px;min-width:0;padding:8px 0 10px}
+.dca-brand-main{display:flex;align-items:center;gap:18px;min-width:0}
+.dca-brand-icon{display:block;width:72px;height:72px;flex:none;object-fit:cover;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:16px}
+.dca-brand-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dca-brand-title{margin:0;font-size:20px;font-weight:650;line-height:1.4;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dca-brand-subtitle{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dca-brand-actions{display:flex;align-items:center;gap:20px;flex:none}
+.dca-brand-encourage{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;font-weight:500;text-decoration:none;white-space:nowrap}
+.dca-brand-encourage:hover{text-decoration:underline}
+.dca-brand-star{font-size:14px;line-height:1;color:#f5b942}
+.dca-brand-version{padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;color:var(--dsw-alias-label-secondary,#b6b8be);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:18px;white-space:nowrap}
+.dca-card{
+  box-sizing:border-box;
+  border:1px solid var(--dsw-alias-border-l2,#36373b);
+  border-radius:12px;background:var(--dsw-alias-bg-layer-3,#202126);
+  padding:14px 16px;display:flex;flex-direction:column;gap:12px;
+}
+
+/* ---- account pool rows ------------------------------------------------
+   One row per account, two lines each: identity on the first, what the account
+   can do right now on the second. The reference lays its pool out this way, so
+   a long account name never pushes the figures out of alignment. */
+.dca-pool-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.dca-pool-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dca-pool-card-title{margin:0;font-size:15px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dca-pool-actions-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-pool-modebar{display:flex;flex-direction:column;padding:12px 14px;gap:8px;border:1px solid rgba(86,134,254,.36);border-radius:12px;background:linear-gradient(180deg,rgba(86,134,254,.10),rgba(86,134,254,.02)),var(--dsw-alias-bg-layer-2,#24262c)}
+.dca-pool-modebar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dca-pool-modebar-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dca-pool-modebar-note{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-pool-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-account-tools{display:flex;flex-direction:column;gap:10px}
+.dca-account-tools-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px dashed var(--dsw-alias-border-l2,#3a3d45);border-radius:12px;padding:6px 10px}
+.dca-add-tools:not([open]){display:none}
+.dca-add-tools>summary{display:none}
+.dca-switch{
+  appearance:none;position:relative;flex:none;width:38px;height:22px;margin:0;padding:0;
+  border:0;border-radius:999px;background:var(--dsw-alias-border-l2,#3a3d45);cursor:pointer;
+  transition:background .18s;
+}
+.dca-switch::after{
+  content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);
+  transition:transform .18s;
+}
+.dca-switch-on{background:var(--dsw-alias-brand-primary,#5686fe)}
+.dca-switch-on::after{transform:translateX(16px)}
+.dca-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dca-switch:disabled{cursor:default;opacity:.4}
+.dca-pool-account-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.dca-pool-account-name{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.dca-account-name-dialog{
+  box-sizing:border-box;width:400px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);
+  padding:24px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:12px;
+  background:var(--dsw-alias-bg-overlay,#26282e);color:var(--dsw-alias-label-primary,#e6e6e6);
+  box-shadow:0 16px 48px rgba(0,0,0,.24);font:inherit;
+}
+.dca-account-name-dialog::backdrop{background:rgba(0,0,0,.45)}
+.dca-account-name-form{display:flex;flex-direction:column;gap:20px}
+.dca-account-name-title{margin:0;font-size:16px;line-height:24px;font-weight:600}
+.dca-account-name-field{display:flex;flex-direction:column;gap:8px;font-size:13px}
+.dca-account-name-dialog .dca-account-name-input{box-sizing:border-box;width:100%;min-width:0;font-family:inherit}
+.dca-account-name-actions{display:flex;justify-content:flex-end;gap:8px}
+.dca-pool-switching{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-pool-probe{
+  grid-area:probe;
+  display:flex;align-items:center;gap:7px 12px;flex-wrap:wrap;
+  font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999);
+  min-width:0;overflow-wrap:anywhere;
+}
+/* The check-in status spans both text rows of its column: a "1/2 个活动已签"
+   line would otherwise sit on the probe row while its header sits on the name
+   row. */
+.dca-pool-probe-cell{grid-area:checkin;min-width:0;align-self:center;justify-self:start;text-align:left}
+.dca-checkin-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border:1px solid transparent;border-radius:999px;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap}
+.dca-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.3);background:rgba(63,185,80,.08)}
+.dca-checkin-pending,.dca-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b);border-color:rgba(210,153,34,.34);background:rgba(210,153,34,.08)}
+.dca-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b);border-color:rgba(229,83,75,.3);background:rgba(229,83,75,.08)}
+.dca-checkin-none,.dca-checkin-unknown{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+.dca-pool-probe-main{
+  display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;
+  font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999);
+  min-width:0;overflow-wrap:anywhere;
+}
+.dca-pool-credits-row{
+  grid-area:credits;align-self:center;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 6px;
+  justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
+  display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;
+  justify-content:flex-end;gap:2px 6px;min-width:0;
+  justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
+}
+.dca-pool-credit-label{font-size:12px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
+/* The chip gets its own line rather than sharing the amount's, so the figures
+   stay flush right. */
+.dca-pool-credits-row .dca-tag-row{
+  /* Forced onto its own line: flex-wrap alone only wraps when the row is full,
+     and a short balance left the chip sitting beside it, which moved the number
+     off the header's edge. */
+  flex:0 0 100%;display:flex;justify-content:flex-end;margin-top:2px;
+}
+/* A small state chip on the name line, and a filled pill for "current". */
+.dca-pool-tag{
+  flex:none;padding:1px 7px;border-radius:6px;
+  background:var(--dsw-alias-bg-layer-3,#2a2c33);
+  font-size:10px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999);
+}
+.dca-badge{
+  flex:none;padding:2px 9px;border-radius:999px;
+  font-size:12px;line-height:18px;font-weight:500;
+  color:var(--dsw-alias-brand-primary,#5686fe);
+  background:rgba(86,134,254,.12);
+  border:1px solid rgba(86,134,254,.32);
+}
+
+/* ---- switch row -------------------------------------------------------
+   The platform checkbox, sized and drawn by the engine via accent-color. The
+   reference never paints its own toggle: that is what makes the box match the
+   reader's OS instead of looking like a painted square. */
+/* The file input is visually hidden, not display:none: a display:none input
+   cannot be opened by script in every engine, and this one is clicked by the
+   button above it. */
+.dca-file-input{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
+}
+.dca-transfer-dialog{
+  margin-top:8px;padding:10px 12px;
+  border:1px solid var(--dsw-alias-border-l2,#3a3d45);
+  border-radius:10px;background:var(--dsw-alias-bg-secondary,transparent);
+}
+.dca-transfer-list{
+  list-style:none;margin:0 0 8px;padding:0;
+  max-height:180px;overflow-y:auto;
+}
+.dca-transfer-list li{
+  font-size:12px;color:var(--dsw-alias-label-primary,#e8e9ed);
+  padding:2px 0;overflow-wrap:anywhere;
+}
+.dca-transfer-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+/* ---- model rows -------------------------------------------------------
+   Line one: enable box, name, ratio on the left; image/thinking flags on
+   the right. Line two: facts, indented to the name (22px = the box plus its
+   8px gap) so the two lines read as one block. */
+.dca-model-head{
+  display:flex;align-items:center;justify-content:space-between;
+  flex-wrap:wrap;gap:12px;row-gap:8px;min-width:0;
+}
+.dca-model-controls{
+  display:flex;align-items:center;flex-wrap:wrap;
+  gap:8px;row-gap:6px;min-width:0;flex:none;margin-inline-start:auto;
+}
+.dca-model-details{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:12px;min-width:0;padding-inline-start:22px;
+}
+.dca-model-check{
+  margin:0;flex:none;width:16px;height:16px;
+  accent-color:var(--dsw-alias-brand-primary,#5686fe);
+}
+.dca-model-ratio{color:var(--dsw-alias-label-tertiary,#999);font-size:11px;font-weight:400;line-height:16px;flex:none}
+.dca-model-flag{
+  display:inline-flex;align-items:center;gap:5px;flex:none;
+  font-size:11px;line-height:16px;
+  color:var(--dsw-alias-label-secondary,#c6c9d0);
+  padding:2px 6px;border:1px solid var(--dsw-alias-border-l2,#36373b);
+  border-radius:6px;background:var(--dsw-alias-bg-layer-1,#1c1d21);
+  cursor:pointer;transition:border-color .15s,background .15s;
+}
+.dca-model-flag:hover:not(:has(input:disabled)){
+  border-color:var(--dsw-alias-label-dimmed,#777);
+}
+.dca-model-flag input[type="checkbox"]{
+  margin:0;width:13px;height:13px;flex:none;
+  accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer;
+}
+.dca-model-flag input[type="checkbox"]:disabled{cursor:default;opacity:.6}
+.dca-model-flag-on{
+  border-color:var(--dsw-alias-brand-primary,rgba(86,134,254,.5));
+  background:rgba(86,134,254,.08);
+  color:var(--dsw-alias-brand-primary,#5686fe);
+}
+.dca-card-plain{border-color:transparent;background:transparent;padding:0}
+.dca-card-title{margin:0;font-size:13px;font-weight:600;line-height:20px}
+.dca-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-fields{display:flex;gap:8px;flex-wrap:wrap}
+/* Every field grows equally and may shrink: a fixed 220px basis forced the row to
+   wrap on a narrow card even when the inputs would have fitted. */
+.dca-fields .dca-input{flex:1 1 160px;min-width:120px}
+.dca-label{font-size:12px;color:var(--dsw-alias-label-tertiary,#999);line-height:18px}
+.dca-input{
+  box-sizing:border-box;width:100%;
+  font-size:12px;line-height:20px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  padding:4px 8px;border-radius:6px;
+  border:1px solid var(--dsw-alias-border-l2,#3a3d45);
+  background:var(--dsw-alias-bg-l1,transparent);
+  color:var(--dsw-alias-label-primary,#e8e9ed);
+  transition:border-color .15s;
+}
+.dca-input:hover{border-color:var(--dsw-alias-label-dimmed,#777)}
+.dca-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;border-color:var(--dsw-alias-brand-primary,#5686fe)}
+
+/* ---- buttons -----------------------------------------------------------
+   A shared base plus one modifier per weight, so a row of buttons has one
+   height, one radius and one transition instead of three copies. */
+.dca-btn{
+  box-sizing:border-box;appearance:none;font:inherit;font-size:12px;line-height:20px;
+  padding:5px 14px;border-radius:8px;min-height:32px;font-weight:500;cursor:pointer;
+  border:1px solid var(--dsw-alias-border-l2,#3a3d45);
+  background:var(--dsw-alias-bg-layer-2,#232529);
+  color:var(--dsw-alias-label-primary,#e6e6e6);
+  transition:background .15s,border-color .15s,opacity .15s;
+  white-space:nowrap;
+}
+.dca-btn:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
+.dca-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dca-btn:disabled{opacity:.55;cursor:default}
+.dca-btn-primary{
+  border-color:transparent;
+  /* An INVERTED surface, not a brand fill — the reference's primary is
+     label-primary on bg-layer-3, two tokens that are opposite by definition in
+     every theme, so the label can never vanish into its own background. */
+  background:var(--dsw-alias-label-primary,#e6e6e6);
+  color:var(--dsw-alias-bg-layer-3,#2a2c33);
+  font-weight:600;
+}
+.dca-btn-primary:hover:not(:disabled){opacity:.9}
+/* If a host omits bg-base, the fallback must follow the theme too, or the
+   light theme turns this into dark-on-dark. Inert when the token exists. */
+@media (prefers-color-scheme: light){
+  .dca-btn-primary{color:var(--dsw-alias-bg-base,#fff)}
+}
+.dca-btn-quiet{background:transparent;border-color:transparent;color:var(--dsw-alias-label-tertiary,#999)}
+.dca-btn-quiet:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
+
+/* ---- tabs -------------------------------------------------------------
+   A TABS STRIP pinned above scrolling content, matched to the reference: 7px
+   11px tabs with a 2px transparent bottom border that the active tab fills with
+   the accent, a hairline rule under the strip, and sticky positioning so the
+   labels stay put while the panel scrolls. The opaque background is
+   load-bearing — without it rows slide under the strip and show through the
+   gaps between labels. (An earlier revision drew card-shaped cells here; the
+   reference does not, and at four sections the cards read as buttons.) */
+.dca-tabs{
+  position:sticky;top:-1px;z-index:2;
+  display:flex;align-items:stretch;gap:2px;margin:0;
+  border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
+  background:var(--dsw-alias-bg-layer-1,#17181b);
+}
+.dca-tab{
+  appearance:none;font:inherit;cursor:pointer;border:0;background:transparent;
+  padding:7px 11px;margin-bottom:-1px;
+  border-bottom:2px solid transparent;
+  color:var(--dsw-alias-label-tertiary,#999);
+  font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;
+  transition:color .15s,border-color .15s;
+}
+.dca-tab:hover:not(.dca-tab-on){color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dca-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dca-tab-on{
+  color:var(--dsw-alias-label-primary,#e6e6e6);
+  border-bottom-color:var(--dsw-alias-brand-primary,#5686fe);
+}
+.dca-tab-content{display:inline-flex;align-items:center;gap:10px}
+.dca-tab-icon{display:block;width:18px;height:18px;flex:none;color:currentColor}
+.dca-tab-count{font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}
+.dca-picker-model-label{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.dca-picker-promo{display:inline-flex;align-items:center;flex:none;padding:0 6px;border:1px solid currentColor;border-radius:999px;font-size:10px;line-height:15px;white-space:nowrap}
+
+/* ---- data table -------------------------------------------------------
+   Tabular figures so the multiplier column lines up digit for digit. */
+/* Model rows are CARDS, not table rows — the reference lists models this way and
+   a settings column cannot hold six nowrap columns. Each row is a surface on
+   bg-layer-2, its facts on one 11px meta line, exactly like the reference. */
+/* One bordered box; its first and last rows receive their own corner radii so
+   contextual row menus can extend beyond the table without being clipped. */
+.dca-model-page{min-height:100%;padding-bottom:60px;gap:12px}
+.dca-models{
+  display:flex;flex-direction:column;
+  border:1px solid var(--dsw-alias-border-l2,#36373b);
+  border-radius:10px;overflow:hidden;
+}
+.dca-model{
+  box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:7px;
+  padding:10px 12px;background:var(--dsw-alias-bg-layer-2,#232529);
+  transition:background-color .16s;
+}
+.dca-model + .dca-model{border-top:1px solid var(--dsw-alias-border-l2,#36373b)}
+/* An unticked model stays visible but recedes: it is still a thing you can
+   enable, so hiding it would make the catalog feel arbitrary. */
+.dca-model-off{background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+/* The model panel's action bar: always present, disabled when clean. */
+.dca-model-actions{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
+  position:sticky;bottom:0;z-index:3;flex-shrink:0;
+  gap:12px;row-gap:8px;
+  background:var(--dsw-alias-bg-layer-1,#17181b);
+  box-shadow:0 -6px 16px rgba(0,0,0,.04);
+  border-top:1px solid var(--dsw-alias-border-l2,#36373b);
+  padding:12px 0;
+}
+.dca-model-actions-buttons{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.dca-dirty{
+  margin-left:8px;padding:0 6px;border-radius:6px;
+  font-size:10px;line-height:16px;font-weight:600;
+  color:var(--dsw-alias-state-warn-primary,#e8b34b);
+  border:1px solid currentColor;
+}
+.dca-model-controls label{cursor:pointer}
+.dca-model-controls input[type="checkbox"]:disabled{cursor:default}
+.dca-model-name{
+  display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;
+  color:var(--dsw-alias-label-primary,#e6e6e6);
+  font-size:13px;font-weight:500;line-height:19px;
+  min-width:0;
+}
+.dca-model-name b{font-size:13px;font-weight:500;min-width:0;overflow-wrap:anywhere}
+.dca-model-signals{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.dca-model-promo,.dca-model-busy{
+  display:inline-flex;align-items:center;gap:4px;flex:none;
+  border:1px solid transparent;border-radius:999px;padding:1px 7px;
+  font-size:10px;font-weight:500;line-height:15px;white-space:nowrap;
+}
+.dca-model-promo{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.35);background:rgba(63,185,80,.1)}
+.dca-model-promo-half{color:#ef4444;border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.1)}
+.dca-model-promo-info{color:var(--dsw-alias-brand-primary,#5686fe);border-color:rgba(86,134,254,.35);background:rgba(86,134,254,.1)}
+.dca-model-promo-warning{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:rgba(210,153,34,.38);background:rgba(210,153,34,.1)}
+.dca-model-promo-neutral{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+.dca-model-busy{color:#f59e0b;border-color:rgba(245,158,11,.34);background:rgba(245,158,11,.08)}
+.dca-model-busy[data-level="busy"]{color:#f97316;border-color:rgba(249,115,22,.38);background:rgba(249,115,22,.1)}
+.dca-model-busy[data-level="congested"]{color:#ef4444;border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.1)}
+.dca-model-busy[data-level="idle"]{color:#10b981;border-color:rgba(16,185,129,.3);background:rgba(16,185,129,.08)}
+.dca-model-busy[data-level="unavailable"]{color:var(--dsw-alias-label-tertiary,#999);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+.dca-model-busy-icons{display:inline-flex;align-items:center;gap:0}
+.dca-model-busy-icons svg+svg{margin-inline-start:-3px}
+.dca-model-busy svg{display:block;flex:none}
+.dca-effort{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+/* A quiet pill, not a boxed form control: the row already carries two checkboxes,
+   and a third bordered control would make a settings table look like a form. */
+.dca-effort-select{
+  font:inherit;font-size:11px;line-height:15px;
+  color:var(--dsw-alias-label-secondary,#c6c9d0);
+  background:rgba(174,179,187,.11);
+  border:1px solid transparent;border-radius:999px;
+  padding:1px 6px;cursor:pointer;max-width:180px;
+}
+.dca-effort-select:hover:not(:disabled){border-color:var(--dsw-alias-border-l2,#3a3d45)}
+.dca-effort-select:focus-visible{
+  outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;
+}
+.dca-effort-select:disabled{opacity:.55;cursor:default}
+.dca-model-meta{
+  display:flex;align-items:center;gap:7px 12px;flex-wrap:wrap;
+  color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px;
+}
+.dca-model-meta .dca-num{font-variant-numeric:tabular-nums}
+.dca-model-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;min-width:0;padding-inline-start:22px}
+.dca-model-context{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-model-test{flex:none;white-space:nowrap}
+.dca-model-feedback{margin:0;padding-inline-start:22px;overflow-wrap:anywhere;font-size:12px;line-height:18px}
+
+/* ---- pills, key/value, messages --------------------------------------- */
+
+/* DIAGNOSTICS: a two-column FACT TABLE, not prose. One row per thing the plugin
+   actually read, so a bug report can quote a line instead of paraphrasing the
+   UI. No control lives here on purpose — a diagnostics panel that can change
+   settings is a settings panel with a worse name. */
+.dca-diag{
+  display:flex;flex-direction:column;
+  border:1px solid var(--dsw-alias-border-l2,#36373b);
+  border-radius:10px;overflow:hidden;
+  background:var(--dsw-alias-bg-layer-2,#232529);
+}
+.dca-diag-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:8px 12px}
+.dca-diag-row + .dca-diag-row{border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24))}
+.dca-diag-label{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dca-diag-value{
+  min-width:0;color:var(--dsw-alias-label-primary,#e6e6e6);
+  font-size:12px;line-height:18px;text-align:right;overflow-wrap:anywhere;
+}
+.dca-diag-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.dca-diag-bad{color:var(--dsw-alias-state-warn-primary,#e8b34b)}
+.dca-diag-hint{margin:10px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dca-msg{font-size:12px;line-height:18px;margin:0;white-space:pre-wrap}
+.dca-msg-error{color:var(--dsw-alias-state-error-primary,#e5534b)}
+.dca-msg-ok{color:var(--dsw-alias-state-success-primary,#3fb950)}
+.dca-msg-warn{color:var(--dsw-alias-state-warn-primary,#d29922)}
+.dca-pre{
+  margin:0;padding:10px;border-radius:8px;
+  background:var(--dsw-alias-bg-base,#121317);
+  border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:11px;line-height:16px;white-space:pre-wrap;word-break:break-word;
+  max-height:240px;overflow:auto;
+}
+
+/* ---- account pool -----------------------------------------------------
+   A table of accounts, styled like the settings tables around it: one row per
+   account, aligned columns, the current one marked rather than reordered.
+   Every row is the same height so the check-in buttons line up. */
+.dca-pool{display:flex;flex-direction:column;gap:12px;margin:0;padding:0 0 4px}
+/* Rows carry their own labels: identity and credits first, then health,
+   check-in and actions, matching WorkBuddy's account module. */
+.dca-pool-table{
+  box-sizing:border-box;
+  border:1px solid var(--dsw-alias-border-l2,#3a3d45);
+  border-radius:12px;
+  background:var(--dsw-alias-bg-layer-2,#24262c);
+}
+.dca-pool-row{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,auto) 160px;
+  grid-template-areas:
+    "account account credits"
+    "probe   checkin actions";
+  column-gap:12px;row-gap:4px;align-items:center;
+  padding:10px 14px;
+  border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);
+  font-size:13px;
+}
+.dca-pool-row:first-of-type{border-top:0}
+/* The serving row, findable at a glance: a left accent bar plus a faint tint.
+   The bar is what distinguishes it in a long table — a 7% wash alone reads as
+   an alternating-row stripe. */
+.dca-pool-row-current{
+  /* The ONLY marker for the serving account now: a tint strong enough to read at
+     a glance plus the accent bar. A 7% wash alone reads as an alternating-row
+     stripe in a long table. */
+  background:rgba(86,134,254,.07);
+  box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#5686fe);
+}
+.dca-pool-col-account{grid-area:account;min-width:0}
+.dca-pool-col-actions{grid-area:actions;justify-self:end;align-self:center}
+
+.dca-pool-sub{display:block;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
+.dca-pool-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center}
+.dca-btn-xs{
+  box-sizing:border-box;appearance:none;font:inherit;font-size:12px;line-height:20px;font-weight:500;
+  padding:3px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;
+  border:1px solid var(--dsw-alias-border-l2,#3a3d45);
+  background:var(--dsw-alias-bg-layer-2,#232529);
+  color:var(--dsw-alias-label-primary,#e6e6e6);
+  transition:background .15s,border-color .15s,opacity .15s;
+}
+/* One height for the small button, whichever spelling is used. The base button
+   sets min-height:32px, so "dca-btn dca-btn-xs" stood 6px taller than a plain
+   dca-btn-xs and a row mixing both looked misaligned. */
+.dca-btn-xs{min-height:26px}
+.dca-btn-xs:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
+.dca-btn-xs:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dca-btn-xs:disabled{opacity:.5;cursor:default}
+
+.dca-tag{
+  display:inline-flex;align-items:center;padding:1px 8px;border-radius:var(--dsw-radius-xl,20px);
+  font-size:11px;line-height:16px;white-space:nowrap;
+  border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
+  color:var(--dsw-alias-label-tertiary,#999);
+}
+.dca-tag-ok{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:currentColor}
+.dca-tag-warn{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:currentColor}
+
+/* Compact controls share the host's colors in either theme. */
+.dca-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-search{flex:1 1 200px;min-width:140px}
+.dca-filter-group{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:9px}
+.dca-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-filter[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-1,#17181b)}
+.dca-filter:focus-visible,.dca-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dca-sort{width:auto;max-width:100%;min-height:32px;font-family:inherit}
+.dca-catalog-meta{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-model-meta{color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dca-model-off .dca-model-controls,.dca-model-off .dca-effort{color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dca-model-controls input:disabled,.dca-effort-select:disabled,.dca-model-off .dca-model-flag{opacity:.75}
+.dca-save-feedback{display:flex;flex-direction:column;gap:4px;flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.dca-save-status{font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-pool-feedback{grid-column:1 / -1;min-width:0;overflow-wrap:anywhere}
+.dca-empty{padding:24px 16px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.dca-details > summary{cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0);border-radius:4px}
+.dca-details[open] > summary{margin-bottom:12px}
+/* A collapsed <details> still lays out its card padding, so a closed section
+   renders as a tall empty box — the collapsed sections at the bottom of the
+   account page read as blanks rather than as things you can open. The padding
+   belongs to the content, so it is applied only while open. */
+.dca-card.dca-details:not([open]){padding-block:10px}
+.dca-card.dca-details[open]{padding-block:14px}
+.dca-details-body{display:flex;flex-direction:column;gap:12px;min-width:0}
+.dca-add-tools > summary{font-size:13px;font-weight:500;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dca-form-field{display:flex;flex-direction:column;gap:5px;flex:1 1 180px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dca-form-field .dca-input{width:100%;min-width:0;flex:none}
+.dca-secret-field{display:flex;align-items:center;gap:6px}
+.dca-secret-field .dca-input{flex:1;min-width:0}
+.dca-form{display:flex;flex-direction:column;gap:12px}
+.dca-form .dca-fields{align-items:flex-start}
+.dca-danger{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dca-pool-row:first-child{border-radius:11px 11px 0 0}
+.dca-pool-row:last-child{border-radius:0 0 11px 11px}
+.dca-current-tag{display:inline-flex;font-size:11px;font-weight:500;color:var(--dsw-alias-brand-primary,#5686fe)}
+.dca-diagnostic-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
+.dca-summary-item{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.dca-summary-item strong{font-size:13px;font-weight:500}
+.dca-summary-item p{overflow-wrap:anywhere}
+.dca-section-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dca-section-error .dca-msg{flex:1;min-width:0}
+@container dca-settings (max-width:640px){
+  .dca-brand{gap:12px}
+  .dca-brand-main{gap:12px}
+  .dca-brand-icon{width:58px;height:58px;border-radius:13px}
+  .dca-brand-title{font-size:18px}
+  .dca-brand-actions{gap:12px}
+  .dca-model-head{align-items:flex-start;gap:8px}
+  .dca-model-controls{flex:none;margin-inline-start:0;flex-wrap:wrap;gap:6px}
+  .dca-toolbar .dca-search{flex-basis:100%}
+  .dca-pool-col-actions{max-width:100%}
+  .dca-model-actions{gap:8px}
+  .dca-model-actions-buttons{margin-inline-start:auto}
+  .dca-model-meta{gap:4px 10px}
+  .dca-pool-row{
+    column-gap:8px;row-gap:3px;padding:9px 12px;
+  }
+}
+
+@container dca-settings (max-width:420px){
+  .dca-brand{align-items:flex-start;flex-wrap:wrap}
+  .dca-brand-main{flex:1 1 100%}
+  .dca-brand-actions{margin-inline-start:auto}
+  .dca-brand-title{font-size:18px}
+  .dca-brand-subtitle{font-size:12px}
+  .dca-tab{padding-inline:8px}
+  .dca-tab-content{gap:6px}
+  .dca-tab-icon{width:16px;height:16px}
+  .dca-pool-row{
+    grid-template-columns:minmax(0,1fr) minmax(60px,auto);
+    grid-template-areas:
+      "account credits"
+      "probe   probe"
+      "checkin actions";
+    row-gap:8px;
+  }
+  .dca-pool-probe-cell{justify-self:start}
+  .dca-pool-account-row{gap:4px 8px}
+  .dca-model-name{white-space:normal;flex-wrap:wrap;overflow-wrap:anywhere}
+  .dca-model-actions-buttons{width:100%}
+  .dca-form-field{max-width:100%}
+}
+.dca-credit-status{display:block;flex-basis:100%;font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dca-pop-notice{margin:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#d49937)}
+/* The balance is the one number on the row, but at 16px it outranked the
+   account name it belongs to and the two read as parallel headings. The
+   reference keeps it at the row's own size and leans on weight alone; matching
+   that puts the name back in front, which is what the row is about. */
+.dca-account-credits{font-size:14px;font-weight:600;line-height:20px}
+.dca-account-error{max-width:100%;font-size:12px}
+.dca-account-error > summary{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dca-account-error p{margin:6px 0 0;padding:8px 10px;border-inline-start:2px solid currentColor;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dca-capability-filters{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;font-size:12px}
+.dca-capability-filters label{cursor:pointer;min-height:28px}
+.dca-pop-dot-warn{background:var(--dsw-alias-state-warn-primary,#d49937)}
+
+.dca-feature-stack{display:flex;flex-direction:column;gap:12px;min-width:0;padding-top:12px}
+.dca-subtitle{font-size:13px;font-weight:600;margin:0}
+.dca-health{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dca-health-bad{color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dca-activity-filters{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.dca-activity-filters label{display:flex;align-items:center;gap:8px;font-size:12px}
+.dca-activity-filters .dca-input{width:auto;max-width:100%;font-family:inherit}
+.dca-activity-list{list-style:none;margin:0;padding:0;max-height:560px;overflow:auto}
+.dca-activity-item{padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2,#36373b)}
+.dca-activity-item:last-child{border-bottom:0}
+.dca-activity-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;line-height:20px}
+.dca-activity-time{margin-inline-start:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
+.dca-activity-result{font-size:11px;line-height:16px;color:var(--dsw-alias-state-success-primary,#6fbd88)}
+.dca-activity-result-warning{color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dca-activity-result-error{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dca-activity-detail{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere}
+
+@media(prefers-reduced-motion:reduce){
+  .dca-page *,.dca-pop *{animation:none!important;transition:none!important}
+}
+
+
+    .overlay{border:1px solid var(--strong-line);padding:0;background:var(--surface);color:var(--ink);box-shadow:var(--shadow);max-height:calc(100dvh - 48px);width:min(520px,calc(100vw - 32px));border-radius:15px;overscroll-behavior:contain}.overlay::backdrop{background:#12192352;backdrop-filter:blur(3px)}.overlay.drawer{position:fixed;inset:16px 16px 16px auto;margin:0;width:520px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);height:calc(100dvh - 32px);border-radius:14px}.overlay[open]{display:flex;flex-direction:column}.overlay-head{padding:23px 24px 18px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;justify-content:space-between;gap:15px;flex-shrink:0}.overlay-head .eyebrow{font-size:8px;margin-bottom:5px}.overlay-head h2{font-size:18px;font-weight:650;letter-spacing:-.3px}.overlay-head p{font-size:11px;color:var(--muted);margin-top:4px}.overlay-content{padding:21px 24px;overflow-y:auto;flex:1}.overlay-foot{padding:16px 24px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--subtle);flex-shrink:0}.overlay-foot p{font-size:10px;color:var(--muted)}.overlay .notice{margin-bottom:17px;font-size:11px;padding:11px 13px}.form-label{display:block;font-size:11px;font-weight:550;margin:16px 0 7px}.form-label:first-child{margin-top:0}.form-hint{font-size:10px;color:var(--muted);line-height:1.8;margin-top:7px}.overlay .segmented{margin-bottom:20px}.overlay .segmented button{flex:1;padding:8px 10px}.auth-box{padding:23px 18px;background:var(--subtle);border:1px solid var(--line);border-radius:11px;text-align:center}.auth-symbol{margin:0 auto 14px;height:47px;width:47px;display:grid;place-items:center;border:1px solid var(--line);border-radius:13px;background:var(--surface);color:var(--accent)}.auth-symbol svg{height:25px;width:25px}.auth-box h3{font-size:14px}.auth-box p{font-size:11px;color:var(--muted);line-height:1.9;margin:9px auto 17px;max-width:320px}.auth-requirements{padding:15px 0 0;list-style:none;display:flex;flex-direction:column;gap:10px;margin:0}.auth-requirements li{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}.auth-requirements svg{width:13px;height:13px}.test-info{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:17px}.test-item{display:flex;align-items:flex-start;gap:11px;padding:17px 0;border-bottom:1px solid var(--line)}.test-item:last-child{border-bottom:0}.test-item>input{margin-top:5px;flex-shrink:0}.test-item-title{font-size:12px;font-weight:550;display:flex;align-items:center;gap:7px}.test-item-detail{font-size:10px;color:var(--muted);line-height:1.7;margin-top:4px}.test-item-main{flex:1;min-width:0}.test-status{display:flex;gap:5px;align-items:center;white-space:nowrap;font-size:10px;color:var(--muted);padding-top:2px}.test-status svg{width:13px;height:13px}.test-status.pass{color:var(--green)}.test-status.fail{color:var(--red)}.test-status.running{color:var(--accent)}.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.progress-track{height:4px;border-radius:8px;background:var(--line);margin-top:13px;overflow:hidden}.progress-fill{height:100%;background:var(--accent);border-radius:8px;transition:width .25s}.test-summary{font-size:11px;margin-top:14px;display:flex;align-items:center;gap:7px;line-height:1.8}.test-summary svg{width:14px;height:14px}.diff-item{padding:18px 0;border-bottom:1px solid var(--line)}.diff-item:last-child{border:0}.diff-item h3{display:flex;align-items:center;gap:8px;font-size:12px}.diff-item p{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.9}.diff-values{display:flex;gap:10px;align-items:center;margin-top:10px;font-size:12px}.diff-values svg{width:13px;height:13px;color:var(--muted)}.old-value{color:var(--muted);text-decoration:line-through}.new-value{color:var(--green);font-weight:550}.checkin-item{padding:17px 0;border-bottom:1px solid var(--line)}.checkin-item:last-child{border-bottom:0}.checkin-item p{font-size:10px;color:var(--muted);margin-top:7px;line-height:1.9}.checkin-item .identity .avatar{width:28px;height:28px;font-size:10px}.checkin-item .account-name{font-size:11px}.checkin-item .retry-action{margin-top:10px}.review-list{padding:0;margin:0;list-style:none;display:flex;flex-direction:column;gap:17px}.review-list li{display:flex;gap:12px}.review-list strong{font-size:12px;font-weight:600}.review-list p{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.85}.review-list .step-number{margin-top:2px}.review-note{background:var(--accent-soft);color:var(--accent);padding:14px;border-radius:9px;margin-top:22px;font-size:11px;line-height:1.9}.toast{position:fixed;left:calc(50% + 109px);bottom:25px;transform:translate(-50%,12px);z-index:100;display:flex;align-items:flex-start;gap:10px;max-width:min(540px,calc(100vw - 34px));border:1px solid var(--strong-line);background:var(--surface);box-shadow:var(--shadow);padding:13px 17px;border-radius:10px;font-size:11px;opacity:0;pointer-events:none;transition:.2s}.toast.show{opacity:1;transform:translate(-50%,0)}.toast svg{color:var(--accent);width:16px;height:16px;margin-top:1px}.toast p{font-size:10px;color:var(--muted);margin-top:3px}.mobile-brand{display:none}
+
+/* Native controls inherit the host theme in both preview modes. */
+.dca-pool-member{width:14px;height:14px;flex:none;margin:0;cursor:pointer;accent-color:var(--dsw-alias-brand-primary)}#account-pool-header .routing-control{gap:8px}#pool-member-count{font-size:11px}
+@container dca-settings (max-width:420px){.dca-tabs{gap:0}.dca-tab{padding-inline:7px}.dca-tab-content{gap:6px}}
+.identity{display:flex;align-items:center;gap:8px}.avatar{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--strong-line);border-radius:6px;background:var(--subtle);color:var(--muted);width:28px;height:28px;font-size:12px}.overlay .account-name{font-weight:500;font-size:12px}.overlay .segmented{display:flex}
+.preview-shell.dca-settings{width:calc(100% - 40px);max-width:960px}@media(max-width:640px){.preview-shell.dca-settings{width:100%}}
+.overlay button,.overlay input,.overlay select,.overlay textarea{font-family:inherit}.overlay .eyebrow{font-size:10px;color:var(--muted);margin-bottom:5px}.overlay .badge{font-size:11px}.overlay .test-item-detail,.overlay .form-hint{font-size:12px}.toast{left:50%;color:var(--ink)}.toast p{font-size:11px}.toast{font-size:12px}.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+  </style>
+</head>
+<body>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><defs>
+    <symbol id="i-dock" viewBox="0 0 24 24"><path d="M4 8v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M4 14h5l2 3h2l2-3h5M8 4l4 4 4-4M12 2v11"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 21v-2a6 6 0 0 0-4-5.65"/></symbol>
+    <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M5.8 7a7 7 0 0 1 11.55-2.2L20 8M4 16l2.65 3.2A7 7 0 0 0 18.2 17"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-switch" viewBox="0 0 24 24"><path d="M3 7h16m-4-4 4 4-4 4M21 17H5m4-4-4 4 4 4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a3 3 0 0 1-3 3H8l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9Z"/><path d="M7 8h10M7 12h6"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M18 7c0 5-12 3-12 8"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/></symbol>
+    <symbol id="i-coins" viewBox="0 0 24 24"><ellipse cx="9" cy="6" rx="6" ry="3"/><path d="M3 6v5c0 1.7 2.7 3 6 3 1.1 0 2.1-.1 3-.4M3 11v5c0 1.7 2.7 3 6 3 1.1 0 2.1-.1 3-.4M15 6v3"/><ellipse cx="17" cy="12" rx="4" ry="2"/><path d="M13 12v7c0 1.1 1.8 2 4 2s4-.9 4-2v-7M13 16c0 1.1 1.8 2 4 2s4-.9 4-2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7V5Z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m21 15-5-5L5 21"/></symbol>
+    <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 5.5a5 5 0 0 0-6 6L3 17a2.8 2.8 0 0 0 4 4l5.5-5.5a5 5 0 0 0 6-6L15 13l-4-4 3.5-3.5Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L11 13M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-browser" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="M2 8h20M6 5.5h.01M9 5.5h.01M9 15h6m-3-3 3 3-3 3"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18m-13 5 3 3 5-5"/></symbol>
+  </defs></svg>
+  <div class="review-bar"><span><strong>HTML 交互原型</strong> · 基于现有插件增量调整</span><div class="review-controls"><label class="flex" style="gap:6px">面板宽度<select class="select" id="preview-width" aria-label="预览面板宽度"><option value="960">默认</option><option value="720">720px</option><option value="420">420px</option></select></label><div id="prototype-actions"></div><button class="btn" data-action="theme">浅色 / 深色</button><button class="btn" data-action="review">查看改动说明</button></div></div>
+  <section class="preview-shell dca-page dca-settings" aria-label="码道驿站插件设置预览">
+    <header class="dca-brand"><div class="dca-brand-main"><img class="dca-brand-icon" src="data:image/png;base64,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" alt=""><div class="dca-brand-copy"><h1 class="dca-brand-title">码道驿站</h1><p class="dca-brand-subtitle">华为云码道模型 · 账号与积分管理</p></div></div><div class="dca-brand-actions"><a class="dca-brand-encourage" href="https://github.com/Jensen0925/dsh-codearts-dock" target="_blank" rel="noopener noreferrer">支持项目 <span class="dca-brand-star">★</span></a><span class="dca-brand-version">v1.6.0 · UI 预览</span></div></header>
+    <nav class="dca-tabs" role="tablist" aria-label="插件设置分栏">
+      <button class="nav-button dca-tab dca-tab-on" role="tab" data-action="nav" data-page="accounts" aria-selected="true" aria-current="page"><span class="dca-tab-content"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>账号 <span class="dca-tab-count" id="nav-account-count">4</span></span></button>
+      <button class="nav-button dca-tab" role="tab" data-action="nav" data-page="models" aria-selected="false" tabindex="-1"><span class="dca-tab-content"><svg class="icon" aria-hidden="true"><use href="#i-model"/></svg>模型 <span class="dca-tab-count" id="nav-model-count">6</span></span></button>
+      <button class="nav-button dca-tab" role="tab" data-action="nav" data-page="activity" aria-selected="false" tabindex="-1"><span class="dca-tab-content"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>活动记录</span></button>
+      <button class="nav-button dca-tab" role="tab" data-action="nav" data-page="diagnostics" aria-selected="false" tabindex="-1"><span class="dca-tab-content"><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>诊断</span></button>
+    </nav>
+    <main class="dca-page" id="main" role="tabpanel" aria-label="账号设置"></main>
+  </section>
+  <dialog class="overlay" id="overlay" aria-labelledby="overlay-title"></dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script>
+  'use strict';
+  // Standalone design prototype. All state is in memory; no API or credentials are read.
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+  const icon = (name, extra = '') => `<svg class="icon ${extra}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  const badge = (text, color = '', mark = '') => `<span class="badge ${color}">${mark ? icon(mark) : ''}${esc(text)}</span>`;
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const fmt = value => new Intl.NumberFormat('en-US').format(value);
+  const seedConfigs = {
+    'deepseek-v4.1-flash':{enabled:true,context:'默认 · 1M',images:true,strength:'默认'},
+    'glm-5.3':{enabled:true,context:'默认 · 1M',images:false,strength:'默认'},
+    'kimi-k3':{enabled:true,context:'默认 · 1M',images:true,strength:'默认'},
+    'GLM-5.2':{enabled:true,context:'默认 · 198K',images:false,strength:'high'},
+    'openpangu-2.0-pro':{enabled:false,context:'默认 · 512K',images:false,strength:'默认'},
+    'glm-5.3-flash':{enabled:false,context:'默认 · 1M',images:true,strength:'默认'},
+  };
+  const state = {
+    page:'accounts',autoSwitch:false,autoCheckin:false,limit:2,env:false,preferred:'personal',checked:false,
+    accounts:[
+      {id:'personal',name:'个人账号',initial:'个',key:'DEMO…A001',credits:8420,status:'ready',inPool:true,color:1},
+      {id:'backup',name:'开发备用',initial:'备',key:'DEMO…B002',credits:4060,status:'ready',inPool:true,color:2},
+      {id:'test',name:'测试账号',initial:'测',key:'DEMO…C003',credits:0,status:'quota',inPool:false,color:3},
+      {id:'team',name:'团队账号',initial:'团',key:'DEMO…D004',credits:0,status:'limited',inPool:false,color:4},
+    ],
+    requests:[
+      {id:'rq-011',name:'项目重构',type:'message',model:'DeepSeek-V4.1-Flash',account:'personal',status:'running'},
+      {id:'rq-012',name:'子 Agent · 代码审查',type:'branch',model:'GLM-5.3',account:'personal',status:'running'},
+      {id:'rq-013',name:'文档整理',type:'message',model:'Kimi-K3',account:'backup',status:'running'},
+      {id:'rq-014',name:'子 Agent · 单元测试',type:'branch',model:'DeepSeek-V4.1-Flash',account:null,status:'waiting'},
+    ],
+    models:[
+      {id:'deepseek-v4.1-flash',name:'DeepSeek-V4.1-Flash',logo:'D',color:'',ratio:'0.18×',context:'1M',images:true,strengths:[],busy:'畅通'},
+      {id:'glm-5.3',name:'GLM-5.3',logo:'G',color:'orange',ratio:'0.79×',context:'1M',images:false,strengths:[],busy:'繁忙'},
+      {id:'kimi-k3',name:'Kimi-K3',logo:'K',color:'',ratio:'2.38×',context:'1M',images:true,strengths:[],busy:'畅通'},
+      {id:'GLM-5.2',name:'GLM-5.2',logo:'G',color:'orange',ratio:'0.70×',context:'198K',images:false,strengths:['high','max'],busy:'畅通'},
+      {id:'openpangu-2.0-pro',name:'OpenPangu-2.0-Pro',logo:'P',color:'green',ratio:'0.70×',context:'512K',images:false,strengths:[],busy:'未知'},
+      {id:'glm-5.3-flash',name:'GLM-5.3-Flash',logo:'G',color:'orange',ratio:'0.08×',context:'1M',images:true,strengths:[],busy:'畅通'},
+    ],
+    configs:clone(seedConfigs),saved:clone(seedConfigs),search:'',filter:'all',imagesOnly:false,thinkingOnly:false,sort:'default',catalogChanged:false,catalogStatus:'live',catalogLoading:false,
+    activities:[
+      {title:'每日签到暂未完成',detail:'1 个活动请求超时，已记录可重试状态。',category:'checkin',status:'warning',time:'14:28:05',icon:'calendar'},
+      {title:'模型目录已同步',detail:'已读取目录元数据，保留现有模型选择。',category:'models',status:'success',time:'14:25:00',icon:'model'},
+      {title:'账号检查完成',detail:'2 个可用，1 个额度不足，1 个账号级限流。',category:'account',status:'success',time:'14:24:12',icon:'shield'},
+    ],activityFilter:'all',activityStatus:'all',
+    checkins:{personal:{status:'claimed',attempt:1},backup:{status:'cooling',attempt:1},test:{status:'ineligible',attempt:0},team:{status:'already',attempt:0}},
+    modal:null,modalOpenerId:null,manageId:null,addMode:'keys',authStage:'intro',checkinOutcome:'success',checkinTarget:'backup',test:null,testResults:{},toastTimer:null,nextId:15,
+  };
+  const account = id => state.accounts.find(a => a.id === id);
+  const runs = id => state.requests.filter(r => r.status === 'running' && r.account === id).length;
+  const current = () => account(state.preferred);
+  const poolAccounts = () => state.accounts.filter(a => a.inPool === true);
+  const waiting = () => state.requests.filter(r => r.status === 'waiting');
+  const isDirty = () => JSON.stringify(state.configs) !== JSON.stringify(state.saved);
+  const dirtyCount = () => state.models.filter(m => JSON.stringify(state.configs[m.id]) !== JSON.stringify(state.saved[m.id])).length;
+  function addEvent(title,detail,category='account',status='success',glyph='switch') {
+    state.activities.unshift({title,detail,category,status,time:new Date().toLocaleTimeString('zh-CN',{hour12:false}),icon:glyph});
+  }
+  function toast(title,detail='') {
+    clearTimeout(state.toastTimer);
+    $('#toast').innerHTML=`${icon('info')}<div>${esc(title)}${detail?`<p>${esc(detail)}</p>`:''}</div>`;
+    $('#toast').classList.add('show');
+    state.toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),5200);
+  }
+  function demoMenu() {
+    return `<details class="demo-menu"><summary class="btn">${icon('play')}演示场景${icon('down')}</summary><div class="demo-popover"><div class="demo-caption">仅改变原型中的演示状态</div>
+      <button data-action="scenario" data-scenario="quota">额度不足 → 切换备用<small>仅从勾选的可用账号中选择备用</small></button>
+      <button data-action="scenario" data-scenario="limited">账号级限流 → 切换备用<small>只有明确的账号级错误触发</small></button>
+      <button data-action="scenario" data-scenario="checkin">签到冷却结束 → 重试<small>预览受控重试和跳过原因</small></button>
+      <button data-action="scenario" data-scenario="checkin-limit">签到再次失败 → 达到上限<small>预览停止当天重试的状态</small></button>
+      <button data-action="scenario" data-scenario="checkin-list-error">活动列表读取失败<small>无法判断领取资格时的状态</small></button>
+      <button data-action="scenario" data-scenario="env">${state.env?'关闭':'开启'}环境变量凭证<small>预览环境变量优先时的界面</small></button>
+      <button data-action="theme">切换浅色 / 深色<small>比较两种主题下的阅读体验</small></button>
+      <button data-action="reset">重置全部演示<small>恢复账号、队列和模型配置</small></button>
+    </div></details>`;
+  }
+  function pageHead(eyebrow,title,subtitle,actions=''){return `<div class="page-head"><div><h2 class="dca-title">${title}</h2><p class="dca-hint">${subtitle}</p></div><div class="page-head-actions">${actions}</div></div>`;}
+  function foot(){return `<footer class="page-foot">HTML 设计预览 · 所有账号、积分与测试结果均为演示数据，不连接真实服务。</footer>`;}
+  function stats(items) {return `<div class="stats">${items.map(i=>`<div class="stat"><div class="stat-label">${icon(i.icon)}${i.label}</div><div class="stat-value">${i.value}</div><div class="stat-note ${i.class||''}">${i.note}</div></div>`).join('')}</div>`;}
+  function stampControlIds(root,scope){
+    const counts=new Map();
+    $$('button,input,select,textarea,summary',root).forEach(el=>{
+      if(el.id)return;
+      const key=[el.tagName,el.getAttribute('type')||'',...Object.entries(el.dataset).sort().flat(),el.getAttribute('aria-label')||''].join('|');
+      let hash=0;for(const ch of key)hash=(Math.imul(hash,31)+ch.codePointAt(0))|0;
+      const n=counts.get(key)||0;counts.set(key,n+1);el.id=`${scope}-${(hash>>>0).toString(36)}-${n}`;
+    });
+  }
+  function render(){
+    syncTestDraft();
+    const focus=document.activeElement, focusId=focus?.id, caret=focus?.selectionStart;
+    $$('.nav-button').forEach(b=>{const selected=b.dataset.page===state.page;b.classList.toggle('dca-tab-on',selected);b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    $('#prototype-actions').innerHTML=demoMenu();
+    $('#nav-account-count').textContent=state.accounts.length;$('#nav-model-count').textContent=state.models.length;
+    $('#main').innerHTML=({accounts:renderAccounts,models:renderModels,activity:renderActivity,diagnostics:renderDiagnostics}[state.page])()+foot();
+    const labels={accounts:'账号设置',models:'模型设置',activity:'活动记录',diagnostics:'诊断'};$('#main').setAttribute('aria-label',labels[state.page]);
+    if($('#inline-tests'))stampControlIds($('#inline-tests'),'inline-tests');if($('#inline-add'))stampControlIds($('#inline-add'),'inline-add');
+    stampControlIds($('#main'),'main');stampControlIds($('#prototype-actions'),'scenario');
+    if(focusId){const input=document.getElementById(focusId);if(input&&!$('#overlay').open){input.focus({preventScroll:true});if(typeof caret==='number'&&input.type==='search')input.setSelectionRange(caret,caret);}}
+  }
+  function poolHint(){
+    if(state.env)return '勾选的账号加入自动切换池；环境变量凭证优先时暂不参与分配。手动切换与签到独立。';
+    if(!state.autoSwitch)return '自动切换默认关闭。可先勾选参与账号；未勾选账号仍可手动切换、签到。';
+    if(!poolAccounts().length)return '尚未选择参与账号；请先勾选账号，或关闭自动切换使用当前账号。';
+    if(!current().inPool)return '当前账号未加入池，新请求仅从勾选的账号中分配；已运行请求保持原账号。';
+    return '自动切换已开启，仅使用勾选的账号；池内当前账号优先。取消勾选不影响已运行请求。';
+  }
+  function renderAccounts(){
+    return `<section class="dca-pool"><div class="dca-pool-card-head" id="account-pool-header"><div class="dca-pool-head"><h2 class="dca-title">账号池</h2><span class="dca-hint" id="pool-member-count">已入池 ${poolAccounts().length} / ${state.accounts.length}</span></div><div class="routing-control"><span style="font-size:12px">自动切换</span><button class="switch" role="switch" aria-label="账号池自动切换" aria-describedby="account-pool-hint" aria-checked="${state.autoSwitch}" data-action="auto-switch" ${state.env?'disabled':''}></button></div></div>
+      ${state.env?`<div class="notice warning">${icon('info')}<div>环境变量凭证优先<p>账号池的自动切换暂不参与新请求；账号检查与签到仍可使用。</p></div></div>`:''}
+      <div class="dca-pool-modebar"><div class="dca-pool-modebar-row"><button class="switch" role="switch" aria-label="每天自动签到" aria-checked="${state.autoCheckin}" data-action="auto-checkin"></button><span class="dca-pool-modebar-label">每天自动签到</span></div><p class="dca-pool-modebar-note">插件运行期间每天为所有账号领取每日签到；其他福利需手动一键领取。暂时失败可按冷却规则重试。</p></div>
+      <div class="dca-pool-toolbar"><button class="btn" data-action="check-accounts">${state.checked?'已检查全部账号':'检查全部账号'}</button><button class="btn" data-action="checkin-all">一键签到</button><button class="btn" data-action="test-connection">测试连接</button></div>
+      <p class="${state.autoSwitch&&!state.env&&!poolAccounts().length?'dca-msg dca-msg-warn':'dca-hint'}" id="account-pool-hint" role="status">${poolHint()}</p>
+      <div class="dca-pool-table">${state.accounts.map(a=>{const c=state.checkins[a.id]||{status:'unread'},status={ready:'可用',quota:'余额不足',limited:'账号级限流'}[a.status],check={claimed:['✓ 今日已签','green'],already:['已领取','green'],ineligible:['不合资格','outline'],cooling:['等待重试','amber'],'retry-ready':['可重试','amber'],exhausted:['已达重试上限','red'],listfailed:['读取失败','red'],unread:['未读取','outline']}[c.status];return `<div class="dca-pool-row ${a.id===state.preferred?'dca-pool-row-current':''}" data-account-id="${a.id}"><div class="dca-pool-col-account"><div class="dca-pool-account-row"><input class="dca-pool-member" type="checkbox" data-pool-member="${a.id}" aria-label="将${esc(a.name)}加入自动切换账号池" aria-describedby="account-pool-hint" ${a.inPool?'checked':''}>${a.id===state.preferred?'<span class="dca-current-tag">当前</span>':''}<b class="dca-pool-account-name">${esc(a.name)}</b><button class="btn small" data-action="manage-account" data-id="${a.id}" aria-label="修改名称：${esc(a.name)}">修改名称</button></div></div><div class="dca-pool-probe"><div class="dca-health ${a.status!=='ready'?'dca-health-bad':''}"><span>${status}</span><span class="muted">刚刚</span></div><span class="mono">${esc(a.key)}</span></div><div class="dca-pool-credits-row"><span class="dca-pool-credit-label">积分</span><span class="dca-account-credits">${fmt(a.credits)}</span><span class="credit-meta">体验版</span></div><div class="dca-pool-probe-cell"><button class="pool-checkin" data-action="checkin-details" aria-label="查看${esc(a.name)}的签到状态">${badge(check[0],check[1])}</button></div><div class="dca-pool-col-actions"><div class="dca-pool-actions"><button class="btn small" data-action="prefer" data-id="${a.id}" ${a.id===state.preferred||state.env?'disabled':''}>切换</button><button class="btn small danger" data-action="remove-direct" data-id="${a.id}">移除</button></div></div></div>`;}).join('')}</div>
+      <div class="dca-account-tools-bar"><button class="btn" data-action="add">添加账号</button><button class="btn" data-action="account-tools">导入</button><button class="btn" data-action="export-preview">导出</button></div>
+      ${state.modal==='add'?`<div class="inline-panel" id="inline-add">${addModal()}</div>`:''}
+      </section>`;
+  }
+  function checkinSummary(){if(Object.values(state.checkins).some(v=>v.status==='exhausted'))return '有活动已达今日尝试上限';if(Object.values(state.checkins).some(v=>v.status==='listfailed'))return '有账号的活动列表读取失败';const failed=Object.values(state.checkins).filter(v=>['cooling','retry-ready'].includes(v.status)).length;return failed?`${failed} 项暂时失败，等待重试`:'领取状态已更新';}
+  function visibleModels(){let models=state.models.filter(m=>(m.name+' '+m.id).toLowerCase().includes(state.search.toLowerCase())&&(state.filter==='all'||state.configs[m.id].enabled)&&(!state.imagesOnly||m.images)&&(!state.thinkingOnly||m.strengths.length));if(state.sort==='ratio')models.sort((a,b)=>parseFloat(a.ratio)-parseFloat(b.ratio));if(state.sort==='name')models.sort((a,b)=>a.name.localeCompare(b.name));return models;}
+  function renderModels(){const enabled=state.models.filter(m=>state.configs[m.id].enabled).length;
+    return `<div class="dca-pool-card-head"><h2 class="dca-title">模型目录</h2><div class="prototype-catalog-tools"><span class="dca-hint">${state.catalogStatus==='cache'?'本地缓存':'上游网关'}</span><button class="btn" data-action="refresh-catalog" ${state.catalogLoading?'disabled':''}>${state.catalogLoading?'正在读取…':'重读模型目录'}</button></div></div><div class="dca-catalog-meta"><span>已启用 ${enabled} / ${state.models.length} 个</span><span>上次刷新：演示数据</span></div><p class="dca-hint">修改模型选择、能力开关、推理强度和上下文长度后，点击「保存模型配置」使修改生效。</p>
+      ${state.catalogStatus==='cache'?'<p class="dca-msg dca-msg-warn">目录读取失败，保留上次结果与配置草稿，不据此判断模型下架。</p>':state.catalogChanged?`<div class="dca-feature-stack" style="padding-top:0;gap:8px"><p class="dca-msg dca-msg-ok">目录有变化：新增 1 个模型、1 项倍率调整、1 项能力变化。原有勾选与草稿已保留。</p><details class="diff-inline" id="catalog-diff"><summary>查看本次目录变化 <span class="new-label">新增</span></summary><div class="diff-item"><h3>${badge('新增','green')}新增模型 · 示例</h3><p>默认不启用；是否启用由你决定。</p></div><div class="diff-item"><h3>DeepSeek-V4.1-Flash · 积分倍率</h3><div class="diff-values"><span class="old-value">0.18×</span>${icon('arrow')}<span class="new-value">0.16×</span></div></div><div class="diff-item"><h3>GLM-5.3 · 思考档位</h3><p>未声明可选档位 → high / max。当前草稿仍保留为默认。</p></div><p class="dca-hint">以上为演示差异；繁忙度是瞬时信息，不计入能力变化。</p></details></div>`:''}
+      <input class="dca-input" id="model-search" type="search" placeholder="搜索模型名称或 ID" aria-label="搜索模型" value="${esc(state.search)}"><div class="dca-toolbar"><div class="dca-filter-group">${[['all','全部'],['enabled','已启用']].map(([key,label])=>`<button class="dca-filter" data-action="model-filter" data-filter="${key}" aria-pressed="${(state.filter==='images'||state.filter==='thinking'?'all':state.filter)===key}">${label}</button>`).join('')}</div><select id="model-sort" class="dca-input dca-sort" aria-label="模型排序"><option value="default" ${state.sort==='default'?'selected':''}>默认顺序</option><option value="ratio" ${state.sort==='ratio'?'selected':''}>倍率从低到高</option><option value="name" ${state.sort==='name'?'selected':''}>名称排序</option></select></div><div class="dca-capability-filters"><label class="prototype-filter-label"><input type="checkbox" id="filter-images" ${state.imagesOnly?'checked':''}>支持图片</label><label class="prototype-filter-label"><input type="checkbox" id="filter-thinking" ${state.thinkingOnly?'checked':''}>支持推理</label></div><details class="dca-details"><summary>目录说明与使用帮助</summary><p class="dca-hint" style="margin-top:9px">目录声明不等于测试通过。测试需主动运行，正式请求会消耗少量积分；原型仅模拟结果。</p><button class="btn text" data-action="catalog-error" style="margin-top:8px">模拟目录读取失败</button></details>
+      <div class="dca-models" id="models-list">${visibleModels().length?visibleModels().map(modelCard).join(''):'<div class="empty-result">没有符合条件的模型。<button class="btn text" data-action="clear-filters">清除筛选</button></div>'}</div><p class="dca-hint">手动打开能力开关不会为上游模型增加其不支持的能力。倍率与能力在此均为演示数据。</p><div class="dca-model-actions"><span class="proto-save-message">${isDirty()?`${dirtyCount()} 个模型有未保存修改`:'模型配置已保存'}</span><div class="dca-model-actions-buttons"><button class="btn" data-action="discard-models" ${!isDirty()?'disabled':''}>放弃修改</button><button class="btn primary" data-action="save-models" ${!isDirty()?'disabled':''}>保存模型配置</button></div></div>`;
+  }
+  function modelCard(m){const c=state.configs[m.id],result=state.testResults[m.id];return `<article class="dca-model ${c.enabled?'':'dca-model-off'}" data-model-id="${esc(m.id)}"><div class="dca-model-head"><div class="dca-model-name"><input class="dca-model-check" type="checkbox" data-model-enable="${esc(m.id)}" aria-label="启用 ${esc(m.name)}" ${c.enabled?'checked':''}><b>${esc(m.name)}</b><span class="dca-model-ratio">x${esc(m.ratio.replace('×',''))}</span>${m.isNew?badge('新增','green'):''}<span class="dca-model-ratio" style="color:${m.busy==='繁忙'?'var(--amber)':'var(--green)'}">${m.busy==='未知'?'':esc(m.busy)}</span></div><div class="dca-model-controls"><label class="dca-model-flag ${c.images?'dca-model-flag-on':''}"><input type="checkbox" data-config="images" data-id="${esc(m.id)}" ${c.images?'checked':''} ${c.enabled?'':'disabled'}>图片</label>${m.strengths.length?`<label class="dca-model-flag"><input type="checkbox" ${c.allowOff!==false?'checked':''} ${c.enabled?'':'disabled'} data-allow-off="${esc(m.id)}">可关闭思考</label>`:''}</div></div><div class="dca-model-details"><div class="dca-model-meta"><span>上下文 ${esc(m.context)}</span><span>输出上限 32.8K</span>${m.strengths.length?`<label class="model-strength">默认推理强度<select class="select" data-config="strength" data-id="${esc(m.id)}" aria-label="${esc(m.name)}思考档位" ${c.enabled?'':'disabled'}>${['默认',...m.strengths].map(v=>`<option ${c.strength===v?'selected':''}>${v}</option>`).join('')}</select></label>`:''}</div></div><div class="dca-model-tools"><label class="prototype-model-context">上下文长度<select class="select" data-config="context" data-id="${esc(m.id)}" aria-label="${esc(m.name)}上下文">${[...new Set(['默认 · '+m.context,'32K','64K','128K'])].map(v=>`<option ${c.context===v?'selected':''}>${v}</option>`).join('')}</select></label><button class="btn" data-action="test-model" data-id="${esc(m.id)}">测试模型</button></div>${result?`<p class="dca-model-feedback dca-msg dca-msg-${result.pass===result.total?'ok':'warn'}">能力测试：${result.pass}/${result.total} 项通过 · 演示结果</p>`:''}${state.modal==='tests'&&state.test?.id===m.id?`<div class="inline-test" id="inline-tests" data-model-id="${esc(m.id)}">${testModal()}</div>`:''}</article>`;}
+
+  function renderActivity(){const list=state.activities.filter(a=>(state.activityFilter==='all'||a.category===state.activityFilter)&&(state.activityStatus==='all'||a.status===state.activityStatus));return pageHead('','活动记录','最近的本机活动；不记录密钥、令牌或对话内容。',`<button class="btn" data-action="clear-activity">清空记录</button>`)+`<div class="dca-activity-filters"><label>活动类型<select class="dca-input" id="activity-filter">${[['all','全部'],['account','账号'],['models','模型'],['checkin','签到'],['system','系统']].map(([v,l])=>`<option value="${v}" ${v===state.activityFilter?'selected':''}>${l}</option>`).join('')}</select></label><label>结果<select class="dca-input" id="activity-status">${[['all','全部'],['success','成功'],['warning','异常']].map(([v,l])=>`<option value="${v}" ${v===state.activityStatus?'selected':''}>${l}</option>`).join('')}</select></label></div><p class="dca-hint">显示 ${list.length} 条演示记录</p><ol class="dca-activity-list">${list.map(a=>`<li class="dca-activity-item"><div class="dca-activity-head"><strong>${esc(a.title)}</strong><span class="dca-activity-result dca-activity-result-${a.status}">${a.status==='warning'?'需关注':'成功'}</span><time class="dca-activity-time">${esc(a.time)}</time></div><p class="dca-activity-detail">${esc(a.detail)}</p></li>`).join('')}</ol>${!list.length?'<p class="dca-hint">当前没有符合条件的记录。</p>':''}`;}
+
+  function renderDiagnostics(){return pageHead('','诊断','以下均为演示状态，未检测真实配置。',`<button class="btn" data-action="copy-diagnostics">复制脱敏诊断</button>`)+`<div class="dca-diag"><div class="diag-row"><span class="muted">Provider</span><span class="mono">codearts</span></div><div class="diag-row"><span class="muted">凭证来源</span><span>${state.env?'环境变量（演示）':'本地账号池（演示）'}</span></div><div class="diag-row"><span class="muted">账号池自动切换</span><span>${state.env?'环境变量优先，暂不生效':state.autoSwitch?'已开启':'已关闭'}</span></div><div class="diag-row"><span class="muted">模型目录</span><span>${state.catalogStatus==='cache'?'本地缓存':'上游网关（演示）'}</span></div><div class="diag-row"><span class="muted">浏览器授权登录</span><span style="color:var(--amber)">待验证，尚未接入</span></div></div><details class="dca-details"><summary>脱敏诊断信息</summary><pre class="log-preview">${esc(diagnosticText())}</pre></details><p class="dca-hint">浏览器授权仍需验证流程、客户端身份与凭证兼容性。可在账号页「添加账号」中预览入口。</p>`;}
+
+  function diagnosticText(){return JSON.stringify({prototype:true,provider:'codearts',credentialSource:state.env?'environment-demo':'account-pool-demo',accountCount:state.accounts.length,autoSwitch:state.autoSwitch,catalogSource:state.catalogStatus==='cache'?'cache-demo':'gateway-demo',browserAuthorization:'unverified'},null,2);}
+  function openModal(kind,drawer=false){
+    if(['tests','add'].includes(state.modal)&&!['tests','add'].includes(kind))closeModal();
+    if(!$('#overlay').open)state.modalOpenerId=document.activeElement?.id;
+    state.modal=kind;
+    if(['tests','add'].includes(kind)){
+      if($('#overlay').open)$('#overlay').close();render();
+      const panel=$(kind==='tests'?'#inline-tests':'#inline-add');
+      panel?.scrollIntoView({block:'nearest',behavior:'instant'});
+      $('input:not([disabled]),button:not([disabled]),select:not([disabled])',panel||document)?.focus({preventScroll:true});return;
+    }
+    const dialog=$('#overlay');dialog.className='overlay';renderModal();if(!dialog.open)dialog.showModal();
+  }
+  function closeModal(){
+    if(state.test?.running){state.test.generation++;state.test.running=false;state.test.rows.forEach(r=>{if(r.status==='running')r.status='cancelled';});}
+    const inline=['tests','add'].includes(state.modal);if($('#overlay').open)$('#overlay').close();state.modal=null;
+    if(inline)render();const opener=document.getElementById(state.modalOpenerId);if(opener)opener.focus({preventScroll:true});
+  }
+  function modalFrame(eyebrow,title,subtitle,body,footer){return `<header class="overlay-head"><div><div class="eyebrow">${eyebrow}</div><h2 id="${['tests','add'].includes(state.modal)?'inline-title':'overlay-title'}">${title}</h2>${subtitle?`<p>${subtitle}</p>`:''}</div><button class="icon-btn" data-action="close-modal" aria-label="关闭弹窗">${icon('close')}</button></header><div class="overlay-content">${body}</div>${footer?`<footer class="overlay-foot">${footer}</footer>`:''}`;}
+  function renderModal(){
+    const inline=['tests','add'].includes(state.modal),dialog=inline?$(state.modal==='tests'?'#inline-tests':'#inline-add'):$('#overlay');if(!dialog)return;
+    const focusId=document.activeElement?.id,scroll=$('.overlay-content',dialog)?.scrollTop||0;
+    dialog.innerHTML=({review:reviewModal,add:addModal,tests:testModal,diff:diffModal,checkins:checkinModal,tools:toolsModal,manage:manageModal,remove:removeModal,clear:clearModal}[state.modal])?.()||'';
+    stampControlIds(dialog,inline?(state.modal==='tests'?'inline-tests':'inline-add'):'modal');
+    if(state.modal==='tests')$('.overlay-content',dialog).scrollTop=scroll;
+    const el=focusId&&document.getElementById(focusId);if(el&&dialog.contains(el)&&!el.disabled)el.focus({preventScroll:true});
+    else if(state.modal==='tests')$(state.test.running?'[data-action=stop-tests]':'[data-action=run-tests]',dialog)?.focus({preventScroll:true});
+  }
+  function reviewModal(){return modalFrame('','在现有插件上增加功能','保留原有设置页结构，仅增加必要的控件与反馈。',`<ol class="review-list"><li><span class="step-number">1</span><div><strong>账号页</strong><p>保留自动签到、检查、双行账号列表和导入导出。自动切换放在账号池标题旁，默认关闭；每行勾选是否入池。只补充必要的自动切换提示。</p></div></li><li><span class="step-number">2</span><div><strong>模型页</strong><p>保留勾选、图片和思考设置、上下文与保存按钮。「测试模型」在原卡片内展开分项结果；目录差异就地折叠查看。</p></div></li><li><span class="step-number">3</span><div><strong>签到与登录</strong><p>签到状态可查看冷却、重试上限和跳过原因。「添加账号」保留现有表单，增加待验证的浏览器授权页签。</p></div></li></ol><p class="form-hint" style="margin-top:18px">顶部的面板宽度、演示场景和主题按钮仅用于审核，不会加入真实插件。当前只修改 HTML 原型，功能实现待确认。</p>`,`<span class="muted" style="font-size:11px">数据与操作均为本地模拟</span><button class="btn primary" data-action="close-modal">知道了</button>`);}
+  function addModal(){
+    const tabs=`<div class="segmented" aria-label="添加账号方式"><button data-action="add-mode" data-mode="keys" aria-pressed="${state.addMode==='keys'}">AK / SK</button><button data-action="add-mode" data-mode="browser" aria-pressed="${state.addMode==='browser'}">浏览器授权 <span class="muted" style="font-size:9px">· 待验证</span></button></div>`;
+    const keys=`<div class="notice">${icon('lock')}<div>请勿在原型中输入真实密钥<p>此处仅接受演示值，不会保存到文件或发送到服务端。</p></div></div><label class="form-label" for="account-label">账号备注</label><input id="account-label" class="input" placeholder="例如：工作备用" maxlength="24" value="演示备用"><label class="form-label" for="demo-ak">Access Key ID</label><input id="demo-ak" class="input mono" value="DEMO_ACCESS_KEY" readonly aria-describedby="key-help"><label class="form-label" for="demo-sk">Secret Access Key</label><input id="demo-sk" class="input mono" type="password" value="DEMO_SECRET_KEY" readonly><p class="form-hint" id="key-help">凭证字段在预览中只读。添加将生成一个内存中的演示账号；不会更改你的真实账号池。</p>`;
+    let browser='';
+    if(state.authStage==='intro')browser=`<div class="auth-box"><div class="auth-symbol">${icon('browser')}</div><h3>使用华为云账号登录</h3>${badge('接入待验证','amber')}<p>计划在浏览器中完成授权并返回插件。当前仅展示设计流程，尚不能用于真实登录。</p><button class="btn primary" data-action="auth-start">${icon('play')}预览授权交互</button></div><ul class="auth-requirements"><li>${icon('clock')}待确认官方授权流程与允许的客户端身份</li><li>${icon('clock')}待验证授权凭证能否用于当前网关</li><li>${icon('shield')}不在插件内填写华为云账号密码</li></ul>`;
+    else if(state.authStage==='waiting')browser=`<div class="auth-box"><div class="auth-symbol">${icon('refresh','spin')}</div><h3>等待浏览器授权（演示）</h3><p>正式流程将在官方页面完成。原型未打开任何网站；下方按钮仅用于预览返回状态。</p><button class="btn" data-action="auth-expire">模拟超时</button> <button class="btn primary" data-action="auth-success">预览成功状态</button></div><p class="form-hint">随时可以取消。验证完成前，不会创建真实授权会话。</p>`;
+    else if(state.authStage==='expired')browser=`<div class="auth-box"><div class="auth-symbol">${icon('clock')}</div><h3>授权等待已过期（演示）</h3><p>没有添加任何账号。重新发起授权后再回到此处。</p><button class="btn primary" data-action="auth-start">重新预览授权</button></div>`;
+    else browser=`<div class="auth-box"><div class="auth-symbol" style="color:var(--green)">${icon('circle-check')}</div><h3>授权返回成功状态</h3>${badge('仅演示，不是真实登录','amber')}<p>后续将验证凭证、读取账号信息，再由你确认添加。当前技术验证尚未完成，原型不会生成或保存令牌。</p><button class="btn" data-action="auth-intro">返回登录入口</button></div>`;
+    return modalFrame('ADD ACCOUNT','添加一个连接','保持首选账号不变，随时补充备用连接。',tabs+(state.addMode==='keys'?keys:browser),`<button class="btn" data-action="${state.addMode==='browser'&&state.authStage==='waiting'?'auth-cancel':'close-modal'}">取消${state.addMode==='browser'&&state.authStage==='waiting'?'授权':''}</button>${state.addMode==='keys'?`<button class="btn primary" data-action="add-demo">添加演示账号${icon('plus')}</button>`:`<span class="muted" style="font-size:10px">浏览器授权仅为交互草案</span>`}`);
+  }
+  function cancelTest(t=state.test){if(!t?.running)return;t.generation++;t.running=false;t.rows.forEach(r=>{if(r.status==='running'){r.status='cancelled';r.error='已停止。后续未开始的测试不会继续执行。';}});}
+  function testDraftSignature(id){const m=state.models.find(m=>m.id===id);return JSON.stringify({config:state.configs[id],images:m.images,strengths:m.strengths});}
+  function syncTestDraft(){const previous=state.test;if(!previous||previous.draftSignature===testDraftSignature(previous.id))return;const selected=new Set(previous.rows.filter(r=>r.selected).map(r=>r.key)),supported=new Set(previous.rows.filter(r=>r.supported).map(r=>r.key));createTest(previous.id);state.test.scenario=previous.scenario;state.test.rows.forEach(r=>{r.selected=r.supported&&(selected.has(r.key)||!supported.has(r.key));});delete state.testResults[previous.id];}
+  function createTest(id){cancelTest();const m=state.models.find(m=>m.id===id);const rows=[{key:'text',name:'文本回复',detail:'发送短问题并校验返回的文本。',supported:true},{key:'images',name:'图片理解',detail:!m.images?'目录未声明支持图片输入。':!state.configs[id].images?'当前草稿已关闭图片输入；回到模型配置开启后可测试。':'发送一张测试图片，校验识别结果。',supported:m.images&&state.configs[id].images,draftDisabled:m.images&&!state.configs[id].images},{key:'tools',name:'工具调用',detail:'检查工具名称、调用 ID 与结构化参数。',supported:true},{key:'result',name:'工具结果回传',detail:'回传一个固定工具结果，校验后续回复。依赖工具调用通过。',supported:true},...(m.strengths.length?m.strengths.map(level=>({key:'thinking-'+level,name:'思考档位 · '+level,detail:'单独验证此档位是否被接口接受并完成回复。',supported:true})):[{key:'thinking',name:'思考档位',detail:'目录未声明可选档位，跳过此项。',supported:false}])].map(r=>({...r,selected:r.supported,status:r.supported?'untested':r.draftDisabled?'draft-disabled':'unsupported',error:''}));state.test={id,rows,running:false,scenario:'pass',generation:0,boundAccount:null,summary:'',draftSignature:testDraftSignature(id)};}
+  function testModal(){const t=state.test,m=state.models.find(m=>m.id===t.id),completed=t.rows.filter(r=>r.selected&&r.supported&&['pass','fail','skipped','cancelled'].includes(r.status)).length,total=t.rows.filter(r=>r.supported&&r.selected).length;return modalFrame('CAPABILITY CHECK','逐项测试模型能力',esc(m.name),`<div class="notice">${icon('info')}<div>正式测试将消耗少量积分；本原型仅模拟结果<p>采用当前配置草稿。整组测试使用同一账号，不会自动换号。</p></div></div><div class="test-info">${badge('账号：'+(t.boundAccount|| (state.env?'环境变量凭证（演示）':current().name)),'outline','lock')}${badge('当前草稿','outline')}${badge('目录声明 ≠ 测试通过','outline')}</div><label class="setting-label" for="test-scenario">原型演示结果</label><select class="select full" id="test-scenario" ${t.running?'disabled':''}>${[['pass','所选支持项通过'],['tool-fail','工具调用失败 → 跳过结果回传'],['image-fail','图片输入失败'],['timeout','请求超时']].map(([v,l])=>`<option value="${v}" ${t.scenario===v?'selected':''}>${l}</option>`).join('')}</select><div class="test-rows">${t.rows.map(r=>`<div class="test-item"><input type="checkbox" aria-label="测试${esc(r.name)}" data-test-key="${r.key}" ${r.selected?'checked':''} ${!r.supported||t.running?'disabled':''}><div class="test-item-main"><div class="test-item-title">${esc(r.name)}</div><div class="test-item-detail">${esc(r.error||r.detail)}</div></div>${testStatus(r)}</div>`).join('')}</div><div class="progress-track"><div class="progress-fill" style="width:${total?Math.min(completed/total*100,100):0}%"></div></div><div class="test-summary" aria-live="polite">${icon(t.running?'refresh':t.summary?'circle-check':'info',t.running?'spin':'')}<span>${esc(t.running?'正在测试，账号已固定…':t.summary||'选择需要验证的能力，然后主动运行测试。')}</span></div>`,`<p>${t.running?'关闭面板将停止后续模拟测试':`${total} 个已选测试项 · 仅用于设计预览`}</p><div class="flex"><button class="btn" data-action="${t.running?'stop-tests':'close-modal'}">${t.running?'停止测试':'关闭'}</button><button class="btn primary" data-action="run-tests" ${t.running||!total?'disabled':''}>${icon('play')}${t.summary?'重新运行':'运行所选测试'}</button></div>`);}
+  function testStatus(r){const values={'draft-disabled':['草稿已关闭','',null],untested:['未测试','',null],unsupported:['不支持 / 跳过','',null],running:['测试中','running','refresh'],pass:['通过','pass','check'],fail:['失败','fail','close'],skipped:['依赖未通过','',null],cancelled:['已停止','',null]};const [label,cls,glyph]=values[r.status];return `<span class="test-status ${cls}">${glyph?icon(glyph,r.status==='running'?'spin':''):''}${label}</span>`;}
+  async function runTests(){syncTestDraft();const t=state.test;if(!t||t.running)return;t.running=true;t.summary='';t.boundAccount=state.env?'环境变量凭证（演示）':current().name;const generation=++t.generation;const selected=t.rows.filter(r=>r.selected&&r.supported);selected.forEach(r=>{r.status='untested';r.error='';});renderModal();for(const r of selected){if(generation!==t.generation)return;if(r.key==='result'&&t.rows.find(v=>v.key==='tools').status!=='pass'){r.status='skipped';r.error='未执行：工具调用没有通过，结果回传缺少有效调用。';renderModal();continue;}r.status='running';renderModal();await new Promise(resolve=>setTimeout(resolve,460));if(generation!==t.generation)return;const fail=t.scenario==='timeout'||t.scenario==='tool-fail'&&r.key==='tools'||t.scenario==='image-fail'&&r.key==='images';r.status=fail?'fail':'pass';r.error=fail?({timeout:'模拟请求超时；本次无法确认此能力。','tool-fail':'模拟返回缺少有效工具调用 ID，无法回传结果。','image-fail':'模拟图片请求被拒绝；不代表模型的真实能力。'}[t.scenario]):'';renderModal();}t.running=false;const pass=selected.filter(r=>r.status==='pass').length,fail=selected.filter(r=>r.status==='fail').length,skip=selected.filter(r=>r.status==='skipped').length;t.summary=`演示完成：${pass} 项通过${fail?`，${fail} 项失败`:''}${skip?`，${skip} 项跳过`:''}。单次结果仅供本次参考。`;state.testResults[t.id]={pass,total:selected.length};addEvent('模型能力分项测试完成',`${selected.length} 项演示测试中，${pass} 项通过${fail?`、${fail} 项失败`:''}。`,'models',fail?'warning':'success','model');if(state.modal==='tests')renderModal();render();}
+  function stopTests(){const t=state.test;if(!t)return;cancelTest(t);t.summary='测试已停止；已完成项保留，未开始项仍为未测试。';renderModal();}
+  function diffModal(){return modalFrame('CATALOG CHANGES','这次目录更新了什么','仅比较成功读取的目录元数据 · 以下为演示差异',`<div class="notice success">${icon('check')}<div>你的模型选择与配置草稿已保留<p>新增模型默认不启用；繁忙度变化不计入能力变化。</p></div></div><div class="diff-item"><h3>${badge('新增','green')}新增模型 · 示例</h3><p>ID：<span class="mono">codearts-new-demo</span><br>默认未勾选，可回到目录手动启用。</p></div><div class="diff-item"><h3>${badge('倍率','accent')}DeepSeek-V4.1-Flash</h3><div class="diff-values"><span class="old-value">0.18×</span>${icon('arrow')}<span class="new-value">0.16×</span></div><p>以上倍率为交互示例，不代表实际计费。</p></div><div class="diff-item"><h3>${badge('能力','blue')}GLM-5.3</h3><div class="diff-values"><span class="old-value">未声明可选思考档位</span>${icon('arrow')}<span class="new-value">high / max</span></div><p>目录声明变化不等于测试通过。现有草稿保留为默认，是否调整由你决定。</p></div>`,`<p>刷新失败、缓存与内置数据不用于判断下架</p><button class="btn primary" data-action="close-modal">知道了</button>`);}
+  function checkinModal(){return modalFrame('DAILY CHECK-IN','签到与重试状态','同一账号、同一活动分别记录；以下为演示状态。',`<div class="notice">${icon('info')}<div>建议规则：每天最多尝试 3 次<p>临时失败后，重试间隔依次为 1 分钟、5 分钟。已领取、不合资格或确定的业务拒绝会跳过。</p></div></div>${state.accounts.map(a=>{const c=state.checkins[a.id]||{status:'unread',attempt:0};const details={claimed:['今日已领','green','每日签到 · 已领取。今天不再重复提交。'],already:['已领取，跳过','green','上游已标记领取；不再发送领取请求。'],ineligible:['不合资格，跳过','outline','活动条件未满足；不因额度不足而推断签到资格。'],cooling:[`冷却中 · ${c.attempt>1?'05':'01'}:00`,'amber',`领取请求超时 · 第 ${c.attempt}/3 次。${state.autoCheckin?'自动签到开启；冷却结束且重新确认可领取后再试。':'自动签到关闭；不会安排自动重试。'}`],'retry-ready':['可以重试','amber',`领取请求超时 · 已尝试 ${c.attempt}/3 次，冷却已结束。`],unread:['尚未读取','outline','先读取活动列表，再判断是否可领取。'],listfailed:['活动列表读取失败','red','当前无法判断可领取资格，不显示为「无活动」。'],exhausted:['今日尝试已达上限','red','第 3/3 次仍临时失败；今天停止重试，下一日重新读取资格。']}[c.status];return `<div class="checkin-item"><div class="between"><div class="identity"><span class="avatar c${a.color}">${esc(a.initial)}</span><span class="account-name">${esc(a.name)}</span></div>${badge(details[0],details[1])}</div><p>${details[2]}</p>${c.status==='cooling'?`<button class="btn small retry-action" disabled>冷却结束后重试</button>`:c.status==='retry-ready'?`<button class="btn small retry-action" data-action="retry-checkin" data-id="${a.id}">${icon('refresh')}重试此活动</button>`:''}</div>`;}).join('')}<p class="form-hint" style="margin-top:16px">冷却时间在本原型中固定展示。可用「演示场景 → 签到冷却结束」预览下一步。正式实现需持久化次数、下次重试时间与跳过原因。</p>`,`<p>自动签到仅限每日活动；手动操作可领取其他合资格福利</p><button class="btn" data-action="close-modal">关闭</button>`);}
+  function toolsModal(){return modalFrame('ACCOUNT TOOLS','账号迁移工具','保留现有导入、导出与账号管理入口。',`<div class="notice">${icon('lock')}<div>原型不读取或导出现有密钥<p>以下仅展示工具入口；不操作你本机的账号文件。</p></div></div><label class="form-label" for="demo-import">批量导入</label><textarea class="input mono" id="demo-import" rows="4" readonly>[{"ak":"DEMO_AK","sk":"DEMO_SK","label":"演示账号"}]</textarea><p class="form-hint">正式界面保留现有 AK/SK 与 CSV 解析方式；导入同一 AK 时更新原条目。</p><div class="flex wrap" style="margin-top:18px"><button class="btn" data-action="import-demo">${icon('plus')}模拟导入一个账号</button><button class="btn" data-action="export-preview">${icon('copy')}预览导出说明</button></div>`,`<p>不会更改首选账号或已运行请求</p><button class="btn" data-action="close-modal">关闭</button>`);}
+  function manageModal(){const a=account(state.manageId);const canRemove=a.id!==state.preferred;return modalFrame('MANAGE ACCOUNT','管理账号',esc(a.name),`<label class="form-label" for="manage-label">账号备注</label><input class="input" id="manage-label" value="${esc(a.name)}" maxlength="24"><div class="setting-separator"></div><h3>更新凭证</h3><p class="form-hint">正式功能使用相同 AK 和新 SK 更新条目。原型字段只读，请勿输入真实凭证。</p><label class="form-label" for="manage-ak">Access Key ID（演示）</label><input id="manage-ak" class="input mono" readonly value="DEMO_ACCESS_KEY"><label class="form-label" for="manage-sk">新的 Secret Access Key（演示）</label><input id="manage-sk" type="password" class="input mono" readonly value="DEMO_NEW_SECRET"><button class="btn small" style="margin-top:12px" data-action="update-demo-key">模拟更新凭证</button><div class="setting-separator"></div><div class="between"><div><h3>从账号池移除</h3><p class="form-hint">${canRemove?'仅移除此页面内存中的演示条目。':'请先切换当前账号后再移除。'}</p></div><button class="btn small danger" data-action="remove-account" ${canRemove?'':'disabled'}>移除账号</button></div>`,`<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="rename-account">保存备注</button>`);}
+  function removeModal(){const a=account(state.manageId),locked=a.id===state.preferred;return modalFrame('','移除这个演示账号？',esc(a.name),`<p class="setting-note">${locked?'此演示账号当前为首选。请先切换当前账号后再移除。':'确认后仅从原型内存中移除此账号，不影响真实配置。'}</p>`,`<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="confirm-remove" ${locked?'disabled':''}>确认移除</button>`);}
+  function clearModal(){return modalFrame('CLEAR ACTIVITY','清空本次演示记录？','这只会移除 HTML 原型内存中的活动记录。',`<p class="setting-note">不影响真实插件日志、账号或模型配置。</p>`,`<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="confirm-clear">确认清空</button>`);}
+  function routingCandidates(){
+    if(!state.autoSwitch)return [current()];
+    const selected=poolAccounts(),preferred=selected.find(a=>a.id===state.preferred);
+    if(!preferred)return selected;
+    return ['quota','limited'].includes(preferred.status)?selected.filter(a=>a.id!==preferred.id):[preferred];
+  }
+  function allocate(){if(state.env)return;for(const r of waiting()){const a=routingCandidates().find(a=>a.status==='ready'&&runs(a.id)<state.limit);if(!a)break;r.status='running';r.account=a.id;}}
+
+  function scenario(kind){
+    if(['tests','add'].includes(state.modal))closeModal();
+    if(kind==='env'){state.env=!state.env;toast(state.env?'环境变量凭证优先（演示）':'已恢复账号池调度（演示）','账号池设置保留；运行中的请求保持原账号。');state.page='accounts';render();return;}
+    if(['checkin','checkin-limit','checkin-list-error'].includes(kind)){state.page='accounts';const id=(account('backup')||current()).id;state.checkinTarget=id;const checkin=state.checkins[id];if(kind==='checkin-limit'){state.checkins[id]={status:'retry-ready',attempt:2};state.checkinOutcome='transient';}else if(kind==='checkin-list-error'){checkin.status='listfailed';}else {if(checkin.attempt>=3)checkin.attempt=1;checkin.status='retry-ready';state.checkinOutcome='success';}render();openModal('checkins',true);return;}
+    if(state.env){toast('此场景需要账号池模式','请先通过演示场景关闭环境变量凭证。');return;}
+    state.page='accounts';
+    if(kind==='queue'){state.limit=1;state.requests=state.requests.filter(r=>r.status==='running');state.requests.push({id:'rq-'+String(state.nextId++).padStart(3,'0'),name:'子 Agent · 回归检查',type:'branch',model:'GLM-5.2',account:null,status:'waiting'});toast('新请求正在等待可用账号','现有请求继续执行；可取消等待，或模拟完成一个请求以释放本地槽位。');}
+    else {if(!state.autoSwitch){toast('请先开启「账号池自动切换」','该选项默认关闭，只有你主动开启后才会为新请求选择备用账号。');render();return;}if(!poolAccounts().length){toast('请先勾选参与自动切换的账号','未勾选账号不会用于自动切换。');render();return;}const source=poolAccounts().find(a=>a.id===state.preferred)||poolAccounts()[0];source.status=kind==='quota'?'quota':'limited';if(kind==='quota')source.credits=0;const r={id:'rq-'+String(state.nextId++).padStart(3,'0'),name:'新会话 · 接口联调',type:'message',model:'DeepSeek-V4.1-Flash',account:null,status:'waiting'};state.requests.push(r);allocate();const dest=r.status==='running'&&r.account!==source.id?account(r.account):null;const reason=kind==='quota'?'明确的账号额度不足':'明确的账号级限流';addEvent(dest?'本次调用已选择备用账号':'本次调用尚未分配账号',reason+'；已在运行的请求账号保持不变。','account',dest?'success':'warning','switch');toast(dest?`${source.name} → ${dest.name}`:'新请求正在等待可用账号',reason+'；全局首选与已运行请求均保持不变。');}
+    render();
+  }
+  function attemptCheckin(id){const c=state.checkins[id];if(!c||!['retry-ready','unread'].includes(c.status))return false;if(c.attempt>=3){c.status='exhausted';return false;}c.attempt++;c.status=id===state.checkinTarget&&state.checkinOutcome==='transient'?(c.attempt>=3?'exhausted':'cooling'):'claimed';return true;}
+  function addDemo(name){const id='demo-'+state.nextId++;state.accounts.push({id,name:String(name||'演示备用').slice(0,24),initial:'演',key:'DEMO…LOCAL',credits:1000,status:'ready',inPool:false,color:2});state.checkins[id]={status:'unread',attempt:0};addEvent('演示账号已添加','已添加 1 个内存演示账号，默认不入自动切换池，首选账号保持不变。');closeModal();render();toast('演示账号已添加，默认未入池','需要参与自动切换时，请在账号行勾选。');}
+  async function refreshCatalog(){if(state.catalogLoading)return;state.catalogLoading=true;render();await new Promise(resolve=>setTimeout(resolve,550));state.catalogLoading=false;state.catalogStatus='live';if(!state.catalogChanged){state.catalogChanged=true;state.models[0].ratio='0.16×';state.models.find(m=>m.id==='glm-5.3').strengths=['high','max'];state.models.push({id:'codearts-new-demo',name:'新增模型 · 示例',logo:'N',color:'green',ratio:'0.50×',context:'128K',images:false,strengths:[],busy:'未知',isNew:true});state.configs['codearts-new-demo']={enabled:false,context:'默认 · 128K',images:false,strength:'默认'};state.saved['codearts-new-demo']=clone(state.configs['codearts-new-demo']);addEvent('模型目录有新变化','新增 1 个模型，1 项倍率调整，1 项能力变化；保留现有选择与草稿。','models','success','model');toast('目录已刷新，配置草稿保留','新增模型默认未启用。可展开「查看本次目录变化」了解差异。');}else toast('目录已是最新演示版本','未发现新的目录差异；配置草稿已保留。');render();}
+  document.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-action]');if(!button||button.disabled)return;
+    const action=button.dataset.action,id=button.dataset.id;
+    if(!button.closest('.demo-menu')?.querySelector('summary')?.contains(button))$$('.demo-menu[open]').forEach(d=>d.open=false);
+    switch(action){
+      case 'nav':if(['tests','add'].includes(state.modal))closeModal();state.page=button.dataset.page;render();break;
+      case 'theme':document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light';$$('.theme-button').forEach(b=>{b.innerHTML=icon(document.documentElement.dataset.theme==='light'?'moon':'sun');b.setAttribute('aria-label',document.documentElement.dataset.theme==='light'?'切换深色主题':'切换浅色主题');});break;
+      case 'review':openModal('review');break;
+      case 'scenario':scenario(button.dataset.scenario);break;
+      case 'reset':location.reload();break;
+      case 'add':state.addMode='keys';state.authStage='intro';openModal('add');break;
+      case 'auth-preview':state.addMode='browser';state.authStage='intro';openModal('add');break;
+      case 'add-mode':state.addMode=button.dataset.mode;state.authStage='intro';renderModal();break;
+      case 'auth-start':state.authStage='waiting';renderModal();break;
+      case 'auth-expire':state.authStage='expired';renderModal();break;
+      case 'auth-success':state.authStage='success';renderModal();break;
+      case 'auth-intro':case 'auth-cancel':state.authStage='intro';renderModal();break;
+      case 'close-modal':closeModal();break;
+      case 'add-demo':addDemo($('#account-label').value);break;
+      case 'import-demo':addDemo('批量导入 · 演示');break;
+      case 'export-preview':toast('正式导出会包含敏感密钥，需要明确确认','此原型不会读取或导出任何真实凭证。');break;
+      case 'account-tools':openModal('tools');break;
+      case 'test-connection':toast('连接测试通过（演示）','真实功能将沿用现有当前账号连接测试。');break;
+      case 'remove-direct':state.manageId=id;openModal('remove');break;
+      case 'manage-account':state.manageId=id;openModal('manage');break;
+      case 'rename-account':{const name=$('#manage-label').value.trim();if(!name){toast('请填写账号备注');break;}account(state.manageId).name=name.slice(0,24);addEvent('账号备注已更新','已更新一个演示条目的备注。');closeModal();render();toast('账号备注已保存（演示）');break;}
+      case 'update-demo-key':account(state.manageId).key='DEMO…NEW';addEvent('演示凭证已更新','未接收或保存真实 AK/SK。');render();toast('已模拟更新凭证','不会写入本机配置或更改已运行请求。');break;
+      case 'remove-account':if(state.manageId===state.preferred)break;openModal('remove');break;
+      case 'manage-back':openModal('manage');break;
+      case 'confirm-remove':if(state.manageId===state.preferred)break;state.accounts=state.accounts.filter(a=>a.id!==state.manageId);delete state.checkins[state.manageId];addEvent('演示账号已移除','仅移除原型内存中的账号条目。');closeModal();render();toast('演示账号已移除');break;
+      case 'prefer':if(state.env)return;state.preferred=id;addEvent('首选账号已更改','后续请求优先使用所选账号；已发出请求保持原账号。');allocate();render();toast(`首选账号已设为「${account(id).name}」`,state.autoSwitch&&!account(id).inPool?'此账号未入池，自动分配仍只使用勾选账号；已运行请求保持不变。':'原有请求保持账号不变；可用的等待请求重新分配。');break;
+      case 'check-accounts':state.checked=true;addEvent('账号检查完成','已检查全部演示账号；健康状态来自模拟数据。','account','success','shield');render();toast('账号健康检查完成（演示）','真实使用时会分别刷新每个账号的状态与积分。');break;
+      case 'auto-switch':state.autoSwitch=!state.autoSwitch;if(state.autoSwitch)allocate();addEvent(state.autoSwitch?'账号池自动切换已开启':'账号池自动切换已关闭','仅影响后续分配；已运行的请求保持原账号。');render();toast(state.autoSwitch?'自动切换已开启':'自动切换已关闭',state.autoSwitch?poolHint():'恢复使用手动当前账号；入池勾选保留，已运行请求保持原账号。');break;
+      case 'auto-checkin':state.autoCheckin=!state.autoCheckin;addEvent(state.autoCheckin?'每天自动签到已开启':'每天自动签到已关闭',state.autoCheckin?'仅每日活动；暂时失败可按冷却策略重试。':'已停止计划自动重试；仍可按冷却规则手动操作。','checkin','success','calendar');render();toast(state.autoCheckin?'每天自动签到已开启（演示）':'已停止计划自动签到与重试','此页面不会创建真实定时任务。');break;
+      case 'cancel-request':state.requests=state.requests.filter(r=>r.id!==id);addEvent('已取消一个等待请求','没有终止其他会话，也没有更改已运行请求的账号。','account','success','clock');render();toast('已取消等待','其他会话继续执行。');break;
+      case 'finish-request':{const idx=state.requests.findIndex(r=>r.status==='running');if(idx<0)break;state.requests.splice(idx,1);const before=waiting().length;allocate();render();toast('已模拟完成一个请求',waiting().length<before?'释放的槽位已分配给队首请求，执行账号现已固定。':'已释放本地并发；其余请求保持不变。');break;}
+      case 'checkin-details':openModal('checkins',true);break;
+      case 'checkin-all':Object.keys(state.checkins).forEach(attemptCheckin);addEvent('手动一键签到完成','已跳过已领取、不合资格与冷却中的活动。','checkin','success','calendar');render();openModal('checkins',true);break;
+      case 'retry-checkin':{const c=state.checkins[id];if(!c||c.status!=='retry-ready'||!attemptCheckin(id))return;const ok=c.status==='claimed';addEvent(ok?'暂时失败的签到已重试成功':'签到重试仍临时失败',ok?'遵守重试次数与冷却；重新确认活动可领取后执行。':c.status==='exhausted'?'今日尝试已达上限，停止重试。':'已进入下一次重试冷却。','checkin',ok?'success':'warning','calendar');renderModal();render();toast(ok?'重试成功（演示）':c.status==='exhausted'?'今日尝试已达上限（演示）':'已进入下一次冷却（演示）',ok?'此活动今日已领取，不会再次提交。':'手动与自动操作共用同一次数和冷却规则。');break;}
+      case 'model-filter':state.filter=button.dataset.filter;render();break;
+      case 'clear-filters':state.search='';state.filter='all';state.imagesOnly=false;state.thinkingOnly=false;render();break;
+      case 'toggle-model':if(state.configs[id].enabled&&state.models.filter(m=>state.configs[m.id].enabled).length<=1){toast('至少保留一个启用的模型');break;}state.configs[id].enabled=!state.configs[id].enabled;render();break;
+      case 'save-models':state.saved=clone(state.configs);addEvent('模型配置已保存','演示模型选择与覆盖配置已保存到本页面内存。','models','success','model');render();toast('模型配置已保存（演示）','刷新页面将恢复初始状态。');break;
+      case 'discard-models':state.configs=clone(state.saved);render();toast('已放弃未保存修改');break;
+      case 'refresh-catalog':await refreshCatalog();break;
+      case 'catalog-error':state.catalogStatus='cache';render();toast('目录刷新失败（演示）','保留成功目录与当前配置草稿，不将模型标记为下架。');break;
+      case 'catalog-diff':openModal('diff',true);break;
+      case 'test-model':createTest(id);openModal('tests',true);break;
+      case 'run-tests':await runTests();break;
+      case 'stop-tests':stopTests();break;
+      case 'clear-activity':openModal('clear');break;
+      case 'confirm-clear':state.activities=[];closeModal();render();toast('已清空本次演示活动记录');break;
+      case 'copy-diagnostics':try{await navigator.clipboard.writeText(diagnosticText());toast('已复制脱敏诊断（演示）','不包含账号备注、密钥、令牌或对话内容。');}catch{toast('当前浏览器不允许自动复制','请选中下方诊断预览，手动复制。');}break;
+    }
+  });
+  document.addEventListener('input',event=>{if(event.target.id==='model-search'){state.search=event.target.value;render();}});
+  document.addEventListener('change',event=>{const el=event.target;
+    if(el.dataset.poolMember){
+      const member=account(el.dataset.poolMember);member.inPool=el.checked;
+      if(state.autoSwitch)allocate();
+      addEvent('自动切换账号池已更新',`已选择 ${poolAccounts().length} 个账号；仅影响后续分配。`);
+      render();toast(member.inPool?'账号已加入自动切换池':'账号已退出自动切换池','手动切换与签到不受影响；已运行请求保持原账号。');
+    }
+
+    if(el.id==='preview-width'){$('.preview-shell').style.maxWidth=el.value+'px';}
+    if(el.id==='filter-images'){state.imagesOnly=el.checked;render();}
+    if(el.id==='filter-thinking'){state.thinkingOnly=el.checked;render();}
+    if(el.dataset.modelEnable){const id=el.dataset.modelEnable;if(state.configs[id].enabled&&state.models.filter(m=>state.configs[m.id].enabled).length<=1){toast('至少保留一个启用的模型');render();}else {state.configs[id].enabled=el.checked;render();}}
+    if(el.dataset.allowOff){state.configs[el.dataset.allowOff].allowOff=el.checked;render();}
+    if(el.id==='concurrency'){state.limit=Number(el.value);allocate();render();toast('本地并发上限已更新（演示）','已开始请求继续执行；新请求等待运行数低于新上限后再进入。');}
+    if(el.id==='model-sort'){state.sort=el.value;render();}
+    if(el.dataset.config){state.configs[el.dataset.id][el.dataset.config]=el.type==='checkbox'?el.checked:el.value;render();}
+    if(el.id==='activity-filter'){state.activityFilter=el.value;render();}
+    if(el.id==='activity-status'){state.activityStatus=el.value;render();}
+    if(el.id==='test-scenario'){state.test.scenario=el.value;}
+    if(el.dataset.testKey){const t=state.test,row=t.rows.find(r=>r.key===el.dataset.testKey);row.selected=el.checked;if(row.key==='tools'&&!el.checked)t.rows.find(r=>r.key==='result').selected=false;if(row.key==='result'&&el.checked)t.rows.find(r=>r.key==='tools').selected=true;renderModal();}
+  });
+  $('#overlay').addEventListener('cancel',event=>{event.preventDefault();closeModal();});
+  $('#overlay').addEventListener('click',event=>{if(event.target!==$('#overlay'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closeModal();});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape')$$('.demo-menu[open]').forEach(d=>d.open=false);});
+  stampControlIds($('.dca-tabs'),'nav');stampControlIds($('.review-bar'),'review');
+  $('.dca-tabs').addEventListener('keydown',event=>{const tabs=$$('.nav-button'),index=tabs.indexOf(event.target);if(index<0)return;let next;if(event.key==='ArrowRight')next=(index+1)%tabs.length;else if(event.key==='ArrowLeft')next=(index-1+tabs.length)%tabs.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=tabs.length-1;else return;event.preventDefault();tabs[next].click();tabs[next].focus();});
+  render();
+  </script>
+</body>
+</html>

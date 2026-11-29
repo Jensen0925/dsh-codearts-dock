@@ -213,7 +213,7 @@ export async function listBenefits(client) {
  * irreversible entitlement, so there is no "claim all" path.
  * @param {import('./gateway.js').MadaoClient} client an authenticated client.
  * @param {number} campaignId the campaign to claim.
- * @returns {Promise<{ok: true, reply: unknown} | {ok: false, reason: string}>} the outcome.
+ * @returns {Promise<{ok: true, reply: unknown} | {ok: false, reason: string, failure?: {name?: string, code?: string, status?: number}}> } the outcome.
  */
 export async function claimBenefit(client, campaignId) {
   if (!Number.isInteger(campaignId) || campaignId <= 0) {
@@ -225,6 +225,8 @@ export async function claimBenefit(client, campaignId) {
     const items = await listBenefits(client)
     const target = items.find((item) => item.campaignId === campaignId)
     if (!target) return { ok: false, reason: `上游列表里没有 campaignId=${campaignId}` }
+    if (target.triggerMode === 'AUTO_GRANT') return { ok: false, reason: '系统自动发放的活动不应手动领取', failure: { code: 'INELIGIBLE' } }
+    if (target.expireAt && Number.isFinite(Date.parse(target.expireAt)) && Date.parse(target.expireAt) < Date.now()) return { ok: false, reason: '活动已过期，不再领取', failure: { code: 'INELIGIBLE' } }
     if (!target.claimable) {
       return { ok: false, reason: `「${target.title}」当前不可领取（status=${target.status ?? '未知'}）` }
     }
@@ -236,8 +238,21 @@ export async function claimBenefit(client, campaignId) {
       idempotentKey: `codearts-claim-${campaignId}-${new Date().toISOString().slice(0, 10)}`,
       channel: 'IDE',
     })
+    const code = reply?.code ?? reply?.error_code
+    if (reply?.ok === false || reply?.success === false || (code !== undefined && code !== null && ![0, '0', 'SUCCESS', 'success'].includes(code))) {
+      const reason = String(reply?.message ?? reply?.msg ?? reply?.error_msg ?? '领取请求被上游拒绝')
+      return { ok: false, reason, failure: { code: code === undefined ? undefined : String(code) } }
+    }
     return { ok: true, reply }
   } catch (error) {
-    return { ok: false, reason: errorMessage(error) }
+    // Keep actionable text compatible, but preserve bounded failure facts for
+    // controlled retries. Never pass a response body or credential object on.
+    const source = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; status?: unknown } : {}
+    const failure = {
+      ...(typeof source.name === 'string' ? { name: source.name.slice(0, 64) } : {}),
+      ...(typeof source.code === 'string' || typeof source.code === 'number' ? { code: String(source.code).slice(0, 80) } : {}),
+      ...(typeof source.status === 'number' && Number.isInteger(source.status) ? { status: source.status } : {}),
+    }
+    return { ok: false, reason: errorMessage(error), failure }
   }
 }

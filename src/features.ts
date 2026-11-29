@@ -3,6 +3,7 @@
 import { InputError, persistPreferences, portablePreferences, validatePreferences } from './preferences.js'
 import { accountHealth } from './health.js'
 import { validateContextOverrides } from './catalog.js'
+import { readStore } from './accounts.js'
 
 /** Store only a fixed failure category, never the exception or upstream text. */
 export function activityReason(error) {
@@ -36,9 +37,11 @@ export async function recordOperation(deps, action, operation, summarize = () =>
 export async function applyPreferences(deps, patch) {
   const validated = validatePreferences(patch)
   if ('modelOverrides' in validated) validateContextOverrides(deps.catalog, validated.modelOverrides)
+  if (validated.accountPoolIds?.some(id => !readStore().accounts.some(account => account.id === id))) throw new InputError('账号池包含不存在的账号，请刷新后重试')
   const wasDailyCheckinEnabled = deps.settings.dailyCheckinEnabled === true
   await persistPreferences(validated)
   Object.assign(deps.settings, validated)
+  if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) deps.accountPool?.clear()
   if ('refreshIntervalMs' in validated) deps.rescheduleCatalog?.()
   if ('dailyCheckinEnabled' in validated && validated.dailyCheckinEnabled !== wasDailyCheckinEnabled) {
     deps.rescheduleDailyCheckin?.(validated.dailyCheckinEnabled)

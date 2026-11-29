@@ -198,3 +198,62 @@ export async function fetchBusyLevels(client, modelIds: string[]): Promise<Map<s
 export function preferLive(previous, discovered) {
   return discovered.length > 0 ? discovered : previous
 }
+
+export type CatalogDiffModel = {
+  id: string
+  name?: string
+  ratio?: string
+  context?: number
+  maxOutput?: number
+  supportsImages?: boolean
+  strengths?: readonly string[]
+  defaultStrength?: string
+  allowOff?: boolean
+}
+export type CatalogDiffValue = string | number | boolean | string[] | null
+export type CatalogDiffField = { field: string; before: CatalogDiffValue; after: CatalogDiffValue }
+export type CatalogChanges = {
+  added: Array<{ id: string; name: string }>
+  removed: Array<{ id: string; name: string }>
+  changed: Array<{ id: string; name: string; fields: CatalogDiffField[] }>
+  hasChanges: boolean
+}
+
+function comparableModel(model: CatalogDiffModel): Record<string, CatalogDiffValue> {
+  const ratio = typeof model.ratio === 'string' ? model.ratio.trim() : ''
+  const match = /^(\d+(?:\.\d+)?)\s*[x×]$/i.exec(ratio)
+  const positive = (value: number | undefined) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+  return {
+    name: model.name || model.id,
+    ratio: match ? `${Number(match[1])}x` : ratio || null,
+    context: positive(model.context),
+    maxOutput: positive(model.maxOutput),
+    supportsImages: model.supportsImages === true,
+    strengths: [...new Set((model.strengths ?? []).filter(value => typeof value === 'string'))].sort(),
+    defaultStrength: model.defaultStrength || null,
+    allowOff: model.allowOff !== false,
+  }
+}
+
+/**
+ * Compare stable catalog metadata without mutating either input. Call only
+ * after a successful, complete live discovery; cache/fallback/partial results
+ * cannot establish removals. Busy levels and transient promotions are ignored.
+ * Selection and overrides deliberately do not enter this function.
+ */
+export function diffModels(previous: readonly CatalogDiffModel[], current: readonly CatalogDiffModel[]): CatalogChanges {
+  const index = (models: readonly CatalogDiffModel[]) => new Map(models.filter(model => model && typeof model.id === 'string' && model.id !== '').map(model => [model.id, model]))
+  const before = index(previous), after = index(current)
+  const identity = (model: CatalogDiffModel) => ({ id: model.id, name: model.name || model.id })
+  const added = [...after.values()].filter(model => !before.has(model.id)).map(identity)
+  const removed = [...before.values()].filter(model => !after.has(model.id)).map(identity)
+  const changed: CatalogChanges['changed'] = []
+  for (const model of after.values()) {
+    const old = before.get(model.id)
+    if (!old) continue
+    const left = comparableModel(old), right = comparableModel(model)
+    const fields = Object.keys(right).filter(field => JSON.stringify(left[field]) !== JSON.stringify(right[field])).map(field => ({ field, before: left[field], after: right[field] }))
+    if (fields.length) changed.push({ ...identity(model), fields })
+  }
+  return { added, removed, changed, hasChanges: added.length > 0 || removed.length > 0 || changed.length > 0 }
+}

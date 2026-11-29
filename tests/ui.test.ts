@@ -14,6 +14,7 @@ type PendingRequest = {
   reject(reason?: unknown): void
 }
 type Write = { path: string; body: any }
+type PostedRequest = { path: string; options: { method?: string; body?: string; signal?: AbortSignal } }
 type Download = { name: string; blob: Blob | undefined }
 function latest<T>(items: T[]): T {
   const item = items.at(-1)
@@ -43,6 +44,7 @@ function harness(surface = 'settings', rootProps = {}) {
   const intervals: Array<() => void> = []
   const pending: PendingRequest[] = []
   const writes: Write[] = []
+  const posted: PostedRequest[] = []
   const copied: string[] = []
   const downloads: Download[] = []
   const blobs = new Map<string, Blob>()
@@ -114,6 +116,7 @@ function harness(surface = 'settings', rootProps = {}) {
       if (options.method === 'POST') {
         const body = JSON.parse(options.body ?? '{}')
         writes.push({ path, body })
+        posted.push({ path, options })
         const reply = postResponses.get(path)
         const result = await (typeof reply === 'function' ? reply(body) : reply ?? { ok: true, enabled: 1 })
         return { ok: true, text: async () => JSON.stringify(result) }
@@ -191,7 +194,7 @@ function harness(surface = 'settings', rootProps = {}) {
     render()
   }
   render()
-  return { render, findAll, one, text, settle, fail, pending, writes, intervals, copied, postResponses, confirmations, controls, downloads, exposed }
+  return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, copied, postResponses, confirmations, controls, downloads, exposed }
 }
 
 test('client components preserve settings and composer interactions', async () => {
@@ -577,7 +580,7 @@ const nameWrites = () => names.writes.filter((entry) => entry.path === '/account
 openNameDialog()
 const nameDialogTitle = names.one((node) => node.props.id === nameDialog().props['aria-labelledby'], nameDialog())
 assert.equal(names.text(nameDialogTitle), '修改名称', 'the popup has a visible accessible title')
-assert.equal(names.findAll((node) => node.type === 'input', nameRow()).length, 0, 'editing does not replace the saved name inside the row')
+assert.equal(names.findAll((node) => node.type === 'input' && node.props['aria-label'] === '账号名称', nameRow()).length, 0, 'editing does not replace the saved name inside the row')
 assert.equal(names.text(names.one((node) => node.props.className === 'dca-pool-account-name', nameRow())), 'Example')
 assert.equal(nameInput().props.value, 'Example')
 nameInput().props.onChange({ target: { value: '未保存的名称' } })
@@ -1155,10 +1158,13 @@ test('row buttons switch accounts manually and automatic check-in saves after ac
   }
   const pool = app.one((node) => node.props.className === 'dca-pool')
   assert.deepEqual(pool.props.children.filter(Boolean).map((node) => node.props.className), [
-    'dca-pool-head', 'dca-pool-modebar', 'dca-pool-toolbar', 'dca-pool-table',
+    'dca-pool-card-head', 'dca-pool-modebar', 'dca-pool-toolbar', 'dca-hint', 'dca-pool-table',
   ], 'account title, check-in settings, batch actions and rows follow the reference module order')
-  const header = app.one((node) => node.props.className === 'dca-pool-head')
-  assert.equal(app.findAll((node) => node.type === 'button' || node.type === 'p', header).length, 0, 'the title row contains only the title')
+  const header = app.one((node) => node.props.className === 'dca-pool-card-head', pool)
+  const auto = app.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '账号池自动切换', header)
+  assert.equal(auto.props['aria-checked'], false, 'automatic switching sits beside the account-pool title and defaults off')
+  assert.equal(app.findAll((node) => node.props.className === 'dca-pool-member', pool).length, 2)
+  assert.match(app.text(header), /已入池 0 \/ 2/)
   const modebar = app.one((node) => node.props.className === 'dca-pool-modebar')
   assert.deepEqual(app.findAll((node) => node.props.role === 'switch', modebar).map((node) => node.props['aria-label']), ['每天自动签到'])
   const batch = app.one((node) => node.props.className === 'dca-pool-toolbar')
@@ -1231,10 +1237,10 @@ test('row buttons switch accounts manually and automatic check-in saves after ac
   assert.match(app.text(panel()), /保存自动签到设置失败：签到设置保存被拒绝/)
 })
 
-test('batch account actions include every account without membership controls', async () => {
+test('batch account actions include all accounts independently from opt-in membership controls', async () => {
   const app = harness()
   const responses: Record<string, any> = {
-    '/status': { ok: true, settings: { accountPoolEnabled: true, accountPoolMemberIds: [], dailyCheckinEnabled: false } },
+    '/status': { ok: true, settings: { accountPoolEnabled: true, accountPoolMemberIds: ['primary'], dailyCheckinEnabled: false } },
     '/models': initialModels,
     '/account': { ok: true, credit: { remain: 10 } },
     '/accounts': { ok: true, activeId: 'primary', memberAccountIds: [], accounts: [
@@ -1263,8 +1269,11 @@ test('batch account actions include every account without membership controls', 
     app.render()
   }
   await drain()
-  assert.equal(app.findAll((node) => node.type === 'input' && node.props.type === 'checkbox', panel()).length, 0)
-  assert.doesNotMatch(app.text(panel()), /本池包含的账号|全选|全不选|勾选加入账号池/)
+  const members = () => app.findAll((node) => node.type === 'input' && node.props.className === 'dca-pool-member', panel())
+  assert.equal(members().length, 3, 'each account has one automatic-pool membership checkbox')
+  assert.ok(members().every((node) => node.props.checked === false), 'retired membership settings cannot silently opt accounts into the new pool')
+  assert.equal(app.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '账号池自动切换', panel()).props['aria-checked'], false)
+  assert.match(app.text(panel()), /已入池 0 \/ 3/)
   assert.equal(button('检查全部账号').props.disabled, false)
   assert.equal(button('一键签到').props.disabled, false, 'any eligible account enables claims, regardless of retired membership settings')
   assert.equal(button('测试连接').props.disabled, false)
@@ -1289,4 +1298,106 @@ test('batch account actions include every account without membership controls', 
   await drain()
   assert.equal(button('一键签到').props.disabled, false, 'new accounts take part in batch actions immediately')
   assert.equal(app.findAll((node) => node.type === 'button' && app.text(node) === '切换', panel()).length, 4, 'new accounts get their own manual switch button')
+  assert.equal(members().length, 4)
+  assert.ok(members().every((node) => node.props.checked === false), 'new/imported accounts do not join the automatic pool without selection')
+})
+
+async function routingHarness(overrides: Record<string, any> = {}) {
+  const app = harness()
+  const responses: Record<string, any> = {
+    '/status': { ok: true, settings: { dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [], ...overrides.settings } },
+    '/models': initialModels,
+    '/account': { ok: true, credit: { remain: 10 } },
+    '/accounts': { ok: true, activeId: 'primary', routing: { environmentOverride: false, ...overrides.routing }, accounts: [
+      { id: 'primary', label: '主账号', active: true, checkin: { claimable: false } },
+      { id: 'backup', label: '备用账号', active: false, checkin: { claimable: true } },
+    ] },
+  }
+  const drain = () => flushSettings(app, responses)
+  await drain()
+  const panel = () => app.one((node) => node.props.role === 'tabpanel' && node.props.id.endsWith('-panel-account'))
+  const auto = () => app.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '账号池自动切换', panel())
+  const member = (name: string) => app.one((node) => node.type === 'input' && node.props['aria-label'] === `将${name}加入自动切换账号池`, panel())
+  const button = (name: string) => app.one((node) => node.type === 'button' && app.text(node) === name, panel())
+  return { app, responses, drain, panel, auto, member, button }
+}
+
+test('automatic pool membership waits for acknowledgement, blocks duplicate saves and preserves manual current', async () => {
+  const { app, responses, drain, panel, auto, member, button } = await routingHarness()
+  assert.equal(auto().props['aria-checked'], false)
+  assert.equal(member('备用账号').props.checked, false)
+  assert.equal(member('备用账号').props.disabled, false, 'membership can be prepared with automatic switching off')
+  const beforeCurrent = app.one((node) => node.props.key === 'primary' && node.props.className?.startsWith('dca-pool-row')).props.className
+  let acknowledge: (body: unknown) => void = () => {}
+  app.postResponses.set('/preferences/save', () => new Promise((resolve) => { acknowledge = resolve }))
+  const onChange = member('备用账号').props.onChange
+  const changing = onChange({ target: { checked: true } })
+  const duplicate = onChange({ target: { checked: true } })
+  await duplicate
+  app.render()
+  assert.equal(app.writes.filter(write => write.path === '/preferences/save').length, 1)
+  assert.deepEqual(latest(app.writes), { path: '/preferences/save', body: { accountPoolIds: ['backup'] } })
+  assert.equal(member('备用账号').props.checked, false, 'an unsaved selection is never presented as saved')
+  assert.equal(member('备用账号').props.disabled, true)
+  assert.equal(auto().props.disabled, true)
+  assert.equal(button('检查全部账号').props.disabled, true)
+  assert.equal(app.pending.length, 0, 'reload waits for the save acknowledgement')
+  responses['/status'].settings.accountPoolIds = ['backup']
+  acknowledge({ ok: true, preferences: { accountAutoSwitchEnabled: false, accountPoolIds: ['backup'] } })
+  await drain(); await changing; app.render()
+  assert.equal(member('备用账号').props.checked, true)
+  assert.equal(member('主账号').props.checked, false)
+  assert.equal(auto().props['aria-checked'], false, 'membership edits do not implicitly enable switching')
+  assert.match(app.text(panel()), /已入池 1 \/ 2/)
+  assert.equal(app.one((node) => node.props.key === 'primary' && node.props.className?.startsWith('dca-pool-row')).props.className, beforeCurrent)
+  assert.ok(!app.writes.some(write => write.path === '/accounts/activate'), 'pool edits never change the saved current account')
+
+  app.postResponses.set('/preferences/save', () => new Promise((resolve) => { acknowledge = resolve }))
+  const onClick = auto().props.onClick
+  const enabling = onClick()
+  await onClick()
+  app.render()
+  assert.equal(app.writes.filter(write => write.path === '/preferences/save').length, 2)
+  assert.deepEqual(latest(app.writes), { path: '/preferences/save', body: { accountAutoSwitchEnabled: true } })
+  assert.equal(auto().props['aria-checked'], false)
+  assert.equal(auto().props['aria-busy'], true)
+  responses['/status'].settings.accountAutoSwitchEnabled = true
+  acknowledge({ ok: true, preferences: { accountAutoSwitchEnabled: true, accountPoolIds: ['backup'] } })
+  await drain(); await enabling; app.render()
+  assert.equal(auto().props['aria-checked'], true)
+  assert.equal(member('备用账号').props.checked, true)
+  assert.match(app.text(panel()), /当前账号未入池/)
+  assert.equal(member('主账号').props.disabled, false)
+})
+
+test('rejected pool settings retain the last saved switch and selected accounts', async () => {
+  const { app, panel, auto, member } = await routingHarness({ settings: { accountAutoSwitchEnabled: true, accountPoolIds: ['backup'] } })
+  app.postResponses.set('/preferences/save', { ok: false, error: '账号池写入被拒绝' })
+  await member('备用账号').props.onChange({ target: { checked: false } })
+  app.render()
+  assert.equal(member('备用账号').props.checked, true)
+  assert.equal(auto().props['aria-checked'], true)
+  assert.equal(member('备用账号').props.disabled, false)
+  assert.match(app.text(panel()), /保存账号池设置失败：账号池写入被拒绝/)
+  await auto().props.onClick(); app.render()
+  assert.equal(auto().props['aria-checked'], true)
+  assert.deepEqual(latest(app.writes), { path: '/preferences/save', body: { accountAutoSwitchEnabled: false } })
+  app.postResponses.set('/preferences/save', { ok: true, preferences: { accountAutoSwitchEnabled: false } })
+  await member('主账号').props.onChange({ target: { checked: true } }); app.render()
+  assert.equal(member('主账号').props.checked, false, 'incomplete success acknowledgements are also rejected')
+  assert.equal(member('备用账号').props.checked, true)
+  assert.equal(auto().props['aria-checked'], true)
+})
+
+test('environment credentials disable automatic switching while saved pool choices remain visible', async () => {
+  const { app, auto, member, panel } = await routingHarness({
+    settings: { accountAutoSwitchEnabled: true, accountPoolIds: ['backup'] },
+    routing: { environmentOverride: true },
+  })
+  assert.equal(auto().props.disabled, true)
+  assert.equal(member('备用账号').props.checked, true)
+  assert.equal(member('主账号').props.checked, false)
+  assert.match(app.text(panel()), /环境变量凭证优先/)
+  assert.doesNotMatch(app.text(panel()), /并发与排队|本地并发/)
+  assert.equal(app.writes.length, 0)
 })

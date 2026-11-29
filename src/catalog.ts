@@ -10,7 +10,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { discoverModels, FALLBACK_MODELS } from './models.js'
+import { discoverModels, FALLBACK_MODELS, diffModels } from './models.js'
 import { errorMessage } from './errors.js'
 import { InputError } from './preferences.js'
 
@@ -55,10 +55,11 @@ export class Catalog {
   busyError: string | undefined
   busyProbeAttempted: boolean
   refreshedAt: number | undefined
-  pending: Promise<{ changed: boolean; source: string; error?: string }> | null
+  pending: Promise<{ changed: boolean; source: string; error?: string; changes?: ReturnType<typeof diffModels> }> | null
   enabledIds: string[] | null
   overrides: Record<string, ModelOverride>
   listeners: Set<() => void>
+  lastChanges: (ReturnType<typeof diffModels> & { at: number }) | null
 
   constructor(options: { log?: (line: string) => void } = {}) {
     this.log = options.log ?? (() => {})
@@ -69,6 +70,7 @@ export class Catalog {
     this.busyProbeAttempted = false
     this.refreshedAt = undefined
     this.pending = null
+    this.lastChanges = null
     this.enabledIds = null
     this.overrides = {}
     this.listeners = new Set()
@@ -264,6 +266,8 @@ export class Catalog {
 
   async #refresh(client) {
     const before = this.current
+    const hadBaseline = this.source === 'gateway' || this.source === 'cache'
+    let changes
     const previousBusyError = this.busyError
     const result = await discoverModels(client)
 
@@ -277,7 +281,15 @@ export class Catalog {
     // A fallback result never replaces a live catalog: the static table is a
     // first-start courtesy, not a downgrade path.
     if (result.source === 'gateway') {
-      this.current = result.models
+      this.current = result.models.map(model => {
+        if (result.capabilitiesComplete !== false) return model
+        const previous = before.find(item => item.id === model.id)
+        return previous ? { ...model, strengths: previous.strengths, defaultStrength: previous.defaultStrength, allowOff: previous.allowOff } : model
+      })
+      if (hadBaseline) {
+        changes = diffModels(before, this.current)
+        if (changes.hasChanges) this.lastChanges = { ...changes, at: Date.now() }
+      }
       this.source = 'gateway'
       this.refreshedAt = Date.now()
       this.busyProbeAttempted = true
@@ -292,7 +304,7 @@ export class Catalog {
 
     const changed = !sameCatalog(before, this.current)
     if (changed) this.#notify()
-    return { changed, source: this.source, error: this.lastError }
+    return { changed, source: this.source, error: this.lastError, ...(changes ? { changes } : {}) }
   }
 
   /** Subscribe to catalog changes; returns the disposer. */

@@ -227,15 +227,50 @@ class CodeArtsAdapter extends LlmAdapter {
    * @returns {AsyncGenerator<any>} Host stream chunks.
    */
   async *stream(options) {
-    const model = this.#effective(this.deps.catalog.find(options.model))
-    let client
+    const binding = this.deps.accountPool?.bind(options.signal)
+    let resolved
     try {
-      client = await this.#client()
+      options.signal?.throwIfAborted()
+      resolved = binding ? await binding.resolve() : await this.deps.credentials.resolve()
+      options.signal?.throwIfAborted()
     } catch (error) {
       if (error?.name !== 'AbortError' && !options.signal?.aborted) this.#reportError(error)
       // Credential resolution has always rejected stream acquisition directly.
       throw error
     }
+
+    // Only retry before any observable output; a partially streamed reply is never replayed.
+    while (true) {
+      const client = await this.#client(resolved)
+      let failure
+      let failureChunk
+      let emitted = false
+      for await (const chunk of this.#streamAttempt(options, client, error => { failure = error })) {
+        if (chunk.type === 'finish' && chunk.reason?.kind === 'error') failureChunk = chunk
+        else { emitted = true; yield chunk }
+      }
+      if (!failureChunk) return
+      if (failure && !emitted && !options.signal?.aborted) {
+        let next
+        let cancelled = false
+        try { next = await binding?.next(failure) } catch (error) {
+          // Ordinary credential failures retain the upstream error; cancellation does not.
+          cancelled = error?.name === 'AbortError'
+        }
+        if (cancelled || options.signal?.aborted) {
+          yield { type: 'finish', reason: { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } } }
+          return
+        }
+        if (next) { resolved = next; continue }
+      } else if (failure) binding?.recordFailure(failure)
+      if (failure?.name !== 'AbortError' && !options.signal?.aborted) this.#reportError(failure)
+      yield failureChunk
+      return
+    }
+  }
+
+  async *#streamAttempt(options, client, onFailure) {
+    const model = this.#effective(this.deps.catalog.find(options.model))
 
     /** @type {number} */ let nextIndex = 0
     /** Open text block index, or undefined when none is open. */
@@ -431,9 +466,7 @@ class CodeArtsAdapter extends LlmAdapter {
         reason: pendingFinish ?? (sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }),
       }
     } catch (error) {
-      if (error?.name !== 'AbortError' && !options.signal?.aborted) {
-        this.#reportError(error)
-      }
+      onFailure(error)
       yield* closeAll()
 
       const failure = describeFailure(error)
@@ -458,8 +491,7 @@ class CodeArtsAdapter extends LlmAdapter {
   }
 
   /** Build (or reuse) the gateway client for the current credential. */
-  async #client() {
-    const resolved = await this.deps.credentials.resolve()
+  async #client(resolved) {
     const key = resolved.key
     const signature = `${key.ak}:${key.securityToken}`
     const existing = this.clients.get(signature)
