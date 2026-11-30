@@ -185,8 +185,30 @@ test('an already-claimed refusal is shown as signed and is never retried', async
   const view = await checkin.readCheckin(client, { accountId: 'already', now: later(60_000) })
   assert.equal(view.claimedToday, true)
   assert.equal(view.claimable, false)
+  assert.deepEqual(checkin.todaySummary([{ id: 'already', label: '已签账号' }], clock), { total: 1, done: 1, pending: 0 })
   await checkin.claimDaily(client, { accountId: 'already', now: later(500_000) })
   assert.equal(calls.posts.length, 1)
+})
+
+test('expired campaigns are excluded consistently from the read-only status and claims', async () => {
+  const { client, calls } = fake({ items: [benefit(34, { expireAt: later(-1).toISOString() })] })
+  const view = await checkin.readCheckin(client, { accountId: 'expired', now: clock })
+  assert.equal(view.available, false)
+  assert.equal(view.claimable, false)
+  assert.equal(view.amount, 0)
+  assert.equal(view.campaigns.length, 0)
+  assert.equal(view.unavailable[0].campaignId, 34)
+  await checkin.claimDaily(client, { accountId: 'expired', now: clock })
+  assert.equal(calls.posts.length, 0)
+})
+
+test('the daily summary reports a remaining failure instead of an already-claimed campaign', async () => {
+  const { client } = fake({ items: [benefit(34), benefit(40)], outcomes: [{ code: 'ALREADY_CLAIMED', message: '已经领取' }, network()] })
+  await checkin.claimDaily(client, { accountId: 'mixed', now: clock })
+  const summary = checkin.todaySummary([{ id: 'mixed', label: '混合账号' }], clock)
+  assert.equal(summary.done, 0)
+  assert.equal(summary.pending, 1)
+  assert.equal(summary.lastError, '混合账号：fetch failed')
 })
 
 test('read-only status exposes the cooldown and stops presenting the activity as immediately claimable', async () => {
@@ -254,6 +276,29 @@ test('manual batch and automatic claims share the same attempt count and cooldow
   assert.equal(stored('shared').claimed, true)
 })
 
+test('batch claims start each cooldown after its own slow request completes', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(clock)
+  const first = fake({ outcomes: [network()] })
+  const second = fake({ outcomes: [network()] })
+  for (const gateway of [first, second]) {
+    const post = gateway.client.postJson
+    gateway.client.postJson = async (path, body) => {
+      vi.setSystemTime(Date.now() + 61_000)
+      return post(path, body)
+    }
+  }
+  await checkin.claimAllDaily({ targets: [
+    { id: 'batch-first', client: first.client },
+    { id: 'batch-second', client: second.client },
+  ] })
+  assert.equal(stored('batch-first').at, clock.getTime())
+  assert.equal(stored('batch-first').nextRetryAt, later(121_000).getTime())
+  assert.equal(stored('batch-second').at, later(61_000).getTime())
+  assert.equal(stored('batch-second').nextRetryAt, later(182_000).getTime())
+  assert.equal(checkin.retryStatus(stored('batch-second')).retryState, 'cooling')
+})
+
 test('lifecycle guard stops claims while manual claims remain available', async () => {
   const gateway = fake()
   const skipped = await checkin.claimDaily(gateway.client, { accountId: 'disabled', now: clock, shouldContinue: () => false })
@@ -312,7 +357,7 @@ test('list retry success clears the read-failure record before claiming', async 
 })
 
 test('claimBenefit preserves bounded failure facts, without the raw upstream response', async () => {
-  const gateway = fake({ outcomes: [Object.assign(new Error('temporary rate limit'), { status: 429, code: 'THROTTLED', response: { token: 'do-not-return' } })] })
+  const gateway = fake({ outcomes: [Object.assign(new Error('temporary rate limit'), { status: 429, code: 'THROTTLED', response: { token: 'offline-test-token' } })] })
   const result = await claimBenefit(gateway.client, 34)
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('expected failure')

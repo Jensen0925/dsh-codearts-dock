@@ -76,8 +76,8 @@ function adapterWith(chunks: GatewayEvent[], credential = { key:{ ak:'AK', sk:'S
 
 function adapterWithPendingAccountSwitch() {
   const controller = new AbortController();
-  const primary = { key: { ak: 'primary', sk: 'TEST_SK', securityToken: 'PRIMARY_TOKEN' } };
-  const backup = { key: { ak: 'backup', sk: 'TEST_SK', securityToken: 'BACKUP_TOKEN' } };
+  const primary = { key: { ak: 'primary', sk: 'TEST_SK', securityToken: 'FAKE_PRIMARY_TOKEN' } };
+  const backup = { key: { ak: 'backup', sk: 'TEST_SK', securityToken: 'FAKE_BACKUP_TOKEN' } };
   const failure = Object.assign(new Error('账号余额不足'), { status: 402 });
   const reported: unknown[] = [];
   const requested: string[] = [];

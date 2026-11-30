@@ -94,7 +94,7 @@ To shorten the model list or adjust parameters, open **Settings → CodeArts →
 - **View balances while chatting**: Click the credit indicator beside the composer to see each account's balance and update time, or manually switch the active account.
 - **Check accounts together**: Check all added accounts for invalid credentials or insufficient permissions, insufficient credits, rate limits, and network errors.
 
-Your account selection is retained after a restart. Failed requests do not trigger automatic account rotation, and switching accounts does not resend requests already in progress.
+Your account selection is retained after a restart. Automatic rotation is off by default; when you enable the account pool and select members, only insufficient-credit or account-level rate-limit failures before any reply can switch to another pool member. Partial replies are never replayed, and environment credentials still take priority.
 
 ![Accounts: balances, expiring credits, health status, and account switching](docs/assets/dsh-codearts-dock-account-pool.png)
 
@@ -102,9 +102,9 @@ Your account selection is retained after a restart. Failed requests do not trigg
 
 - **Find models quickly**: Search by name or ID, filter by enabled status or image/reasoning support, and sort by credit multiplier.
 - **Configure each model**: Adjust image and thinking switches, default reasoning level, and context length. Save to apply the changes in Harness.
-- **Check status and test models**: View multipliers, promotion labels, and busy status reported by the service. Test a model with the current draft settings and see the elapsed time.
+- **Check status and test models**: View multipliers, promotion labels, and busy status reported by the service. Test text, image understanding, tool round trips, and declared reasoning levels with the current draft settings.
 
-Context length cannot exceed the model catalog's limit, and capability switches depend on what the model actually supports. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
+Context length cannot exceed the model catalog's limit, and capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
 
 ![Models: search, filters, capability switches, reasoning levels, context lengths, and model tests](docs/assets/dsh-codearts-dock-model-settings.png)
 
@@ -112,7 +112,7 @@ Context length cannot exceed the model catalog's limit, and capability switches 
 
 | Feature | How it works |
 | --- | --- |
-| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running. |
+| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running; temporary failures retry with a cooldown and a three-attempt daily cap. |
 | Manual check-in | Attempts to claim check-in rewards and other eligible benefits for all added accounts. Eligibility and results are determined by the upstream service. |
 | Local activity history | Keeps the latest 200 account, configuration, check-in, and error events. Supports filtering and clearing, and survives restarts. |
 | Connection diagnostics | Checks connection status and copies a report containing selected diagnostic fields to help investigate issues. |

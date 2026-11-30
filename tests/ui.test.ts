@@ -197,6 +197,18 @@ function harness(surface = 'settings', rootProps = {}) {
   return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, copied, postResponses, confirmations, controls, downloads, exposed }
 }
 
+async function flushSettings(instance, responses) {
+  await new Promise(setImmediate)
+  let turns = 0
+  while (instance.pending.length && turns++ < 20) {
+    const path = instance.pending[0].path
+    assert.ok(path in responses, `Unexpected request ${path}`)
+    await instance.settle(path, responses[path])
+  }
+  assert.equal(instance.pending.length, 0)
+  instance.render()
+}
+
 test('client components preserve settings and composer interactions', async () => {
 const app = harness()
 assert.deepEqual(app.pending.map((request) => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
@@ -481,17 +493,6 @@ assert.equal(otherProvider.render(), null)
 assert.equal(otherProvider.pending.length, 0)
 console.log('✓ composer shows concise health states, keeps raw errors out of row text, and supports account switching')
 
-async function flushSettings(instance, responses) {
-  await new Promise(setImmediate)
-  let turns = 0
-  while (instance.pending.length && turns++ < 20) {
-    const path = instance.pending[0].path
-    assert.ok(path in responses, `Unexpected request ${path}`)
-    await instance.settle(path, responses[path])
-  }
-  assert.equal(instance.pending.length, 0)
-  instance.render()
-}
 // Deferred writes expose progress before acknowledgement and before the subsequent reload.
 const switching = harness()
 const switchResponses = { ...fixtures, '/accounts': { ok: true, accounts: [
@@ -851,6 +852,7 @@ assert.match(autoLine[0].props.title, /系统自动发放/)
 console.log('✓ the check-in cell reports per-campaign progress and explains ineligible ones')
 
 
+
 // ── a claimed bonus must not leave the composer showing the old balance ─────
 //
 // Two separate slots: the check-in button on the settings page, the reading beside
@@ -925,6 +927,38 @@ assert.equal(await claimAnnounces(0), 0, 'a claim that claimed nothing announces
 console.log('✓ a claim announces a credit change, and a claim that claimed nothing stays quiet')
 
 })
+
+
+test('check-in retry states stay visible with attempts and next retry details', async () => {
+  const app = harness()
+  const retryAt = Date.now() + 60_000
+  const responses = {
+    '/status': { ok: true, settings: { dailyCheckinEnabled: false } },
+    '/models': initialModels,
+    '/account': { ok: true, credit: { remain: 10 } },
+    '/accounts': { ok: true, activeId: 'retry', accounts: [{
+      id: 'retry', label: '重试账号', active: true,
+      checkin: {
+        available: true, claimable: false, claimedToday: false, amount: 100,
+        retryState: 'cooling', retryable: true, attemptCount: 2, maxAttempts: 3,
+        nextRetryAt: retryAt, lastError: '临时网络错误',
+        campaigns: [{ key: '34', campaignId: 34, label: '每日签到领100积分', claimable: false, claimedToday: false,
+          retryState: 'cooling', retryable: true, attemptCount: 2, maxAttempts: 3, nextRetryAt: retryAt, lastError: '临时网络错误' }],
+        unavailable: [],
+      },
+    }] },
+  }
+  await flushSettings(app, responses)
+  const row = app.one((node) => node.props.key === 'retry' && node.props.className?.startsWith('dca-pool-row'))
+  const badge = app.one((node) => node.props.className?.includes('dca-checkin-badge'), row)
+  assert.match(app.text(badge), /等待重试/)
+  const details = app.one((node) => node.type === 'details' && node.props.className === 'dca-checkin-details', row)
+  assert.equal(details.props.open, undefined)
+  assert.match(details.props.children.map(app.text).join(''), /已尝试 2\/3 次/)
+  assert.match(details.props.children.map(app.text).join(''), /临时网络错误/)
+  assert.match(details.props.children.map(app.text).join(''), /下次可重试/)
+})
+
 
 test('activity loads on demand, filters, retries without losing history, and confirms clearing', async () => {
   const app = harness()
@@ -1058,25 +1092,28 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   assert.equal(testButton().props.disabled, false)
   let finishTest: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finishTest = resolve }))
-  const testing = testButton().props.onClick()
+  testButton().props.onClick()
+  app.render(); app.render()
+  assert.equal(app.writes.length, 0, 'opening the capability panel sends no request')
+  const testing = button('运行所选测试').props.onClick()
   app.render()
   assert.match(app.text(testButton()), /测试中/)
   assert.equal(testButton().props.disabled, true, 'the in-flight test cannot be submitted twice')
   assert.deepEqual(latest(app.writes), {
     path: '/models/test',
-    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 } },
+    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 }, capabilities: true, items: ['text', 'images', 'tools', 'tool-result', 'thinking:high', 'thinking:max'] },
   })
-  finishTest({ ok: true, elapsedMs: 124 })
+  finishTest({ ok: true, elapsedMs: 124, results: [{ key: 'text', status: 'passed', reason: '预期正文' }] })
   await testing
   app.render()
-  assert.match(app.text(app.render()), /测试成功.*124.*ms/)
+  assert.match(app.text(app.render()), /1\/1 项通过.*124.*ms/)
   assert.equal(Number(select().props.value), 65536)
   assert.equal(button('保存模型配置').props.disabled, false, 'testing leaves the local changes unsaved')
   assert.ok(!app.writes.some((entry) => entry.path === '/models/select'), 'testing never saves model settings')
   assert.ok(!app.pending.some((entry) => entry.path === '/models'), 'testing does not reload and replace the draft')
 
   app.postResponses.set('/models/test', { ok: false, elapsedMs: 60, error: 'MODEL_UNAVAILABLE' })
-  await testButton().props.onClick()
+  await button('运行所选测试').props.onClick()
   app.render()
   assert.match(app.text(app.render()), /测试失败.*MODEL_UNAVAILABLE/)
   assert.doesNotMatch(app.text(app.render()), /测试成功/)
@@ -1111,8 +1148,10 @@ test('outdated context overrides above the upstream limit render as default and 
   assert.equal(select().props.value, '', 'an old 2M override is unavailable for a 128K model')
   const choices = app.findAll((node) => node.type === 'option', select()).map((node) => String(node.props.value))
   assert.ok(!choices.includes('2097152'), 'an unsupported saved value cannot be reselected')
-  app.postResponses.set('/models/test', { ok: true, elapsedMs: 10 })
-  await testButton().props.onClick()
+  app.postResponses.set('/models/test', { ok: true, elapsedMs: 10, results: [] })
+  testButton().props.onClick()
+  app.render(); app.render()
+  await button('运行所选测试').props.onClick()
   app.render()
   assert.equal(latest(app.writes).body.overrides.context, null, 'testing clears the stale override instead of forwarding it')
   app.one((node) => node.type === 'input' && node.props['aria-label'] === 'Coder').props.onChange({ target: { checked: false } })

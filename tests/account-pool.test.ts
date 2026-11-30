@@ -108,7 +108,7 @@ test('binding snapshots selection, current account and permanent key before asyn
   const binding = f.pool.bind()
   const pending = binding.resolve()
   f.state.store.activeId = 'c'
-  f.state.store.accounts[0]!.sk = 'ROTATED_AFTER_BIND'
+  f.state.store.accounts[0]!.sk = 'FAKE_SK_ROTATED_AFTER_BIND'
   f.state.settings.accountPoolIds = ['c']
   f.state.settings.accountAutoSwitchEnabled = false
   release()
@@ -226,6 +226,16 @@ test('cancellation before or during resolution never retries or marks healthy me
   assert.equal((await f.pool.bind().resolve()).accountId, 'a')
 })
 
+test('failure bookkeeping after cancellation never cools down the selected account', async () => {
+  const f = enabled(['a', 'b']), controller = new AbortController()
+  const binding = f.pool.bind(controller.signal)
+  assert.equal((await binding.resolve()).accountId, 'a')
+  controller.abort()
+  assert.equal(binding.recordFailure(quota()), null)
+  assert.equal((await f.pool.bind().resolve()).accountId, 'a')
+  assert.deepEqual(f.switches, [])
+})
+
 test('history failures do not replace a successful credential selection and last switch is returned by value', async () => {
   const f = enabled(['b'])
   f.setSwitchHook(async () => { throw new Error('fake history unavailable') })
@@ -323,6 +333,7 @@ test('adapter cancellation during the first attempt never retries a different ac
   await app.collect(controller.signal)
   assert.deepEqual(app.calls.map(c => c.ak), ['FAKE_AK_a'])
   assert.deepEqual(f.switches, [])
+  assert.equal((await f.pool.bind().resolve()).accountId, 'a', 'a cancelled attempt must not cool down its account')
 })
 
 test('adapter keeps one account even if another session changes the active account after the first delta', async () => {

@@ -84,11 +84,11 @@ function clampMaxOutput(fromGateway, fallback) {
  * Read and merge the live catalog.
  *
  * The thinking roster is optional: when that call fails the models still
- * load, they simply declare no levels. Failing the whole refresh because a
- * secondary endpoint is down would hide every model.
+ * load and the catalog keeps previously known levels. Failing the whole
+ * refresh because a secondary endpoint is down would hide every model.
  *
  * @param {import('./gateway.js').MadaoClient} client an authenticated client.
- * @returns {Promise<{models: ModelInfo[], source: 'gateway'|'fallback', error?: string}>} the catalog.
+ * @returns {Promise<{models: ModelInfo[], source: 'gateway'|'fallback', error?: string, capabilitiesComplete?: boolean}>} the catalog.
  */
 export async function discoverModels(client) {
   try {
@@ -100,6 +100,7 @@ export async function discoverModels(client) {
     }
 
     let variants = {}
+    let capabilitiesComplete = false
     let busyLevels = new Map()
     let busyError
     const [variantResult, busyResult] = await Promise.allSettled([
@@ -110,7 +111,11 @@ export async function discoverModels(client) {
     ])
     if (variantResult.status === 'fulfilled') {
       const reply = variantResult.value
-      variants = reply?.variants ?? reply?.data?.variants ?? {}
+      const roster = reply?.variants ?? reply?.data?.variants
+      if ((reply?.code === undefined || Number(reply.code) === 0) && roster && typeof roster === 'object' && !Array.isArray(roster)) {
+        variants = roster
+        capabilitiesComplete = true
+      }
     }
     if (busyResult.status === 'fulfilled') busyLevels = busyResult.value
     else busyError = describeBusyProbeFailure(busyResult.reason)
@@ -143,7 +148,7 @@ export async function discoverModels(client) {
         }
       })
 
-    return { models, source: 'gateway', busyError }
+    return { models, source: 'gateway', busyError, capabilitiesComplete }
   } catch (error) {
     return {
       models: FALLBACK_MODELS,

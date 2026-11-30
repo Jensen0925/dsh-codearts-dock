@@ -338,7 +338,7 @@ export async function readCheckin(client, options = {}) {
     return failedRead(`读取福利列表失败：${error?.message ?? error}`, readFailureToday(state, options.accountId, now), now)
   }
 
-  const eligible = claimableCampaigns(items)
+  const eligible = claimableCampaigns(items).filter((item) => !isExpired(item, now))
   // Daily campaigns signed today — here or anywhere else — plus everything still
   // claimable, so the count answers "signed or not" instead of collapsing to
   // "no campaign" the moment the last one is claimed.
@@ -629,7 +629,7 @@ export function nextCheckinRetryAt({ accountIds, dailyOnly = false, now = new Da
  * @param {(id: string) => boolean} [options.shouldInclude] recheck membership before each account and claim.
  * @returns {Promise<{attempted: number, claimed: number, skipped: number, failures: Array<{id: string, reason: string}>}>} the summary.
  */
-export async function claimAllDaily({ targets, now = new Date(), dailyOnly = false, shouldContinue = () => true, shouldInclude = () => true }) {
+export async function claimAllDaily({ targets, now = undefined as Date | undefined, dailyOnly = false, shouldContinue = () => true, shouldInclude = () => true }) {
   const summary = { attempted: 0, claimed: 0, skipped: 0, failures: [] }
 
   for (const target of targets ?? []) {
@@ -667,9 +667,9 @@ export function todaySummary(accounts, now = new Date()) {
     const entry = state.accounts[account.id] ?? {}
     const attempts = Object.values(entry).filter((attempt) => isAttempt(attempt) && attempt.day === today)
     if (attempts.length === 0) continue
-    if (attempts.every((attempt) => attempt.claimed)) done += 1
+    if (attempts.every((attempt) => attempt.claimed || attempt.failureKind === 'already_claimed')) done += 1
     else {
-      const failure = attempts.find((attempt) => !attempt.claimed && attempt.error !== undefined)
+      const failure = attempts.find((attempt) => !attempt.claimed && attempt.failureKind !== 'already_claimed' && attempt.error !== undefined)
       if (failure !== undefined) lastError ??= `${account.label}：${failure.error}`
     }
   }

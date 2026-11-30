@@ -483,6 +483,14 @@ window.__ModuleLoader__.load({
       'pool.checkinNone': ['无活动', 'No campaign'],
       'pool.checkinFailedRead': ['读取失败', 'Read failed'],
       'pool.checkinUnknown': ['未读取', 'Not read'],
+      'pool.checkinDetails': ['查看{name}的签到状态', 'View check-in status for {name}'],
+      'pool.checkin.in_progress': ['签到处理中', 'Claim in progress'],
+      'pool.checkin.cooling': ['等待重试', 'Waiting to retry'],
+      'pool.checkin.ready': ['可重试', 'Ready to retry'],
+      'pool.checkin.exhausted': ['已达今日上限', 'Daily retry limit reached'],
+      'pool.checkin.skipped': ['已跳过', 'Skipped'],
+      'pool.checkinAttempts': ['已尝试 {count}/{max} 次', '{count}/{max} attempts'],
+      'pool.checkinRetryAt': ['下次可重试：{time}', 'Next retry: {time}'],
       'pool.checkinAll': ['一键签到', 'Check in now'],
       'pool.checkinAllHint': ['立刻为所有可签到账号领取一次', 'Claim once for each eligible account'],
       'pool.dailyCheckin': ['每天自动签到', 'Automatic daily check-in'],
@@ -862,6 +870,10 @@ window.__ModuleLoader__.load({
   font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999);
   min-width:0;overflow-wrap:anywhere;
 }
+.dca-checkin-details{max-width:100%}
+.dca-checkin-details>summary{display:list-item;cursor:pointer}
+.dca-checkin-details>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dca-checkin-details-body{max-width:260px;font-size:11px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;margin-top:6px;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dca-pool-credits-row{
   grid-area:credits;align-self:center;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 6px;
   justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
@@ -1791,14 +1803,29 @@ window.__ModuleLoader__.load({
       return Array.isArray(checkin?.campaigns) ? checkin.campaigns : []
     }
 
-    function checkinCellText(checkin, t) {
+    function checkinRetryState(item, now) {
+      if (!item || item.claimedToday) return null
+      const state = item.retryState
+      if (state === 'cooling' && Number.isFinite(item.nextRetryAt) && item.nextRetryAt <= now) return 'ready'
+      return ['in_progress', 'cooling', 'ready', 'exhausted', 'skipped'].includes(state) ? state : null
+    }
+
+    function checkinRetrySummary(checkin, now) {
+      const campaigns = checkinCampaignsOf(checkin)
+      const states = (campaigns.length ? campaigns : [checkin]).map(item => checkinRetryState(item, now))
+      return ['in_progress', 'ready', 'cooling', 'exhausted', 'skipped'].find(state => states.includes(state)) ?? null
+    }
+
+    function checkinCellText(checkin, t, now = Date.now()) {
       // A bare dash here sits one column away from the credit column's own dash,
       // and two dashes side by side read as a rendering fault rather than as
       // "there is nothing to say". Every "nothing" state says what it means.
       if (!checkin) return t('pool.checkinUnknown')
       // A failed read is a failure, not "no campaign": misreporting it as one
       // hides the reason and invites a pointless "nothing to sign" conclusion.
-      if (checkin.reason) return t('pool.checkinFailedRead')
+      const retry = checkinRetrySummary(checkin, now)
+      if (checkin.reason) return `${t('pool.checkinFailedRead')}${retry ? ` · ${t(`pool.checkin.${retry}`)}` : ''}`
+      if (retry) return t(`pool.checkin.${retry}`)
       const campaigns = checkinCampaignsOf(checkin)
       if (campaigns.length === 0) {
         return checkin.claimedToday
@@ -1819,9 +1846,11 @@ window.__ModuleLoader__.load({
     }
 
     /** A visual state derived from check-in data, never from translated copy. */
-    function checkinCellState(checkin) {
+    function checkinCellState(checkin, now = Date.now()) {
       if (!checkin) return 'unknown'
       if (checkin.reason) return 'error'
+      const retry = checkinRetrySummary(checkin, now)
+      if (retry) return ['exhausted', 'skipped'].includes(retry) ? 'error' : 'progress'
       const campaigns = checkinCampaignsOf(checkin)
       if (campaigns.length === 0) {
         if (checkin.claimedToday) return 'done'
@@ -1834,25 +1863,30 @@ window.__ModuleLoader__.load({
     }
 
     /** The tooltip listing each campaign, so the count is never a mystery. */
-    function checkinTitle(checkin, t) {
-      // Why a read failed is the one fact the cell cannot fit; keep it in the
-      // tooltip so "读取失败" is never a dead end.
-      if (checkin?.reason) return String(checkin.reason)
+    function checkinTitle(checkin, t, now = Date.now()) {
       const campaigns = checkinCampaignsOf(checkin)
       const unavailable = Array.isArray(checkin?.unavailable) ? checkin.unavailable : []
-      if (campaigns.length <= 1 && unavailable.length === 0) return null
-      const lines = campaigns.map((campaign) => {
+      const attempted = item => Number.isInteger(item?.attemptCount) && item.attemptCount > 0
+      if (!checkin?.reason && campaigns.length <= 1 && unavailable.length === 0 &&
+        !attempted(checkin) && !campaigns.some(attempted)) return null
+      const describe = item => {
+        const lines = []
+        const retry = checkinRetryState(item, now)
+        if (retry) lines.push(t(`pool.checkin.${retry}`))
+        if (attempted(item)) lines.push(t('pool.checkinAttempts').replace('{count}', String(item.attemptCount)).replace('{max}', String(item.maxAttempts ?? 3)))
+        if (retry === 'cooling' && Number.isFinite(item.nextRetryAt)) lines.push(t('pool.checkinRetryAt').replace('{time}', formatTime(item.nextRetryAt)))
+        if (item.lastError || item.reason) lines.push(String(item.lastError || item.reason))
+        return lines
+      }
+      const lines = campaigns.map(campaign => {
         const mark = campaign.claimedToday ? '✓' : campaign.claimable ? '·' : '✕'
-        return `${mark} ${campaign.label}`
+        return [`${mark} ${campaign.label}`, ...describe(campaign)].join(' · ')
       })
+      if (checkin?.reason) lines.unshift(String(checkin.reason))
+      if (!campaigns.length) lines.push(...describe(checkin).filter(line => line !== checkin?.reason))
       // Say why the others are missing instead of silently dropping them.
       for (const item of unavailable) {
-        const key =
-          item.reason === 'auto'
-            ? 'pool.checkinAuto'
-            : item.reason === 'claimed'
-              ? 'pool.checkinAlreadyClaimed'
-              : 'pool.checkinNeedsCondition'
+        const key = item.reason === 'auto' ? 'pool.checkinAuto' : item.reason === 'claimed' ? 'pool.checkinAlreadyClaimed' : 'pool.checkinNeedsCondition'
         lines.push(`✕ ${item.label}（${t(key)}）`)
       }
       return lines.join('\n')
@@ -2040,7 +2074,12 @@ window.__ModuleLoader__.load({
               ...accounts.map((account) => {
                 const rowBusy = busyId === account.id
                 const checkin = account.checkin
-                const checkinState = checkinCellState(checkin)
+                const checkinState = checkinCellState(checkin, now)
+                const checkinDetail = checkinTitle(checkin, t, now)
+                const checkinBadge = h('span', { className: `dca-checkin-badge dca-checkin-${checkinState}` },
+                  checkinState === 'done' ? h('span', { 'aria-hidden': true }, '✓') : null,
+                  checkinCellText(checkin, t, now),
+                )
                 return h(
                   'div',
                   {
@@ -2122,19 +2161,12 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { className: 'dca-pool-probe-cell' },
-                    h(
-                      'div',
-                      {
-                        className: 'dca-pool-probe-main',
-                        // The count would be a riddle without the campaign names,
-                        // and a second line would break the fixed row height.
-                        ...(checkinTitle(checkin, t) === null ? {} : { title: checkinTitle(checkin, t) }),
-                      },
-                        h('span', { className: `dca-checkin-badge dca-checkin-${checkinState}` },
-                          checkinState === 'done' ? h('span', { 'aria-hidden': true }, '✓') : null,
-                          checkinCellText(checkin, t),
+                    checkinDetail === null
+                      ? h('div', { className: 'dca-pool-probe-main' }, checkinBadge)
+                      : h('details', { className: 'dca-checkin-details' },
+                          h('summary', { className: 'dca-pool-probe-main', title: checkinDetail, 'aria-label': t('pool.checkinDetails').replace('{name}', account.label) }, checkinBadge),
+                          h('div', { className: 'dca-checkin-details-body' }, checkinDetail),
                         ),
-                    ),
                   ),
                   h(
                     'div',
@@ -2949,7 +2981,7 @@ window.__ModuleLoader__.load({
                     }, testResult.ok
                       ? testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : t('models.testSuccess').replace('{elapsedMs}', testResult.elapsedMs)
                       : testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : `${t('models.testFailed')}：${testResult.error}`) : null,
-                    capabilityId === model.id ? h(ModelCapabilityTests, { key: model.id, model, override, disabled: busy !== null && busy !== `test:${model.id}`, onRunning: running => setBusy(running ? `test:${model.id}` : null), onResult: result => setTestResults(current => ({ ...current, [model.id]: result })), onClose: () => { setBusy(null); setCapabilityId(null) } }) : null,
+                    capabilityId === model.id ? h(ModelCapabilityTests, { key: model.id, model, override, disabled: busy !== null && busy !== `test:${model.id}`, onRunning: running => setBusy(running ? `test:${model.id}` : null), onResult: result => setTestResults(current => ({ ...current, [model.id]: result })), onClose: () => setCapabilityId(null) }) : null,
                   )
                 }),
               ),

@@ -53,6 +53,8 @@ export function createAccountPool(deps: PoolDeps) {
       let result: Resolved | undefined
       const available = (a: Account) => !used.has(a.id) && (blocked.get(a.id)?.until ?? 0) <= now()
       const remember = (error: any) => {
+        // Cancellation is local to this request, not evidence against its account.
+        if (signal?.aborted) return null
         const reason = accountSwitchReason(error)
         if (enabled && bound && reason) blocked.set(bound.id, { until: now() + 60_000, reason })
         return reason

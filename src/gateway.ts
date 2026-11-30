@@ -78,6 +78,13 @@ const DEFAULT_IDENTITY = {
 
 /** An upstream failure carrying the HTTP status and the gateway's own text. */
 export class GatewayError extends Error {
+  /** HTTP response status when one was received. */
+  status?: number
+  /** Upstream business code, when provided. */
+  code?: string
+  /** Whether retrying the failed operation could succeed. */
+  retryable: boolean
+
   /**
    * @param {string} message human-readable failure.
    * @param {object} [details] failure facts.

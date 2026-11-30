@@ -297,7 +297,7 @@ export class Catalog {
       if (result.busyError && result.busyError !== previousBusyError) {
         this.log(`模型繁忙度探测失败（模型目录仍可用）：${result.busyError}`)
       }
-    } else if (this.source !== 'gateway') {
+    } else if (!hadBaseline) {
       this.current = result.models
       this.source = 'fallback'
     }
@@ -324,18 +324,23 @@ export class Catalog {
   }
 }
 
-/** Cheap structural comparison: ids, names, and the capabilities that matter. */
+/** Compare metadata used by the Host, settings page, and persisted catalog. */
 function sameCatalog(a, b) {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     const left = a[i]
     const right = b[i]
     if (left.id !== right.id || left.name !== right.name) return false
-    if (left.ratio !== right.ratio || left.context !== right.context) return false
+    if (left.ratio !== right.ratio || left.context !== right.context || left.maxOutput !== right.maxOutput) return false
     if (left.supportsImages !== right.supportsImages) return false
+    if (left.defaultStrength !== right.defaultStrength || left.allowOff !== right.allowOff) return false
     if (left.busyLevel !== right.busyLevel) return false
+    if (left.description !== right.description) return false
+    if (JSON.stringify(left.time_slots) !== JSON.stringify(right.time_slots)) return false
+    if (JSON.stringify(left.promotion) !== JSON.stringify(right.promotion)) return false
+    if (left.limitedTimeHalfPrice !== right.limitedTimeHalfPrice) return false
     if (JSON.stringify(left.promoCandidates ?? []) !== JSON.stringify(right.promoCandidates ?? [])) return false
-    if (left.strengths.length !== right.strengths.length) return false
+    if (JSON.stringify(left.strengths) !== JSON.stringify(right.strengths)) return false
   }
   return true
 }

@@ -129,13 +129,11 @@ test('temporary list failure retries and stops after the shared cap', async () =
 test('temporary STS failure uses a bounded preparation cooldown and then recovers', async () => {
   await withFixture({ failIam: true }, async app => {
     await until(() => checkin.readCheckinState().readFailures[app.id]?.attemptCount === 1 && vi.getTimerCount() >= 2)
-    console.log('STS before',Date.now(),vi.getTimerCount(),checkin.readCheckinState(),app.state);
     const iamReads = app.state.iamReads
     app.state.failIam = false
     await vi.advanceTimersByTimeAsync(59_999)
     assert.equal(app.state.iamReads, iamReads)
     await vi.advanceTimersByTimeAsync(1)
-    console.log('STS after',Date.now(),vi.getTimerCount(),checkin.readCheckinState(),app.state);
     await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 2)
     assert.equal(app.state.claims.length, 1)
     assert.equal(checkin.readCheckinState().readFailures[app.id], undefined)
