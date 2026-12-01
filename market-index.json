@@ -34,7 +34,7 @@
       "repository": {
         "url": "https://github.com/Jensen0925/dsh-codearts-dock"
       },
-      "icon": "https://raw.githubusercontent.com/Jensen0925/dsh-codearts-dock/v1.6.0/icons/dsh-codearts-dock-128.png",
+      "icon": "https://raw.githubusercontent.com/Jensen0925/dsh-codearts-dock/v1.7.0/icons/dsh-codearts-dock-128.png",
       "metadata": {
         "category": "models",
         "keywords": [
@@ -52,8 +52,8 @@
       },
       "versions": [
         {
-          "version": "1.6.0",
-          "publishTimestamp": 1795919508,
+          "version": "1.7.0",
+          "publishTimestamp": 1796091562,
           "source": {
             "type": "npm"
           }
