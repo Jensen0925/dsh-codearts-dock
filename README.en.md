@@ -76,7 +76,7 @@ Install through Harness; running `npm install` in an arbitrary directory will no
 
 Open **Settings → CodeArts → Accounts**, then choose **Add an account → Browser authorization → Authorize in browser** and sign in on the official Huawei Cloud page. The plugin verifies the connection before adding the account. Authorizing the same account again updates its existing credentials.
 
-Authorization automatically uses the Huawei Cloud account already signed in to your browser. To add another account, first sign out of the current account on the Huawei Cloud website in your browser, then click **Authorize in browser** to sign in and authorize again. If authorization has already started, click **Cancel authorization** in the plugin before signing out of the current account in your browser and starting authorization again.
+Authorization uses the Huawei Cloud account already signed in to your browser. To add another account, click **Open Huawei Cloud sign-in page**, manually sign out on the Huawei Cloud website and sign in to another account, then return to the plugin and click **Authorize in browser**. If authorization has already started, click **Cancel authorization** in the plugin before switching accounts in your browser and starting authorization again.
 
 Alternatively, choose **AK / SK**, enter your Access Key ID (AK) and Secret Access Key (SK), then click **Add**.
 
