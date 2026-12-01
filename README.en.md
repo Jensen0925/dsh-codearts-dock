@@ -76,7 +76,7 @@ Install through Harness; running `npm install` in an arbitrary directory will no
 
 Open **Settings → CodeArts → Accounts**, then choose **Add an account → Browser authorization → Authorize in browser** and sign in on the official Huawei Cloud page. The plugin verifies the connection before adding the account. Authorizing the same account again updates its existing credentials.
 
-To sign in with another account, click **Use another account**. With Chrome or Edge installed locally, the plugin opens a separate temporary browser session that does not reuse your regular browser or existing Incognito session. When authorization completes, is cancelled, or times out, that window closes and its temporary data is removed. Your regular browser's cookies and windows are left intact. This option supports local desktop and loopback web sessions on macOS, Windows, and Linux. Remote sessions or missing browsers show an explanation rather than opening a regular browser automatically. You can also use regular authorization and copy its link into a private window you open yourself.
+Authorization automatically uses the Huawei Cloud account already signed in to your browser. To add another account, first sign out of the current account on the Huawei Cloud website in your browser, then click **Authorize in browser** to sign in and authorize again. If authorization has already started, click **Cancel authorization** in the plugin before signing out of the current account in your browser and starting authorization again.
 
 Alternatively, choose **AK / SK**, enter your Access Key ID (AK) and Secret Access Key (SK), then click **Add**.
 
@@ -174,7 +174,7 @@ pnpm test
 pnpm run build
 ```
 
-Host module source is in `src/`, with build output in `dist/`. The browser entry `client.js` is generated from `src/client.ts`; include both the source and generated file when changing the client. Live gateway tests with `pnpm run test:live` may consume account credits. Host integration tests require `DSH_INSTALL_DIR`.
+Host module source is in `src/`, with build output in `dist/`. The browser entry `client.js` is generated from `src/client.ts`; include both the source and generated file when changing the client. Live gateway tests with `pnpm run test:live` may consume account credits. Host integration tests detect the installed Harness app on macOS; on other platforms, set `DSH_INSTALL_DIR` to the installation directory.
 
 The following detailed documents are in Chinese:
 

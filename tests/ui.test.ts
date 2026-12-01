@@ -1219,9 +1219,9 @@ test('row buttons switch accounts manually and automatic check-in saves after ac
     assert.deepEqual(app.findAll((node) => node.type === 'button', row(id)).map((node) => app.text(node)), ['修改名称', '切换', '移除'])
   }
   const pool = app.one((node) => node.props.className === 'dca-pool')
-  assert.deepEqual(pool.props.children.filter(Boolean).map((node) => node.props.className), [
-    'dca-pool-card-head', 'dca-pool-modebar', 'dca-pool-toolbar', 'dca-hint', 'dca-hint', 'dca-pool-table',
-  ], 'account title, check-in settings, batch actions and rows follow the reference module order')
+  assert.deepEqual(pool.props.children.filter(Boolean).map((node) => node.props.id ?? node.props.className), [
+    'dca-pool-card-head', 'dca-pool-routing-description', 'dca-pool-routing-hint', 'dca-pool-modebar', 'dca-pool-toolbar', 'dca-pool-table',
+  ], 'automatic-switching guidance follows its header, before check-in settings and batch actions')
   const header = app.one((node) => node.props.className === 'dca-pool-card-head', pool)
   const auto = app.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '账号池自动切换', header)
   assert.equal(auto.props['aria-checked'], false, 'automatic switching sits beside the account-pool title and defaults off')
@@ -1621,6 +1621,10 @@ test('browser authorization offers a working entry and preserves the separate AK
   const browser = app.one((node) => node.props.className === 'dca-auth-pending')
   assert.match(app.text(browser), /在华为云官方页面登录并授权/)
   assert.match(app.text(browser), /自动添加账号/)
+  assert.deepEqual(app.findAll((node) => node.type === 'button', browser).map((node) => app.text(node)), ['打开浏览器授权'], 'browser authorization has one entry')
+  assert.match(app.text(browser), /浏览器.*华为云/)
+  assert.match(app.text(browser), /退出当前账号/)
+  assert.match(app.text(browser), /添加其他账号/)
   assert.doesNotMatch(app.text(card()), /客户端身份|授权许可|临时凭证格式|网关兼容|怎么拿到 AK\/SK|填写同一个 AK 和新的 SK|credentials\.csv/)
   assert.equal(button('打开浏览器授权').props.disabled, false)
   assert.equal(button('浏览器授权').props['aria-pressed'], true)
@@ -1680,55 +1684,6 @@ test('browser authorization opens official page and completes through polling an
   assert.match(app.text(app.render()), /浏览器账号/)
   assert.ok(app.clearedIntervals.length > 0, 'polling is released after success')
   assert.equal(app.writes.filter(write => write.path === '/auth/browser/cancel').length, 0)
-})
-
-test('using another account requests an isolated browser without opening a renderer window or fallback link', async () => {
-  const { app, button, session, statusPath } = await browserHarness()
-  const isolated = { ...session, browser: 'chrome', opened: true }
-  app.postResponses.set('/auth/browser/start', (body) => body.mode === 'isolated' ? isolated : session)
-  const start = button('使用其他账号').props.onClick
-  const starting = start()
-  await starting
-  app.render()
-  assert.equal(app.writes.find(write => write.path === '/auth/browser/start')?.body.mode, 'isolated')
-  assert.equal(app.browserOpens.length, 0)
-  assert.equal(app.popups.length, 0)
-  assert.equal(app.findAll(node => node.type === 'a' && app.text(node) === '重新打开授权页').length, 0)
-  assert.match(app.text(app.one(node => node.props.className === 'dca-auth-pending')), /请在新打开的窗口登录其他账号/)
-  await app.settle(statusPath, { ok: true, sessionId: session.sessionId, stage: 'complete' })
-  assert.equal(button('使用其他账号').props.disabled, false)
-})
-
-test('the isolated-account action stays disabled off the local desktop and does not fall back to normal authorization', async () => {
-  const { app, button } = await browserHarness()
-  app.controls.hostName = 'remote.example'
-  app.render()
-  assert.equal(button('使用其他账号').props.disabled, true)
-  await button('使用其他账号').props.onClick()
-  assert.equal(app.writes.filter(write => write.path === '/auth/browser/start').length, 0)
-})
-
-test('isolated-browser launch errors are shown without opening the ordinary browser', async () => {
-  const { app, button } = await browserHarness()
-  app.postResponses.set('/auth/browser/start', { ok: false, code: 'isolated_browser_unavailable', error: '无法启动独立浏览器窗口，请重试。' })
-  await button('使用其他账号').props.onClick()
-  app.render()
-  assert.equal(app.browserOpens.length, 0)
-  assert.equal(app.popups.length, 0)
-  assert.match(app.text(app.one(node => node.props.className === 'dca-auth-pending')), /无法启动独立浏览器窗口/)
-})
-
-test('cancelling an active isolated authorization stops polling without exposing a normal browser link', async () => {
-  const { app, button, session, statusPath } = await browserHarness()
-  app.postResponses.set('/auth/browser/start', { ...session, browser: 'edge', opened: true })
-  await button('使用其他账号').props.onClick(); app.render()
-  const poll = app.pending.find(request => request.path === statusPath)!
-  await button('取消授权').props.onClick(); app.render()
-  assert.equal(poll.options.signal?.aborted, true)
-  assert.equal(latest(app.writes).path, '/auth/browser/cancel')
-  assert.equal(app.browserOpens.length, 0)
-  assert.equal(app.findAll(node => node.type === 'a' && app.text(node) === '重新打开授权页').length, 0)
-  assert.match(app.text(app.one(node => node.props.className === 'dca-auth-pending')), /已取消/)
 })
 
 test('re-authorizing an existing browser account reports updated credentials and preserves its original row and selection', async () => {

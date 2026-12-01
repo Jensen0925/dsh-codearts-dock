@@ -148,12 +148,8 @@ window.__ModuleLoader__.load({
       'auth.browser': ['浏览器授权', 'Browser authorization'],
       'auth.hint': ['在华为云官方页面登录并授权，返回后会验证连接并自动添加账号。', 'Sign in and authorize on the official Huawei Cloud page. The connection is verified before the account is added.'],
       'auth.open': ['打开浏览器授权', 'Authorize in browser'],
-      'auth.otherAccount': ['使用其他账号', 'Use another account'],
-      'auth.otherAccountHint': ['将在独立浏览器窗口中登录其他华为云账号。', 'Sign in to another Huawei Cloud account in a separate browser window.'],
-      'auth.isolatedUnavailable': ['请在本机桌面打开此页面后再使用其他账号。', 'Open this page on the local desktop before using another account.'],
-      'auth.remotePrivateHint': ['远程页面无法启动隔离浏览器。可先用普通授权入口取得链接，再手动复制到私密窗口。', 'Remote pages cannot start an isolated browser. Start ordinary authorization, then copy its link into a private window.'],
-      'auth.isolatedRequired': ['无法启动独立浏览器窗口，请重试。', 'The isolated browser window could not be started. Try again.'],
-      'auth.isolatedWaiting': ['请在新打开的窗口登录其他账号。', 'Sign in to the other account in the newly opened window.'],
+      'auth.switchAccountHint': ['授权会自动使用浏览器中已登录的华为云账号。如需添加其他账号，请先在浏览器的华为云页面退出当前账号，再重新授权。', 'Authorization automatically uses the Huawei Cloud account already signed in to your browser. To add another account, first sign out of the current account on the Huawei Cloud website in your browser, then authorize again.'],
+      'auth.switchPendingHint': ['若授权页自动进入原账号，请先取消本次授权，在浏览器的华为云页面退出当前账号后，再重新授权添加其他账号。', 'If the authorization page signs you into the existing account, cancel this authorization first, sign out of that account on the Huawei Cloud website in your browser, then authorize again to add another account.'],
       'auth.opening': ['正在打开授权页…', 'Opening authorization…'],
       'auth.reopen': ['重新打开授权页', 'Reopen authorization page'],
       'auth.waiting_browser': ['等待浏览器授权，请在打开的华为云页面完成登录。', 'Waiting for authorization. Complete sign-in on the Huawei Cloud page.'],
@@ -811,6 +807,7 @@ window.__ModuleLoader__.load({
 .dca-auth-methods .dca-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.08)}
 .dca-auth-pending{display:flex;flex-direction:column;gap:12px}
 .dca-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
+.dca-auth-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dca-test-panel{margin-inline-start:22px;border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:12px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .dca-test-item{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);font-size:12px}
 .dca-test-item input{flex:none;margin-top:3px;width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#5686fe)}
@@ -1608,7 +1605,7 @@ window.__ModuleLoader__.load({
         if (hasAccounts !== null) setExpanded(!hasAccounts)
       }, [hasAccounts])
       const [authMode, setAuthMode] = useState('keys')
-      const [browserAuth, setBrowserAuth] = useState({ stage: 'idle', url: '', error: '', blocked: false, isolated: false })
+      const [browserAuth, setBrowserAuth] = useState({ stage: 'idle', url: '', error: '', blocked: false })
       const browserFlow = useRef({ generation: 0, sessionId: '', starting: false, disposed: false, polling: false, timer: null, request: null })
       const browserCallbacks = useRef({ onChanged, onResult })
       browserCallbacks.current = { onChanged, onResult }
@@ -1635,40 +1632,30 @@ window.__ModuleLoader__.load({
         const sessionId = flow.sessionId
         flow.sessionId = ''; stopBrowserPoll()
         setBusy(null)
-        setBrowserAuth({ stage: 'cancelled', url: '', error: '', blocked: false, isolated: false })
+        setBrowserAuth({ stage: 'cancelled', url: '', error: '', blocked: false })
         if (sessionId) {
           try { await postRoute('/auth/browser/cancel', { sessionId }) }
           catch { /* The Host deadline still releases a session if its cancel request fails. */ }
         }
       }
-      const canUseIsolatedBrowser = () => {
-        const location = window.location
-        if (location?.protocol === 'dsh-app:') return true
-        return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(String(location?.hostname ?? '').toLowerCase())
-      }
-      const startBrowser = async (mode = 'normal') => {
+      const startBrowser = async () => {
         const flow = browserFlow.current
         if (flow.disposed || flow.starting || flow.sessionId || disabled === true || busy !== null) return
-        const isolated = mode === 'isolated'
-        if (isolated && !canUseIsolatedBrowser()) {
-          setBrowserAuth({ stage: 'failed', url: '', error: t('auth.isolatedUnavailable'), blocked: false, isolated: true })
-          return
-        }
         flow.starting = true
         const generation = ++flow.generation
         // Harness denies new renderer windows and dispatches only HTTP(S) URLs
         // to the system browser. An about:blank reservation cannot work there.
         const nativeHost = window.location?.protocol === 'dsh-app:'
         let popup = null
-        if (!nativeHost && !isolated) {
+        if (!nativeHost) {
           try { popup = window.open('about:blank', '_blank'); if (popup) popup.opener = null } catch { /* Retry with the real URL after validation. */ }
         }
         const closeBlank = () => { try { if (popup && popup.location.href === 'about:blank') popup.close() } catch {} }
         setBusy('browser')
-        setBrowserAuth({ stage: 'opening', url: '', error: '', blocked: !popup, isolated })
+        setBrowserAuth({ stage: 'opening', url: '', error: '', blocked: !popup })
         let createdSession = ''
         try {
-          const result = await postRoute('/auth/browser/start', isolated ? { mode: 'isolated' } : {})
+          const result = await postRoute('/auth/browser/start', {})
           createdSession = typeof result.sessionId === 'string' ? result.sessionId : ''
           if (flow.disposed || generation !== flow.generation) {
             closeBlank()
@@ -1676,7 +1663,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (!result.ok || !createdSession || typeof result.authorizeUrl !== 'string') {
-            throw new Error(isolated ? String(result.error ?? t('auth.isolatedRequired')) : t('auth.failed'))
+            throw new Error(t('auth.failed'))
           }
           const url = new URL(result.authorizeUrl)
           if (url.protocol !== 'https:' || url.hostname !== 'codearts.huaweicloud.com' || (url.port && url.port !== '443') || url.pathname !== '/portal/authorize' || url.username || url.password || url.hash) throw new Error(t('auth.failed'))
@@ -1685,19 +1672,16 @@ window.__ModuleLoader__.load({
           flow.sessionId = createdSession
           let blocked = false
           try {
-            if (isolated) {
-              if (result.opened !== true || !['chrome', 'edge'].includes(result.browser)) throw new Error(t('auth.isolatedRequired'))
-            } else if (popup) { popup.location.href = url.href; blocked = !!popup.closed }
+            if (popup) { popup.location.href = url.href; blocked = !!popup.closed }
             else {
               // Electron returns null even when shell.openExternal succeeds.
               window.open(url.href, '_blank', 'noopener,noreferrer')
               blocked = !nativeHost
             }
           } catch (error) {
-            if (isolated) throw error
             blocked = true; closeBlank()
           }
-          setBrowserAuth({ stage: 'waiting_browser', url: isolated ? '' : url.href, error: '', blocked, isolated })
+          setBrowserAuth({ stage: 'waiting_browser', url: url.href, error: '', blocked })
           const poll = async () => {
             if (flow.disposed || generation !== flow.generation || flow.polling || flow.sessionId !== createdSession) return
             flow.polling = true
@@ -1710,15 +1694,15 @@ window.__ModuleLoader__.load({
               if (reply.stage === 'waiting_browser' || reply.stage === 'exchanging') {
                 if (Date.now() >= expiresAt) {
                   flow.sessionId = ''; stopBrowserPoll(); setBusy(null)
-                  setBrowserAuth({ stage: 'timeout', url: '', error: '', blocked: false, isolated })
+                  setBrowserAuth({ stage: 'timeout', url: '', error: '', blocked: false })
                   void postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
                   return
                 }
-                setBrowserAuth({ stage: reply.stage, url: isolated ? '' : url.href, error: '', blocked, isolated })
+                setBrowserAuth({ stage: reply.stage, url: url.href, error: '', blocked })
                 return
               }
               flow.sessionId = ''; stopBrowserPoll(); setBusy(null)
-              setBrowserAuth({ stage: reply.stage === 'complete' && reply.added === false ? 'updated' : reply.stage, url: '', error: reply.stage === 'failed' ? String(reply.error ?? t('auth.failed')) : '', blocked: false, isolated })
+              setBrowserAuth({ stage: reply.stage === 'complete' && reply.added === false ? 'updated' : reply.stage, url: '', error: reply.stage === 'failed' ? String(reply.error ?? t('auth.failed')) : '', blocked: false })
               if (reply.stage === 'complete') {
                 browserCallbacks.current.onResult({ kind: 'success', text: t(reply.added === false ? 'auth.updated' : 'auth.complete') })
                 creditsChanged()
@@ -1728,7 +1712,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
               if (flow.disposed || generation !== flow.generation || request.signal.aborted) return
               flow.sessionId = ''; stopBrowserPoll(); setBusy(null)
-              setBrowserAuth({ stage: 'failed', url: '', error: isolated ? t('auth.isolatedRequired') : t('auth.failed'), blocked: false, isolated })
+              setBrowserAuth({ stage: 'failed', url: '', error: t('auth.failed'), blocked: false })
               void postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
             } finally {
               if (flow.request === request) { flow.request = null; flow.polling = false }
@@ -1741,7 +1725,7 @@ window.__ModuleLoader__.load({
           if (createdSession) void postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
           if (!flow.disposed && generation === flow.generation) {
             flow.sessionId = ''; setBusy(null)
-            setBrowserAuth({ stage: 'failed', url: '', error: isolated ? (error?.message || t('auth.isolatedRequired')) : t('auth.failed'), blocked: false, isolated })
+            setBrowserAuth({ stage: 'failed', url: '', error: t('auth.failed'), blocked: false })
           }
         } finally {
           if (generation === flow.generation) flow.starting = false
@@ -1854,16 +1838,15 @@ window.__ModuleLoader__.load({
           ),
           authMode === 'browser' ? h('div', { className: 'dca-auth-pending' },
             h('p', { className: 'dca-hint' }, t('auth.hint')),
-            !canUseIsolatedBrowser() ? h('p', { className: 'dca-hint' }, t('auth.remotePrivateHint')) : null,
-            browserAuth.stage !== 'idle' ? h('p', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || (browserAuth.isolated && browserAuth.stage === 'waiting_browser' ? t('auth.isolatedWaiting') : t(`auth.${browserAuth.stage}`))) : null,
+            browserAuth.stage !== 'idle' ? h('p', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null,
             browserAuth.blocked && browserAuth.url ? h('p', { className: 'dca-hint' }, t('auth.blocked')) : null,
-            browserAuth.url && !browserAuth.isolated ? h('a', { className: 'dca-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null,
+            browserAuth.url ? h('a', { className: 'dca-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null,
             ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
               ? h('button', { type: 'button', className: 'dca-btn', onClick: cancelBrowser }, t('auth.cancel'))
-              : h('div', { className: 'dca-account-tools-bar' },
-                h('button', { type: 'button', className: 'dca-btn', disabled: actionBusy, onClick: startBrowser }, t('auth.open')),
-                h('button', { type: 'button', className: 'dca-btn', disabled: actionBusy || !canUseIsolatedBrowser(), title: !canUseIsolatedBrowser() ? t('auth.isolatedUnavailable') : t('auth.otherAccountHint'), onClick: () => startBrowser('isolated') }, t('auth.otherAccount')),
+              : h('div', { className: 'dca-auth-actions' },
+                h('button', { type: 'button', className: 'dca-btn dca-btn-primary', disabled: actionBusy, 'aria-describedby': 'dca-auth-switch-hint', onClick: startBrowser }, t('auth.open')),
               ),
+            h('p', { id: 'dca-auth-switch-hint', className: 'dca-hint' }, t(browserAuth.stage === 'waiting_browser' ? 'auth.switchPendingHint' : 'auth.switchAccountHint')),
           ) : null,
           authMode === 'keys' && updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null,
           authMode === 'keys' ? h(
@@ -2201,6 +2184,11 @@ window.__ModuleLoader__.load({
           ),
         ),
 
+        h('p', { id: 'dca-pool-routing-description', className: 'dca-hint' }, t('pool.autoWhat')),
+        h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !hasPoolMember ? ' dca-msg-warn' : ''}`, role: 'status' },
+          routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !accounts.length ? t('pool.autoNoAccounts') : !routingPreferences.enabled ? t('pool.autoOff') : !hasPoolMember ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')),
+        pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dca-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null,
+
         h('div', { className: 'dca-pool-modebar' },
           h('div', { className: 'dca-pool-modebar-row' },
             h('button', {
@@ -2237,11 +2225,6 @@ window.__ModuleLoader__.load({
             onClick: onTest, disabled: anyBusy || busyId !== null,
           }, busy === 'test' ? t('account.testing') : t('account.test')) : null,
         ) : null,
-
-        h('p', { id: 'dca-pool-routing-description', className: 'dca-hint' }, t('pool.autoWhat')),
-        h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !hasPoolMember ? ' dca-msg-warn' : ''}`, role: 'status' },
-          routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !accounts.length ? t('pool.autoNoAccounts') : !routingPreferences.enabled ? t('pool.autoOff') : !hasPoolMember ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')),
-        pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dca-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null,
 
         accounts.length === 0
           ? h('p', { className: 'dca-hint' }, t('pool.empty'))

@@ -150,7 +150,7 @@ test('account-pool checkboxes appear only after enabling, with a clear explanati
   assert.doesNotMatch(off, /data-pool-member=/)
   assert.doesNotMatch(off, /id="pool-member-count"/)
   assert.match(off, /仅当新请求明确遇到账号额度不足或账号级限流/)
-  assert.match(off, /已关闭：新请求继续使用当前账号/)
+  assert.match(off, /id="pool-routing-description">[^<]*<\/p>\s*<p [^>]*id="account-pool-hint"[^>]*>已关闭：新请求继续使用当前账号[^<]*<\/p>\s*<div class="dca-pool-modebar">/, 'automatic-switching guidance stays together above daily check-in')
 
   await page.click('auto-switch')
   const on = page.renderAccounts()

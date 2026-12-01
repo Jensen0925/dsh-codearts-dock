@@ -11,6 +11,10 @@ import { afterAll, test, vi } from 'vitest'
 import { signHuawei, signRequest } from '../src/protocol/sign.ts'
 
 const isolatedBrowser = vi.hoisted(() => ({ launch: vi.fn() }))
+const isClosedCallbackError = (error: unknown) => {
+  const failure = error as NodeJS.ErrnoException
+  return ['ECONNREFUSED', 'ECONNRESET'].includes(failure.code ?? '') || /ECONNREFUSED|ECONNRESET|socket hang up/.test(failure.message ?? '')
+}
 vi.mock('../src/isolated-browser.ts', () => ({
   IsolatedBrowserError: class IsolatedBrowserError extends Error { constructor(readonly reason: string) { super(reason) } },
   launchIsolatedBrowser: (...args: unknown[]) => isolatedBrowser.launch(...args),
@@ -572,7 +576,7 @@ test('closing the isolated window cancels its pending callback without changing 
     const url = new URL(response.body.authorizeUrl)
     resolveClosed()
     assert.equal((await terminal(response.body.sessionId)).stage, 'cancelled')
-    await assert.rejects(callback(url, { code: 'LATE_AUTHORIZATION_CODE' }), /ECONNREFUSED|ECONNRESET/)
+    await assert.rejects(callback(url, { code: 'LATE_AUTHORIZATION_CODE' }), isClosedCallbackError)
     assert.deepEqual(accounts.readStore(), before)
     assert.equal(close.mock.calls.length, 0, 'an already closed process does not need another close')
   } finally { resolveClosed(); isolatedBrowser.launch.mockReset() }
@@ -590,7 +594,7 @@ test('isolated launcher errors cancel callback listeners and return only fixed p
     assert.equal(response.body.code, 'browser_launch_failed')
     assert.equal(response.body.sessionId, undefined)
     assert.doesNotMatch(JSON.stringify(response.body), /TEST_|authorizeUrl/)
-    await assert.rejects(callback(new URL(launchedUrl), { code: 'LATE_AUTHORIZATION_CODE' }), /ECONNREFUSED|ECONNRESET/)
+    await assert.rejects(callback(new URL(launchedUrl), { code: 'LATE_AUTHORIZATION_CODE' }), isClosedCallbackError)
   } finally { isolatedBrowser.launch.mockReset() }
 })
 
