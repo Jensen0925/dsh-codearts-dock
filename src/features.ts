@@ -3,7 +3,14 @@
 import { InputError, persistPreferences, portablePreferences, validatePreferences } from './preferences.js'
 import { accountHealth } from './health.js'
 import { validateContextOverrides } from './catalog.js'
-import { readStore } from './accounts.js'
+import { readStore, removeAccount } from './accounts.js'
+
+const preferenceMutations = new WeakMap()
+function serializePreferences(settings, operation) {
+  const result = (preferenceMutations.get(settings) ?? Promise.resolve()).then(operation)
+  preferenceMutations.set(settings, result.catch(() => {}))
+  return result
+}
 
 /** Store only a fixed failure category, never the exception or upstream text. */
 export function activityReason(error) {
@@ -34,10 +41,70 @@ export async function recordOperation(deps, action, operation, summarize = () =>
   return result
 }
 
-export async function applyPreferences(deps, patch) {
+export function applyPreferences(deps, patch) {
+  // Conditional internal updates inspect the latest state inside the same queue
+  // as explicit saves, rather than overwriting a selection made while waiting.
+  return serializePreferences(deps.settings, () => applyPreferencesUnlocked(deps, typeof patch === 'function' ? patch(deps.settings) : patch))
+}
+
+/** Durable aliases repair a pool save interrupted after account consolidation. */
+export function reconcileAccountPool(settings, store = readStore()) {
+  const aliases = store.accountAliases ?? {}
+  if (!Object.keys(aliases).length) return null
+  const available = new Set(store.accounts.map(account => account.id))
+  const members = [...new Set((settings.accountPoolIds ?? []).map(id => {
+    const seen = new Set()
+    while (aliases[id] && !seen.has(id)) { seen.add(id); id = aliases[id] }
+    return id
+  }))].filter(id => available.has(id))
+  if (JSON.stringify(members) === JSON.stringify(settings.accountPoolIds ?? [])) return null
+  return { accountPoolIds: members, ...(!members.length ? { accountAutoSwitchEnabled: false } : {}) }
+}
+
+/** Removal and membership saves share one queue, so deleted members cannot be re-enrolled. */
+export function removeAccountWithPreferences(deps, id) {
+  return serializePreferences(deps.settings, async () => {
+    const store = await removeAccount(id)
+    const restored = reconcileAccountPool(deps.settings, store)
+    const accountPoolIds = (restored?.accountPoolIds ?? deps.settings.accountPoolIds ?? []).filter(member => store.accounts.some(account => account.id === member))
+    if (restored || accountPoolIds.length !== (deps.settings.accountPoolIds ?? []).length) {
+      // Never silently enroll an unchecked account after deleting the last member.
+      await applyPreferencesUnlocked(deps, { accountPoolIds, ...(!accountPoolIds.length ? { accountAutoSwitchEnabled: false } : {}) })
+    }
+    return store
+  })
+}
+
+/** Deduplication and pool membership edits share a queue so merged IDs stay selected. */
+export function saveAccountsWithPreferences(deps, operation) {
+  return serializePreferences(deps.settings, async () => {
+    const result = await operation()
+    const patch = reconcileAccountPool(deps.settings, { ...result.store,
+      accountAliases: { ...result.store.accountAliases, ...result.mergedIdMap } })
+    if (patch) await applyPreferencesUnlocked(deps, patch)
+    return result
+  })
+}
+
+async function applyPreferencesUnlocked(deps, patch) {
   const validated = validatePreferences(patch)
   if ('modelOverrides' in validated) validateContextOverrides(deps.catalog, validated.modelOverrides)
-  if (validated.accountPoolIds?.some(id => !readStore().accounts.some(account => account.id === id))) throw new InputError('账号池包含不存在的账号，请刷新后重试')
+  if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) {
+    const store = readStore()
+    const existing = new Set(store.accounts.map(account => account.id))
+    if (validated.accountPoolIds?.some(id => !existing.has(id))) throw new InputError('账号池包含不存在的账号，请刷新后重试')
+    const enabled = validated.accountAutoSwitchEnabled ?? deps.settings.accountAutoSwitchEnabled
+    const members = (validated.accountPoolIds ?? deps.settings.accountPoolIds ?? []).filter(id => existing.has(id))
+    if (enabled === true && !members.length) {
+      // Enabling an empty pool starts with the current account. Later membership
+      // edits cannot clear its final member while automatic routing is enabled.
+      if (validated.accountAutoSwitchEnabled !== true || deps.settings.accountAutoSwitchEnabled === true) throw new InputError('自动切换开启时至少保留一个入池账号')
+      const initial = store.accounts.find(account => account.id === store.activeId) ?? store.accounts[0]
+      if (!initial) throw new InputError('请先添加账号，再开启自动切换')
+      members.push(initial.id)
+    }
+    if ('accountPoolIds' in validated || validated.accountAutoSwitchEnabled === true) validated.accountPoolIds = [...new Set(members)]
+  }
   const wasDailyCheckinEnabled = deps.settings.dailyCheckinEnabled === true
   await persistPreferences(validated)
   Object.assign(deps.settings, validated)
@@ -53,18 +120,12 @@ export async function applyPreferences(deps, patch) {
   return { ok: true, preferences: portablePreferences(deps.settings) }
 }
 export function registerFeatureRoutes(route, deps, readBody) {
-  let mutation = Promise.resolve()
-  const serial = (fn) => {
-    const result = mutation.then(fn)
-    mutation = result.catch(() => {})
-    return result
-  }
   route('/preferences', () => ({ ok: true, preferences: portablePreferences(deps.settings) }))
   route('/preferences/save', async (req) => {
     const body = await readBody(req)
     const action = typeof body.dailyCheckinEnabled === 'boolean'
       ? (body.dailyCheckinEnabled ? 'checkin.enable' : 'checkin.disable')
       : ('enabledModelIds' in body || 'modelOverrides' in body) ? 'models.save' : 'settings.save'
-    return recordOperation(deps, action, () => serial(() => applyPreferences(deps, body)))
+    return recordOperation(deps, action, () => applyPreferences(deps, body))
   })
 }

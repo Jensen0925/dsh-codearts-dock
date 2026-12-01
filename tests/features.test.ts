@@ -72,6 +72,12 @@ await check('account health separates credentials, throttling, quota, network, a
   assert.equal(await readCredit(failing), null)
   await assert.rejects(readCredit(failing, { strict: true }), /network test/)
 })
+await check('automatic account switching cannot be enabled without a local account', async () => {
+  const { applyPreferences } = await import('../src/features.ts')
+  const before = readPreferences()
+  await assert.rejects(applyPreferences({ settings: { accountAutoSwitchEnabled: false, accountPoolIds: [] } }, { accountAutoSwitchEnabled: true }), /请先添加账号/)
+  assert.deepEqual(readPreferences(), before, 'rejected routing changes never reach disk')
+})
 await check('concurrent account imports and name discovery cannot overwrite other accounts', async () => {
   const [one] = await Promise.all([accounts.addAccount(secretAccount), accounts.addAccount({ ak: 'SECOND_TEST_AK', sk: 'SECOND_TEST_SK' })])
   await Promise.all([accounts.rememberAccountName(one.account.id, 'Example name'), accounts.addAccount({ ak: 'THIRD_TEST_AK', sk: 'THIRD_TEST_SK' })])
@@ -95,7 +101,14 @@ globalThis.fetch = async (input, init) => {
   if (url.includes('iam.cn-north-4.myhuaweicloud.com')) {
     iamReads += 1
     if (rejectedAk && new Headers(init?.headers).get('authorization')?.includes(`Access=${rejectedAk},`)) return jsonResponse({ error: 'PRIVATE_IAM_ERROR_TOKEN' }, 401)
-    return jsonResponse({ credential: { access: 'TEMP_TEST_AK', secret: 'TEMP_TEST_SK', securitytoken: 'TEMP_TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
+    const userId = /Access=([^,]+),/.exec(new Headers(init?.headers).get('Authorization') ?? '')?.[1] ?? 'TEST_FEATURE_USER'
+    const token = Buffer.from(JSON.stringify({ user: { id: userId, domain: { id: 'TEST_FEATURE_DOMAIN' } } })).toString('base64')
+    return jsonResponse({ credential: { access: 'TEMP_TEST_AK', secret: 'TEMP_TEST_SK', securitytoken: token, expires_at: new Date(Date.now() + 3600000).toISOString() } })
+  }
+  if (url.includes('/current/user')) {
+    const token = new Headers(init?.headers).get('X-Security-Token')!
+    const principal = JSON.parse(Buffer.from(token, 'base64').toString('utf8')).user
+    return jsonResponse({ domain_id: principal.domain.id, user_id: principal.id })
   }
   if (url.includes('/statistics/plugin')) {
     creditReads += 1
@@ -205,6 +218,93 @@ await check('retired pool settings are ignored and manual account choices remain
   assert.equal(accounts.readStore().activeId, selected.id)
   assert.equal((await request('/account')).body.accountId, selected.id, 'the next read uses the selected account')
   await request('/accounts/activate', { id: previous })
+})
+await check('routing preferences initialize an empty pool safely and retain selections across toggles', async () => {
+  const activeId = accounts.readStore().activeId
+  const backup = accounts.readStore().accounts.find(account => account.id !== activeId)!
+  try {
+    const initial = await request('/preferences/save', { accountAutoSwitchEnabled: true })
+    assert.equal(initial.status, 200)
+    assert.deepEqual(initial.body.preferences.accountPoolIds, [activeId])
+    assert.equal(initial.body.preferences.accountAutoSwitchEnabled, true)
+    const empty = await request('/preferences/save', { accountPoolIds: [] })
+    assert.equal(empty.status, 400)
+    assert.match(empty.body.error, /至少保留一个/)
+    assert.equal((await request('/preferences/save', { accountAutoSwitchEnabled: true, accountPoolIds: [] })).status, 400, 'sending enabled=true again cannot bypass the final-member guard')
+    assert.deepEqual((await request('/preferences')).body.preferences.accountPoolIds, [activeId])
+    assert.equal((await request('/preferences/save', { accountPoolIds: ['missing-account'] })).status, 400)
+    await request('/preferences/save', { accountPoolIds: [backup.id] })
+    await request('/preferences/save', { accountAutoSwitchEnabled: false })
+    const restored = await request('/preferences/save', { accountAutoSwitchEnabled: true })
+    assert.deepEqual(restored.body.preferences.accountPoolIds, [backup.id], 'enabling preserves an existing selection instead of enrolling the current account')
+    assert.equal(accounts.readStore().activeId, activeId)
+    const pool = (await request('/accounts')).body
+    assert.deepEqual(pool.routing.memberIds, [backup.id])
+    assert.equal(pool.routing.enabled, true)
+  } finally {
+    await request('/preferences/save', { accountAutoSwitchEnabled: false, accountPoolIds: [] })
+  }
+})
+await check('new accounts stay outside the pool and removing its last member disables automatic switching', async () => {
+  const activeId = accounts.readStore().activeId
+  let addedId: string | undefined
+  try {
+    await request('/preferences/save', { accountAutoSwitchEnabled: true })
+    const added = await request('/accounts/add', { ak: 'POOL_MEMBERSHIP_TEST_AK', sk: 'POOL_MEMBERSHIP_TEST_SK' })
+    addedId = added.body.id
+    assert.equal(added.status, 200)
+    assert.deepEqual((await request('/preferences')).body.preferences.accountPoolIds, [activeId])
+    await request('/preferences/save', { accountPoolIds: [activeId, addedId] })
+    await request('/accounts/remove', { id: addedId })
+    assert.deepEqual((await request('/preferences')).body.preferences.accountPoolIds, [activeId])
+    assert.equal((await request('/preferences')).body.preferences.accountAutoSwitchEnabled, true)
+    const readded = await request('/accounts/add', { ak: 'POOL_MEMBERSHIP_TEST_AK', sk: 'POOL_MEMBERSHIP_TEST_SK' })
+    assert.equal(readded.body.id, addedId)
+    assert.deepEqual((await request('/preferences')).body.preferences.accountPoolIds, [activeId], 'a re-added account does not inherit deleted membership')
+    await request('/preferences/save', { accountPoolIds: [addedId] })
+    assert.equal((await request('/accounts/remove', { id: addedId })).status, 200)
+    const current = (await request('/preferences')).body.preferences
+    assert.equal(current.accountAutoSwitchEnabled, false)
+    assert.deepEqual(current.accountPoolIds, [])
+    assert.equal(readPreferences().accountAutoSwitchEnabled, false)
+    const pool = (await request('/accounts')).body
+    assert.equal(pool.routing.enabled, false)
+    assert.deepEqual(pool.routing.memberIds, [])
+    assert.equal(accounts.readStore().activeId, activeId, 'removal never enrolls an unchecked account')
+  } finally {
+    if (addedId && accounts.readStore().accounts.some(account => account.id === addedId)) await request('/accounts/remove', { id: addedId })
+    await request('/preferences/save', { accountAutoSwitchEnabled: false, accountPoolIds: [] })
+  }
+})
+await check('account removal and membership saves serialize without restoring a deleted member', async () => {
+  const { applyPreferences, removeAccountWithPreferences } = await import('../src/features.ts')
+  for (const removeFirst of [false, true]) {
+    const { account } = await accounts.addAccount({ ak: `SERIAL_POOL_TEST_AK_${removeFirst}`, sk: 'SERIAL_POOL_TEST_SK' })
+    const local = { settings: { accountAutoSwitchEnabled: true, accountPoolIds: [account.id] } }
+    const remove = () => removeAccountWithPreferences(local, account.id)
+    const save = () => applyPreferences(local, { accountPoolIds: [account.id] })
+    const results = await Promise.allSettled(removeFirst ? [remove(), save()] : [save(), remove()])
+    assert.equal(results[removeFirst ? 0 : 1].status, 'fulfilled')
+    assert.equal(results[removeFirst ? 1 : 0].status, removeFirst ? 'rejected' : 'fulfilled')
+    assert.equal(local.settings.accountAutoSwitchEnabled, false)
+    assert.deepEqual(local.settings.accountPoolIds, [])
+    assert.deepEqual(readPreferences().accountPoolIds, [])
+  }
+})
+await check('a catalog default-selection update cannot overwrite a queued explicit selection', async () => {
+  const { applyPreferences } = await import('../src/features.ts')
+  const configured: unknown[] = []
+  const local = {
+    settings: { enabledModelIds: null as string[] | null, modelOverrides: {} },
+    catalog: { configure: value => configured.push(value), find: () => undefined },
+    ctx: { emit() {} },
+  }
+  const chosen = applyPreferences(local, { enabledModelIds: ['chosen'], modelOverrides: {} })
+  const refreshed = applyPreferences(local, current => current.enabledModelIds === null ? { enabledModelIds: ['previous'], modelOverrides: current.modelOverrides } : {})
+  await Promise.all([chosen, refreshed])
+  assert.deepEqual(local.settings.enabledModelIds, ['chosen'])
+  assert.deepEqual(readPreferences().enabledModelIds, ['chosen'])
+  assert.equal(configured.length, 1, 'a stale default-selection update never reconfigures the catalog')
 })
 await check('higher balances and account checks do not change the manually selected account', async () => {
   const previous = accounts.readStore().activeId
@@ -371,7 +471,8 @@ await check('catalog activity records transitions and actual changes without rep
 await check('automatic and manual check-in summaries count accounts whose STS exchange fails', async () => {
   await request('/activities/clear', {})
   rejectedAk = 'ACTIVITY_REJECTED_TEST_AK'
-  await request('/accounts/add', { ak: rejectedAk, sk: 'TEST_PRIVATE_REJECTED_SK', label: 'PRIVATE_FAILED_ACCOUNT' })
+  // Reproduce a previously saved credential revoked upstream; new entries require verification.
+  await accounts.addAccount({ ak: rejectedAk, sk: 'TEST_PRIVATE_REJECTED_SK', label: 'PRIVATE_FAILED_ACCOUNT' })
   await request('/preferences/save', { dailyCheckinEnabled: true })
   let automatic
   for (let attempt = 0; attempt < 100; attempt += 1) {

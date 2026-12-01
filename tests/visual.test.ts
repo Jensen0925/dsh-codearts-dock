@@ -178,10 +178,18 @@ check('model rows indent their second line to the name', () => {
   has('padding-inline-start:22px', '22px = the checkbox box plus its gap')
 })
 
-check('model tab keeps the busy icon after the promotion badge', () => {
-  const promo = source.indexOf("className: `dca-model-promo")
-  const busy = source.indexOf("className: 'dca-model-busy'")
-  assert.ok(promo >= 0 && busy > promo, 'busy icon is rendered after the promotion badge')
+check('model tab keeps promotion colors and details without busy indicators', () => {
+  has("className: `dca-model-promo", 'promotion badge remains present')
+  has('style: promoColorStyle(promo.color)', 'promotion color comes from its metadata')
+  has('title: promoTitle', 'promotion details remain available on hover')
+  assert.ok(!source.includes('dca-model-busy'), 'model load indicators and their styling are removed')
+  assert.ok(!source.includes("'models.busy."), 'model load translations are removed')
+})
+
+check('model labels avoid duplicating CodeArts promotions and preserve other providers badges', () => {
+  has('const providerBadge = isCodearts ? null : model?.badge', 'CodeArts renders one promotional badge')
+  has("placement === 'trigger' ? providerBadgeNode : null", 'other providers keep their trigger badge')
+  has("placement !== 'trigger' ? providerBadgeNode : null", 'other providers keep their menu badge')
 })
 
 check('model picker omits the separate busy-level row', () => {

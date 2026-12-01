@@ -25,7 +25,6 @@ type ModelInfo = {
   defaultStrength?: string
   allowOff?: boolean
   description?: string
-  busyLevel?: import('./busy.js').BusyLevel
   time_slots?: Record<string, unknown>
   promotion?: unknown
   limitedTimeHalfPrice?: boolean
@@ -52,8 +51,6 @@ export class Catalog {
   current: ModelInfo[]
   source: string
   lastError: string | undefined
-  busyError: string | undefined
-  busyProbeAttempted: boolean
   refreshedAt: number | undefined
   pending: Promise<{ changed: boolean; source: string; error?: string; changes?: ReturnType<typeof diffModels> }> | null
   enabledIds: string[] | null
@@ -66,8 +63,6 @@ export class Catalog {
     this.current = FALLBACK_MODELS
     this.source = 'fallback'
     this.lastError = undefined
-    this.busyError = undefined
-    this.busyProbeAttempted = false
     this.refreshedAt = undefined
     this.pending = null
     this.lastChanges = null
@@ -95,12 +90,9 @@ export class Catalog {
       // file must not replace a working catalog with something unreadable.
       if (models.length === 0) return false
       if (!models.every((model) => typeof model?.id === 'string' && model.id !== '')) return false
-      // Congestion is a live, short-lived fact. Old cache entries may contain
-      // it from a prior version; never present that stale value as current.
-      this.current = models.map((model) => ({ ...model, busyLevel: 'unknown' }))
+      // Older catalog files may contain the removed model congestion field.
+      this.current = models.map(({ busyLevel: _busyLevel, ...model }) => model)
       this.source = 'cache'
-      this.busyError = undefined
-      this.busyProbeAttempted = false
       this.refreshedAt = typeof saved.refreshedAt === 'number' ? saved.refreshedAt : undefined
       this.#notify()
       return true
@@ -121,7 +113,10 @@ export class Catalog {
     if (this.source === 'fallback') return
     try {
       mkdirSync(dirname(path), { recursive: true })
-      const models = this.current.map(({ busyLevel: _busyLevel, ...model }) => model)
+      const models = this.current.map((entry) => {
+        const { busyLevel: _busyLevel, ...model } = entry as ModelInfo & { busyLevel?: unknown }
+        return model
+      })
       writeFileSync(
         path,
         `${JSON.stringify({ version: 1, source: this.source, refreshedAt: this.refreshedAt, models }, null, 2)}\n`,
@@ -268,7 +263,6 @@ export class Catalog {
     const before = this.current
     const hadBaseline = this.source === 'gateway' || this.source === 'cache'
     let changes
-    const previousBusyError = this.busyError
     const result = await discoverModels(client)
 
     if (result.error) {
@@ -292,11 +286,6 @@ export class Catalog {
       }
       this.source = 'gateway'
       this.refreshedAt = Date.now()
-      this.busyProbeAttempted = true
-      this.busyError = result.busyError
-      if (result.busyError && result.busyError !== previousBusyError) {
-        this.log(`模型繁忙度探测失败（模型目录仍可用）：${result.busyError}`)
-      }
     } else if (!hadBaseline) {
       this.current = result.models
       this.source = 'fallback'
@@ -334,7 +323,6 @@ function sameCatalog(a, b) {
     if (left.ratio !== right.ratio || left.context !== right.context || left.maxOutput !== right.maxOutput) return false
     if (left.supportsImages !== right.supportsImages) return false
     if (left.defaultStrength !== right.defaultStrength || left.allowOff !== right.allowOff) return false
-    if (left.busyLevel !== right.busyLevel) return false
     if (left.description !== right.description) return false
     if (JSON.stringify(left.time_slots) !== JSON.stringify(right.time_slots)) return false
     if (JSON.stringify(left.promotion) !== JSON.stringify(right.promotion)) return false

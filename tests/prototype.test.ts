@@ -43,7 +43,7 @@ function prototype() {
     },
     clearTimeout: (id: number) => timers.delete(id),
   }
-  runInNewContext(`${source}\nglobalThis.prototypeApi={state,runTests,stopTests,scenario,manageModal,removeModal,attemptCheckin};`, context)
+  runInNewContext(`${source}\nglobalThis.prototypeApi={state,runTests,stopTests,scenario,manageModal,removeModal,attemptCheckin,renderAccounts,poolHint};`, context)
   const api = context.prototypeApi
   return {
     ...api,
@@ -142,6 +142,31 @@ test('the switch scenario reports the allocation of its own new request', async 
   assert.equal(page.state.activities[0].title, '本次调用尚未分配账号')
   assert.match(page.toast(), /新请求正在等待可用账号/)
   for (const [id, account] of fixed) assert.equal(page.state.requests.find((item: any) => item.id === id).account, account)
+})
+
+test('account-pool checkboxes appear only after enabling, with a clear explanation and safe initial member', async () => {
+  const page = prototype()
+  const off = page.renderAccounts()
+  assert.doesNotMatch(off, /data-pool-member=/)
+  assert.doesNotMatch(off, /id="pool-member-count"/)
+  assert.match(off, /仅当新请求明确遇到账号额度不足或账号级限流/)
+  assert.match(off, /已关闭：新请求继续使用当前账号/)
+
+  await page.click('auto-switch')
+  const on = page.renderAccounts()
+  assert.equal((on.match(/data-pool-member=/g) ?? []).length, page.state.accounts.length)
+  assert.match(on, /id="pool-member-count">已入池 2 \/ 4/)
+  assert.match(on, /建议再勾选至少一个备用账号/)
+
+  await page.click('auto-switch')
+  page.state.accounts.forEach((account: any) => { account.inPool = false })
+  await page.click('auto-switch')
+  assert.equal(page.state.accounts.find((account: any) => account.id === page.state.preferred).inPool, true, 'turning on an empty pool includes the current account first')
+  assert.equal((page.renderAccounts().match(/data-pool-member=/g) ?? []).length, page.state.accounts.length)
+  const preferred = page.state.accounts.find((account: any) => account.id === page.state.preferred)
+  await page.change({ poolMember: preferred.id }, false)
+  assert.equal(preferred.inPool, true, 'the last member cannot be removed while automatic switching is enabled')
+  assert.match(page.toast(), /至少保留一个入池账号/)
 })
 
 test('the switch scenario reports success after assigning its own new request', async () => {

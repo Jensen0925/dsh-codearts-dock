@@ -43,10 +43,10 @@ export const KEY_EXCHANGE_PATH = '/api/v1/security/key-exchange'
 /** Plain (unsealed) JSON reads. */
 export const MODELS_PATH = '/v1/model/builtin'
 export const THINKING_VARIANTS_PATH = '/v1/model/thinking-variants'
-/** Current model congestion levels, returned independently from the roster. */
-export const MODEL_BUSY_PATH = '/v2/chat/busy'
 export const CREDIT_STATISTICS_PATH = '/snap-manager/v1/statistics/plugin'
 export const ROLES_PATH = '/snap-manager/v1/member/roles'
+/** Stable Huawei Cloud user identity, independent of temporary access keys. */
+export const CURRENT_USER_PATH = '/snap-manager/v1/current/user'
 export const BENEFITS_PATH = '/v1/ops/delivery?channel=IDE'
 export const BENEFIT_CLAIM_PATH = '/v1/ops/claim'
 export const HEARTBEAT_PATH = '/snap-manager/v1/chat-session/heartbeat'

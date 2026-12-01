@@ -19,7 +19,11 @@ import { randomUUID, createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { CredentialProvider, CredentialError } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
-import { MadaoClient, GatewayError } from './gateway.js'
+import { MadaoClient, GatewayError, MODELS_PATH } from './gateway.js'
+import { BrowserAuthorization, ProbeError } from './browser-auth.js'
+import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.js'
+import { resolveBrowserAccount } from './browser-credentials.js'
+import { prepareAccountEntries, resolveExistingAccountIdentities } from './account-identity.js'
 import { createCodeArtsAdapter, PROVIDER_ID, PROVIDER_NAME } from './adapter.js'
 import {
   claimBenefit,
@@ -27,6 +31,7 @@ import {
   parseIdentity,
   readCredit,
   readRoles,
+  readAccountIdentity,
 } from './account.js'
 import {
   CREDENTIAL_PATH,
@@ -34,13 +39,13 @@ import {
   listCandidates,
   maskKey,
   readSavedCredentials,
-  saveCredentials,
 } from './credentials.js'
 import {
   STORE_VERSION,
   activeAccount,
   accountIdOf,
   addAccount,
+  addBrowserAccount,
   addAccounts,
   defaultLabel,
   exportStore,
@@ -49,7 +54,8 @@ import {
   publicAccount,
   readStore,
   rememberAccountName,
-  removeAccount,
+  rememberAccountIdentity,
+  accountIdentityKey,
   renameAccount,
   setActiveAccount,
 } from './accounts.js'
@@ -66,8 +72,8 @@ import {
 } from './checkin.js'
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
-import { FEATURE_DEFAULTS, InputError, readPreferences, validatePreferences, validateSelection } from './preferences.js'
-import { registerFeatureRoutes, applyPreferences, recordActivity, recordOperation, activityReason } from './features.js'
+import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection } from './preferences.js'
+import { registerFeatureRoutes, applyPreferences, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
 import { accountHealth } from './health.js'
 import { ACTIVITY_LIMIT, createActivityStore } from './activity.js'
 import { resolveModelPromo } from './promo.js'
@@ -183,6 +189,11 @@ export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
   // Restore before timers and adapters start; preferences never include credentials.
   try { Object.assign(settings, validatePreferences(readPreferences())) } catch {}
+  const restoredPool = reconcileAccountPool(settings)
+  if (restoredPool) {
+    Object.assign(settings, restoredPool)
+    void persistPreferences(restoredPool).catch(() => {})
+  }
   const healthChecks = new Map()
   const healthCache = new Map()
   let checkinMutation = Promise.resolve()
@@ -333,7 +344,9 @@ export function apply(ctx, config = {}) {
         const result = await catalog.refresh(gateway)
         if (result.changes?.added?.length && hadLiveBaseline && settings.enabledModelIds === null) {
           // Preserve the previous checked set; a new upstream model needs explicit consent.
-          await applyPreferences({ settings, catalog, ctx }, { enabledModelIds: priorIds, modelOverrides: settings.modelOverrides })
+          await applyPreferences({ settings, catalog, ctx }, current => current.enabledModelIds === null
+            ? { enabledModelIds: priorIds, modelOverrides: current.modelOverrides }
+            : {})
         }
         if (result.changed) {
           // Persist before announcing, so a crash between the two leaves the
@@ -476,6 +489,90 @@ export function apply(ctx, config = {}) {
     }
 
     const deps = { credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs, activity, healthChecks, healthCache, serializeCheckin, rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear() } }
+
+    const browserAuth = new BrowserAuthorization({ onFinished: sessionId => { void closeIsolatedBrowser(sessionId) }, onAuthorized: async (grant, signal) => {
+      signal.throwIfAborted()
+      const temporary = { ak: grant.ak, sk: grant.sk, securityToken: grant.securityToken }
+      const verifier = new MadaoClient({ credentials: temporary, gateway: settings.gateway,
+        fetch: (input, init) => fetch(input, { ...init, redirect: 'error', signal }) })
+      const result = await verifier.getJson(MODELS_PATH)
+      const models = result?.builtinModels ?? result?.data?.builtinModels
+      if (!Array.isArray(models) || models.length === 0) throw new Error('浏览器授权账号的模型目录验证失败，请重试。')
+      signal.throwIfAborted()
+      let identity
+      try { identity = await readAccountIdentity(verifier) }
+      catch { signal.throwIfAborted(); throw new ProbeError('identity_verification_failed') }
+      const identityKey = accountIdentityKey(identity)
+      const identified = await resolveExistingAccountIdentities([identityKey], { gateway: settings.gateway, signal })
+      if (identified.unconfirmedDuplicate) throw new ProbeError('existing_identity_unavailable')
+      signal.throwIfAborted()
+      const saved = await saveAccountsWithPreferences(deps, () => addBrowserAccount(grant, { signal, identity }))
+      credentials.invalidate()
+      deps.invalidateAccounts()
+      void refresh()
+      return { id: saved.account.id, added: saved.added }
+    } })
+    const isolatedBrowsers = new Map()
+    const isolatedCleanup = new Map()
+    const closeIsolatedBrowser = (sessionId) => {
+      if (isolatedCleanup.has(sessionId)) return isolatedCleanup.get(sessionId)
+      const owned = isolatedBrowsers.get(sessionId)
+      if (!owned) return Promise.resolve()
+      isolatedBrowsers.delete(sessionId)
+      const cleanup = owned.browser.close().catch(() => {}).finally(() => isolatedCleanup.delete(sessionId))
+      isolatedCleanup.set(sessionId, cleanup)
+      return cleanup
+    }
+    webCtx.effect(() => async () => {
+      const active = [...isolatedBrowsers.keys()]
+      browserAuth.dispose()
+      await Promise.allSettled([...active.map(closeIsolatedBrowser), ...isolatedCleanup.values()])
+    }, 'codearts: browser authorization')
+    route('/auth/browser/start', async (req) => {
+      const body = await readJsonBody(req)
+      if (body.mode !== undefined && body.mode !== 'isolated') throw new HttpError(400, '授权模式无效')
+      if (body.mode !== 'isolated') return browserAuth.start()
+      if (!isLocalBrowserOrigin(req)) return { ok: false, code: 'local_browser_required', error: '此方式需要在运行 Harness 的本机桌面打开。' }
+
+      const session = await browserAuth.start()
+      try {
+        const browser = await launchIsolatedBrowser(session.authorizeUrl, { signal: req.codeartsSignal })
+        if (['complete', 'failed', 'cancelled', 'timeout'].includes(browserAuth.status(session.sessionId).stage)) {
+          await browser.close().catch(() => {})
+          return { ok: false, code: 'isolated_browser_cancelled', error: '已取消本次授权。' }
+        }
+        const owned = { browser }
+        isolatedBrowsers.set(session.sessionId, owned)
+        void browser.closed.then(() => {
+          if (isolatedBrowsers.get(session.sessionId) !== owned) return
+          isolatedBrowsers.delete(session.sessionId)
+          try {
+            if (browserAuth.status(session.sessionId).stage === 'waiting_browser') browserAuth.cancel(session.sessionId)
+          } catch { /* The authorization may have been disposed already. */ }
+        }).catch(() => {})
+        return { ...session, browser: browser.browser, isolated: true, opened: true }
+      } catch (error) {
+        try { browserAuth.cancel(session.sessionId) } catch {}
+        if (error instanceof IsolatedBrowserError) {
+          const code = error.reason === 'browser_not_found' || error.reason === 'unsupported_platform'
+            ? 'isolated_browser_unavailable'
+            : error.reason === 'cancelled' ? 'isolated_browser_cancelled' : 'browser_launch_failed'
+          const messageText = code === 'isolated_browser_unavailable'
+            ? '未找到可用的 Chrome 或 Edge，请改用普通浏览器授权。'
+            : code === 'isolated_browser_cancelled' ? '已取消本次授权。' : '无法启动独立浏览器窗口，请重试。'
+          return { ok: false, code, error: messageText }
+        }
+        return { ok: false, code: 'browser_launch_failed', error: '无法启动独立浏览器窗口，请重试。' }
+      }
+    })
+    route('/auth/browser/status', (_req, url) => browserAuth.status(url.searchParams.get('sessionId') ?? ''))
+    route('/auth/browser/cancel', async (req) => {
+      const body = await readJsonBody(req)
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      const status = browserAuth.cancel(sessionId)
+      await closeIsolatedBrowser(sessionId)
+      return status
+    })
 
     registerFeatureRoutes(route, deps, readJsonBody)
 
@@ -630,12 +727,6 @@ async function buildModels(deps) {
     refreshedAt: deps.catalog.refreshedAt ?? null,
     changes: deps.catalog.lastChanges ?? null,
     error: deps.catalog.lastError ?? null,
-    busyStatus: {
-      attempted: deps.catalog.busyProbeAttempted,
-      received: all.filter((model) => model.busyLevel && model.busyLevel !== 'unknown').length,
-      total: all.length,
-      error: deps.catalog.busyError ?? null,
-    },
     // The selection, so the card can render the ticks and the "changed" marker.
     enabledIds: selectionIsDefault ? null : deps.catalog.visible().map((model) => model.id),
     total: all.length,
@@ -658,7 +749,6 @@ async function buildModels(deps) {
       description: model.description ?? null,
       promo: resolveModelPromo(model) ?? null,
       promoCandidates: model.promoCandidates ?? [],
-      busyLevel: model.busyLevel ?? 'unknown',
     })),
   }
 }
@@ -700,11 +790,8 @@ async function handleSave(req, deps) {
   if (typeof body.ak !== 'string' || typeof body.sk !== 'string') {
     throw new HttpError(400, 'ak 和 sk 都必须是字符串')
   }
-  const saved = await saveCredentials(body.ak, body.sk)
-  // A new pair must be exchanged before the next request, so drop the cache.
-  deps.credentials.invalidate()
-  void deps.refresh()
-  return { ok: true, ak: maskKey(saved.ak), sk: maskKey(saved.sk) }
+  const saved = await saveAccountInput({ ak: body.ak, sk: body.sk }, deps)
+  return { ok: true, ak: maskKey(saved.account.ak), sk: maskKey(saved.account.sk) }
 }
 
 async function handleClear(deps) {
@@ -729,7 +816,7 @@ function hasAccount(id) {
  * open), never on a timer.
  */
 async function inspectAccount(account, deps, force = false) {
-  const signature = createHash('sha256').update(`${account.ak}:${account.sk}`).digest('hex')
+  const signature = createHash('sha256').update(`${account.ak}:${account.sk}:${account.securityToken ?? ''}`).digest('hex')
   const existing = deps.healthChecks.get(account.id)
   if (existing?.signature === signature) return existing.promise
   const operation = (async () => {
@@ -737,7 +824,8 @@ async function inspectAccount(account, deps, force = false) {
     const entry = { ...publicAccount(account, readStore()), credit: null, creditCheckedAt: null, creditIdentity: signature, checkin: null, error: null }
     let failure
     try {
-      const client = new MadaoClient({ credentials: await tripleOf(account), gateway: deps.settings.gateway })
+      const triple = await tripleOf(account)
+      const client = new MadaoClient({ credentials: triple, gateway: deps.settings.gateway })
       const credit = await readCredit(client, { strict: true })
       if (credit) {
         entry.credit = { remain: credit.remain, total: credit.total, plan: credit.plan ?? null, expiring: credit.expiringTotal ?? 0 }
@@ -775,10 +863,18 @@ async function inspectAccount(account, deps, force = false) {
         // (student certification, auto-grant) so the UI can explain the gap.
         unavailable: checkin.unavailable ?? [],
       }
-      const identity = parseIdentity(tripleCache.get(account.id)?.securityToken)
+      const identity = parseIdentity(triple.securityToken)
       if (!account.accountName && identity.accountName) {
         entry.accountName = identity.accountName
         await rememberAccountName(account.id, identity.accountName)
+      }
+      // Backfill both login kinds while their own authenticated triple is available.
+      // A failed optional identity lookup must not hide a valid balance or check-in.
+      if (!account.identityKey) {
+        try {
+          const principal = identity.domainId && identity.userId ? identity : await readAccountIdentity(client)
+          await rememberAccountIdentity(account.id, principal, account.authType === 'browser' ? triple : account)
+        } catch {}
       }
     } catch (error) {
       failure = error
@@ -859,11 +955,18 @@ async function handleAccountCheckAll(req, deps) {
 const tripleCache = new Map()
 
 /** Resolve a signed triple for one account, reusing it while it is fresh. */
-async function tripleOf(account) {
+async function tripleOf(account, { signal } = {}) {
+  signal?.throwIfAborted()
+  if (account.authType === 'browser') {
+    const resolved = await resolveBrowserAccount(account, { signal })
+    return { ak: resolved.ak, sk: resolved.sk, securityToken: resolved.securityToken, expiresAt: Date.parse(resolved.expiresAt) }
+  }
   const signature = createHash('sha256').update(`${account.ak}:${account.sk}`).digest('hex')
   const cached = tripleCache.get(account.id)
   if (cached && cached.sourceSignature === signature && Date.now() < cached.expiresAt - 300_000) return cached
-  const sts = await getSts(account.ak, account.sk)
+  const sts = await getSts(account.ak, account.sk, 3600, signal
+    ? (input, init) => fetch(input, { ...init, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) })
+    : globalThis.fetch)
   const triple = {
     sourceSignature: signature,
     ak: sts.ak,
@@ -877,18 +980,24 @@ async function tripleOf(account) {
 
 async function handleAccountAdd(req, deps) {
   const body = await readJsonBody(req)
-  const result = await addAccount({
+  const result = await saveAccountInput({
     ak: typeof body.ak === 'string' ? body.ak : '',
     sk: typeof body.sk === 'string' ? body.sk : '',
     label: typeof body.label === 'string' ? body.label : undefined,
-  })
-  deps.healthCache.delete(result.account.id)
-  deps.healthChecks.delete(result.account.id)
-  tripleCache.delete(result.account.id)
+  }, deps)
+  return { ok: true, added: result.added, id: result.account.id }
+}
+
+async function saveAccountInput(input, deps) {
+  let prepared
+  try { prepared = await prepareAccountEntries([input], { gateway: deps.settings.gateway }) }
+  catch (error) { throw new HttpError(400, message(error)) }
+  const result = await saveAccountsWithPreferences(deps, () => addAccount(prepared.entries[0]))
+  deps.invalidateAccounts()
   deps.credentials.invalidate()
   deps.rescheduleDailyCheckin(true)
   void deps.refresh()
-  return { ok: true, added: result.added, id: result.account.id }
+  return result
 }
 
 /**
@@ -912,19 +1021,23 @@ async function handleAccountPreview(req, deps) {
   if (parsed.accounts.length === 0) {
     throw new HttpError(400, '没有从这段内容里认出任何 AK/SK 对。支持华为云 credentials.csv、每行 AK,SK、或本插件导出的 JSON。')
   }
-  const store = readStore()
+  let prepared
+  try { prepared = await prepareAccountEntries(parsed.accounts, { gateway: deps.settings.gateway, readOnly: true }) }
+  catch (error) { throw new HttpError(400, message(error)) }
+  const store = prepared.store
   const known = new Set(store.accounts.map((account) => account.id))
+  const knownKeys = new Set(store.accounts.map(account => account.ak))
+  const knownIdentities = new Set(store.accounts.filter(account => account.identityKey).map(account => account.identityKey))
   return {
     ok: true,
     total: parsed.accounts.length,
     skipped: parsed.skipped,
-    accounts: parsed.accounts.map((entry, index) => ({
-      index,
-      label: entry.label ?? null,
-      akMasked: maskKey(entry.ak),
-      // Whether this entry would update an existing account rather than add one.
-      existing: known.has(accountIdOf(entry.ak)),
-    })),
+    accounts: prepared.entries.map((entry, index) => {
+      const existing = known.has(entry.id ?? accountIdOf(entry.ak)) || knownKeys.has(entry.ak) || Boolean(entry.identityKey && knownIdentities.has(entry.identityKey))
+      known.add(entry.id ?? accountIdOf(entry.ak)); knownKeys.add(entry.ak)
+      if (entry.identityKey) knownIdentities.add(entry.identityKey)
+      return { index, label: entry.label ?? null, akMasked: maskKey(entry.ak), existing }
+    }),
   }
 }
 
@@ -934,7 +1047,10 @@ async function handleAccountImport(req, deps) {
   if (parsed.accounts.length === 0) {
     throw new HttpError(400, '没有从这段内容里认出任何 AK/SK 对。支持华为云 credentials.csv、每行 AK,SK、或导出过的 JSON。')
   }
-  const result = await addAccounts(parsed.accounts)
+  let prepared
+  try { prepared = await prepareAccountEntries(parsed.accounts, { gateway: deps.settings.gateway }) }
+  catch (error) { throw new HttpError(400, message(error)) }
+  const result = await saveAccountsWithPreferences(deps, () => addAccounts(prepared.entries))
   deps.invalidateAccounts()
   deps.credentials.invalidate()
   deps.rescheduleDailyCheckin(true)
@@ -951,7 +1067,7 @@ async function handleAccountImport(req, deps) {
 async function handleAccountRemove(req, deps) {
   const body = await readJsonBody(req)
   if (typeof body.id !== 'string') throw new HttpError(400, '缺少账号 id')
-  await removeAccount(body.id)
+  await removeAccountWithPreferences(deps, body.id)
   tripleCache.delete(body.id)
   deps.healthCache.delete(body.id)
   deps.healthChecks.delete(body.id)
@@ -1364,6 +1480,7 @@ async function handleRoute(req, res, handler) {
 
 /** Routes that change state and therefore accept POST only. */
 const MUTATING_PATHS = new Set([
+  '/auth/browser/start', '/auth/browser/cancel',
   '/activities/clear',
   '/preferences/save', '/accounts/check', '/accounts/check-all',
   '/models/select',
@@ -1399,6 +1516,24 @@ function isLoopback(req) {
     address === '::ffff:127.0.0.1' ||
     address.startsWith('127.')
   )
+}
+
+/** Only launch an isolated browser when the settings page is on this machine. */
+function isLocalBrowserOrigin(req) {
+  let origin = req.headers?.origin
+  if (typeof origin !== 'string') {
+    // Desktop custom-protocol fetches may omit Origin and Referer. The shared
+    // route gate already rejects an explicit cross-site/foreign origin and
+    // intentionally permits requests with neither header for local clients.
+    if (typeof req.headers?.referer !== 'string' || req.headers.referer === '') return true
+    origin = req.headers.referer
+  }
+  try {
+    const url = new URL(origin)
+    if (url.protocol === 'dsh-app:') return true
+    return ['http:', 'https:'].includes(url.protocol) &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase())
+  } catch { return false }
 }
 
 /** Read and parse a JSON request body. */

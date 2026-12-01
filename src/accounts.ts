@@ -20,9 +20,11 @@
  * the settings page never returns a full key to the browser — only a mask.
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
+import type { BrowserGrant } from './browser-auth.js'
+import { parseIdentity } from './account.js'
 import {
   CONFIG_DIR,
   CREDENTIAL_PATH,
@@ -30,14 +32,64 @@ import {
   LEGACY_CREDENTIAL_PATH,
 } from './paths.js'
 
-type AccountInput = { ak: string; sk: string; label?: string }
+export type AccountIdentity = { domainId: string; userId: string }
+
+/** Domain and user form one principal; labels and rotating temporary keys do not. */
+export function accountIdentityKey(identity: AccountIdentity): string {
+  const values = [identity?.domainId, identity?.userId]
+  if (values.some(value => typeof value !== 'string' || !value.trim() || value.length > 512 || /[\u0000-\u001f\u007f]/.test(value))) throw new Error('账号身份不完整或无效，请重新登录。')
+  return createHash('sha256').update(JSON.stringify(values.map(value => value.trim()))).digest('hex')
+}
+function tokenIdentityKey(securityToken: string | undefined): string | undefined {
+  try { return accountIdentityKey(parseIdentity(securityToken) as AccountIdentity) } catch { return undefined }
+}
+function validIdentityKey(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value) ? value.toLowerCase() : undefined
+}
+
+export type BrowserAccountAuth = Pick<BrowserGrant, 'clientId' | 'authorizationMethod' | 'refreshToken' | 'privateKeyPem'>
+export type StoredAccount = {
+  id: string; ak: string; sk: string; label?: string; accountName?: string; addedAt?: number
+  identityKey?: string; authType?: 'browser'; securityToken?: string; expiresAt?: string; browserAuth?: BrowserAccountAuth
+}
+/** Identity metadata passed to mutations has already been verified by the caller. */
+export type AccountInput = { ak: string; sk: string; label?: string } & Partial<Omit<StoredAccount, 'ak' | 'sk' | 'label'>>
+export type AccountStore = {
+  version: number; activeId: string | null; accounts: StoredAccount[]; accountAliases?: Record<string, string>
+}
+
+function validLocalId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^(?:[a-f0-9]{16}|browser-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(value) ? value : undefined
+}
+
+/** Keep only acyclic aliases whose final destination is a current account. */
+function normaliseAliases(raw: unknown, accounts: StoredAccount[]): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const available = new Set(accounts.map(account => account.id))
+  const links = Object.fromEntries(Object.entries(raw).filter(([from, to]) => validLocalId(from) && validLocalId(to))) as Record<string, string>
+  const aliases: Record<string, string> = {}
+  for (const from of Object.keys(links)) {
+    if (available.has(from)) continue
+    const seen = new Set([from])
+    let to = links[from]
+    while (!available.has(to) && links[to] && !seen.has(to)) { seen.add(to); to = links[to] }
+    if (!seen.has(to) && available.has(to)) aliases[from] = to
+  }
+  return aliases
+}
+
+function rememberAliases(store: AccountStore, added: Record<string, string> = {}) {
+  const aliases = normaliseAliases({ ...store.accountAliases, ...added }, store.accounts)
+  if (Object.keys(aliases).length) store.accountAliases = aliases
+  else delete store.accountAliases
+}
 
 /** Current on-disk schema version. */
 export const STORE_VERSION = 2
 
 /**
  * @typedef {object} Account
- * @property {string} id stable local id, derived from the AK.
+ * @property {string} id stable local id, retained when credentials change kind.
  * @property {string} ak access key id.
  * @property {string} sk secret access key.
  * @property {string} [label] user-supplied name, else derived from the AK.
@@ -53,9 +105,9 @@ export const STORE_VERSION = 2
  */
 
 /**
- * A stable id for an account, so re-importing the same key updates that entry
- * rather than stacking a duplicate. Derived from the AK only: the secret may be
- * rotated in place and the account is still the same account.
+ * A deterministic local id for legacy accounts and inputs without a saved id.
+ * Once assigned, the stored local id is independent of later key rotations or
+ * a switch between permanent keys and browser authorization.
  * @param {string} ak access key id.
  * @returns {string} the id.
  */
@@ -78,7 +130,7 @@ export function maskKey(value) {
 }
 
 /** An empty document. */
-export function emptyStore() {
+export function emptyStore(): AccountStore {
   return { version: STORE_VERSION, activeId: null, accounts: [] }
 }
 
@@ -95,18 +147,19 @@ export function normaliseStore(parsed) {
   if (parsed === null || typeof parsed !== 'object') return emptyStore()
 
   if (Array.isArray(parsed)) {
-    const accounts = parsed.map(accountFrom).filter(Boolean)
+    const accounts = parsed.map(accountFrom).filter((account): account is StoredAccount => account !== null)
     return { version: STORE_VERSION, activeId: accounts[0]?.id ?? null, accounts }
   }
 
   const record = parsed
   if (Array.isArray(record.accounts)) {
-    const accounts = record.accounts.map(accountFrom).filter(Boolean)
+    const accounts = record.accounts.map(accountFrom).filter((account): account is StoredAccount => account !== null)
+    const accountAliases = normaliseAliases(record.accountAliases, accounts)
     const activeId =
       typeof record.activeId === 'string' && accounts.some((a) => a.id === record.activeId)
         ? record.activeId
-        : (accounts[0]?.id ?? null)
-    return { version: STORE_VERSION, activeId, accounts }
+        : accountAliases[record.activeId] ?? (accounts[0]?.id ?? null)
+    return { version: STORE_VERSION, activeId, accounts, ...(Object.keys(accountAliases).length ? { accountAliases } : {}) }
   }
 
   // v1: a bare pair. Promote it.
@@ -121,7 +174,7 @@ export function normaliseStore(parsed) {
  * paste from the Huawei console or a CSV export.
  * @returns {Account|null} the account, or null when it carries no usable pair.
  */
-function accountFrom(raw) {
+function accountFrom(raw): StoredAccount | null {
   if (raw === null || typeof raw !== 'object') return null
   const ak = raw.ak ?? raw.accessKeyId ?? raw.access_key_id ?? raw['Access Key Id']
   const sk = raw.sk ?? raw.secretAccessKey ?? raw.secret_access_key ?? raw['Secret Access Key']
@@ -129,6 +182,25 @@ function accountFrom(raw) {
   const trimmedAk = String(ak).trim()
   const trimmedSk = String(sk).trim()
   if (trimmedAk === '' || trimmedSk === '') return null
+  const id = validLocalId(raw.id) ?? accountIdOf(trimmedAk)
+  let browser: Partial<StoredAccount> = {}
+  // Never turn an incomplete temporary credential into a permanent AK/SK pair.
+  if (raw.authType === 'browser' || raw.browserAuth || raw.securityToken) {
+    const auth = raw.browserAuth
+    if (raw.authType !== 'browser' || raw.id !== undefined && !validLocalId(raw.id) ||
+      typeof raw.securityToken !== 'string' || !raw.securityToken.trim() ||
+      typeof raw.expiresAt !== 'string' || !Number.isFinite(Date.parse(raw.expiresAt)) ||
+      !auth || typeof auth.clientId !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(auth.clientId) ||
+      !['code', 'ticket'].includes(auth.authorizationMethod)) return null
+    if (auth.authorizationMethod === 'code' && (typeof auth.refreshToken !== 'string' || !auth.refreshToken ||
+      typeof auth.privateKeyPem !== 'string' || !auth.privateKeyPem.includes('PRIVATE KEY'))) return null
+    browser = {
+      id, authType: 'browser', securityToken: raw.securityToken, expiresAt: raw.expiresAt,
+      browserAuth: { clientId: auth.clientId, authorizationMethod: auth.authorizationMethod,
+        ...(auth.authorizationMethod === 'code' ? { refreshToken: auth.refreshToken, privateKeyPem: auth.privateKeyPem } : {}) },
+    }
+  }
+  const identityKey = validIdentityKey(raw.identityKey) ?? (browser.authType === 'browser' ? tokenIdentityKey(browser.securityToken) : undefined)
   const label = typeof raw.label === 'string' && raw.label.trim() !== '' ? raw.label.trim() : undefined
   const accountName =
     typeof raw.accountName === 'string' && raw.accountName.trim() !== ''
@@ -137,9 +209,11 @@ function accountFrom(raw) {
         ? raw.account.trim()
         : undefined
   return {
-    id: accountIdOf(trimmedAk),
+    id,
     ak: trimmedAk,
     sk: trimmedSk,
+    ...browser,
+    ...(identityKey ? { identityKey } : {}),
     ...(label ? { label } : {}),
     ...(accountName ? { accountName } : {}),
     ...(typeof raw.addedAt === 'number' ? { addedAt: raw.addedAt } : {}),
@@ -180,17 +254,21 @@ export function locateStore() {
 }
 
 /** Write the store atomically, with owner-only permissions. */
-async function writeStore(document) {
+async function writeStore(document, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   await mkdir(CONFIG_DIR, { recursive: true })
   const body = `${JSON.stringify(document, null, 2)}\n`
-  const temp = `${CREDENTIAL_PATH}.tmp`
-  await writeFile(temp, body, { encoding: 'utf8', mode: 0o600 })
-  await rename(temp, CREDENTIAL_PATH)
+  const temp = `${CREDENTIAL_PATH}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    signal?.throwIfAborted()
+    await rename(temp, CREDENTIAL_PATH)
+  } finally { await rm(temp, { force: true }) }
   try {
     // rename preserves the temp file's mode, but be explicit: an existing file
     // with looser permissions would otherwise keep them.
     const mode = statSync(CREDENTIAL_PATH).mode & 0o777
-    if (mode !== 0o600) await writeFile(CREDENTIAL_PATH, body, { encoding: 'utf8', mode: 0o600 })
+    if (mode !== 0o600) await chmod(CREDENTIAL_PATH, 0o600)
   } catch {
     // Permission tightening is best-effort.
   }
@@ -212,6 +290,118 @@ export const renameAccount = (id: string, label: string) => mutateAccounts(() =>
 export const rememberAccountName = (id: string, accountName: string) =>
   mutateAccounts(() => rememberAccountNameUnlocked(id, accountName))
 
+/** Remember a verified principal only while the exact verified credentials remain current. */
+export const rememberAccountIdentity = (id: string, identity: AccountIdentity, expected?: { ak: string; sk: string; securityToken?: string }) => mutateAccounts(async () => {
+  const store = readStore()
+  const account = store.accounts.find(entry => entry.id === id)
+  if (!account || expected && (account.ak !== expected.ak || account.sk !== expected.sk || account.securityToken !== expected.securityToken)) return false
+  const identityKey = accountIdentityKey(identity)
+  if (account.identityKey && account.identityKey !== identityKey) throw new Error('账号身份与原记录不一致，请重新登录。')
+  if (account.identityKey === identityKey) return true
+  account.identityKey = identityKey
+  await writeStore(store)
+  return true
+})
+
+/** Prefer the active principal entry, otherwise its oldest durable local identity. */
+function canonicalAccount(store: { accounts: StoredAccount[]; activeId: string | null }, identityKey: string): StoredAccount | undefined {
+  const matching = store.accounts.filter(account => account.identityKey === identityKey)
+  const active = matching.find(account => account.id === store.activeId)
+  if (active) return active
+  const permanent = matching.filter(account => account.authType !== 'browser')
+  const candidates = permanent.length ? permanent : matching
+  return candidates.reduce<StoredAccount | undefined>((oldest, candidate) => {
+    if (!oldest) return candidate
+    const previous = Number.isFinite(oldest.addedAt) ? oldest.addedAt! : Infinity
+    const next = Number.isFinite(candidate.addedAt) ? candidate.addedAt! : Infinity
+    return next < previous ? candidate : oldest
+  }, undefined)
+}
+/** Keep a user's name even when the selected duplicate still has the default label. */
+function principalMetadata(store: { accounts: StoredAccount[] }, existing?: StoredAccount, candidate?: StoredAccount): Partial<StoredAccount> {
+  if (!existing) return {}
+  const identityKey = candidate?.identityKey ?? existing.identityKey
+  const matching = store.accounts.filter(account => identityKey && account.identityKey === identityKey)
+  // An absent canonical label can be a deliberate clear. Only the automatic
+  // browser placeholder may inherit a custom name from another source.
+  const named = existing.label === '浏览器授权账号'
+    ? matching.find(account => account.label && account.label !== '浏览器授权账号') ?? (candidate?.label && candidate.label !== '浏览器授权账号' ? candidate : existing)
+    : existing
+  return { label: named?.label, accountName: existing.accountName ?? matching.find(account => account.accountName)?.accountName ?? candidate?.accountName }
+}
+
+function conflictingIdentity(left: StoredAccount, right: StoredAccount): boolean {
+  return !!(left.identityKey && right.identityKey && left.identityKey !== right.identityKey)
+}
+
+/** One principal has one local record, independent of its current login kind. */
+function upsertAccount(store: AccountStore, candidate: StoredAccount) {
+  const tokenIdentity = candidate.authType === 'browser' ? tokenIdentityKey(candidate.securityToken) : undefined
+  if (candidate.identityKey && tokenIdentity && candidate.identityKey !== tokenIdentity) throw new Error('账号身份与原记录不一致，请重新登录。')
+  const aliasId = store.accountAliases?.[candidate.id]
+  const byId = store.accounts.filter(account => account.id === candidate.id || account.id === aliasId)
+  if (byId.some(account => conflictingIdentity(account, candidate))) throw new Error('账号身份与原记录不一致，请重新登录。')
+  const byAk = store.accounts.filter(account => account.ak === candidate.ak && !conflictingIdentity(account, candidate))
+  const existing = (candidate.identityKey ? canonicalAccount(store, candidate.identityKey) : undefined)
+    ?? byAk.find(account => account.id === store.activeId) ?? byAk[0] ?? byId[0]
+  const metadata = principalMetadata(store, existing, candidate)
+  const account: StoredAccount = existing ? {
+    ...candidate, ...metadata, id: existing.id, addedAt: existing.addedAt,
+    identityKey: candidate.identityKey ?? existing.identityKey,
+  } : candidate
+  const duplicates = store.accounts.filter(entry => entry !== existing && (
+    entry.id === account.id || byId.includes(entry) ||
+    !!account.identityKey && entry.identityKey === account.identityKey ||
+    entry.ak === candidate.ak && !conflictingIdentity(entry, account)
+  ))
+  const duplicateIds = [...new Set(duplicates.map(entry => entry.id).filter(id => id !== account.id))]
+  const remove = new Set(duplicates)
+  store.accounts = store.accounts.filter(entry => !remove.has(entry))
+  const index = existing ? store.accounts.indexOf(existing) : -1
+  if (index >= 0) store.accounts[index] = account
+  else store.accounts.push(account)
+  if (duplicateIds.includes(store.activeId ?? '')) store.activeId = account.id
+  store.activeId ??= account.id
+  const mergedIdMap = Object.fromEntries(duplicateIds.map(id => [id, account.id])) as Record<string, string>
+  rememberAliases(store, mergedIdMap)
+  return { account, added: !existing, store, mergedIds: duplicateIds, mergedIdMap }
+}
+
+/** Save verified browser grants under one stable principal, preserving user choices. */
+export const addBrowserAccount = (grant: BrowserGrant, options: { id?: string; label?: string; signal?: AbortSignal; expectedRefreshToken?: string; identity?: AccountIdentity } = {}) => mutateAccounts(async () => {
+  options.signal?.throwIfAborted()
+  const store = readStore()
+  const byId = options.id ? store.accounts.find(account => account.id === options.id) : undefined
+  if (options.id && (!byId || byId.authType !== 'browser')) throw new Error('浏览器账号已移除，请重新授权。')
+  if (options.expectedRefreshToken !== undefined && byId?.browserAuth?.refreshToken !== options.expectedRefreshToken) throw new Error('浏览器账号凭证已更新，请重试。')
+  const explicitIdentity = options.identity ? accountIdentityKey(options.identity) : undefined
+  if (!options.id && !explicitIdentity) throw new Error('未取得完整账号身份，请重新登录。')
+  const tokenIdentity = tokenIdentityKey(grant.securityToken)
+  if (explicitIdentity && tokenIdentity && explicitIdentity !== tokenIdentity || byId?.identityKey && (explicitIdentity && byId.identityKey !== explicitIdentity || tokenIdentity && byId.identityKey !== tokenIdentity)) throw new Error('账号身份与原记录不一致，请重新登录。')
+  const identityKey = explicitIdentity ?? byId?.identityKey ?? tokenIdentity
+  const expiration = Date.parse(grant.expiration)
+  if (!Number.isFinite(expiration) || expiration <= Date.now()) throw new Error('浏览器授权凭证已过期，请重新授权。')
+  const account = accountFrom({
+    id: byId?.id ?? `browser-${randomUUID()}`, ak: grant.ak, sk: grant.sk,
+    authType: 'browser', securityToken: grant.securityToken, expiresAt: grant.expiration,
+    ...(identityKey ? { identityKey } : {}),
+    browserAuth: { clientId: grant.clientId, authorizationMethod: grant.authorizationMethod,
+      ...(grant.refreshToken ? { refreshToken: grant.refreshToken } : {}),
+      ...(grant.privateKeyPem ? { privateKeyPem: grant.privateKeyPem } : {}) },
+    label: options.label ?? '浏览器授权账号', addedAt: Date.now(),
+  })
+  if (!account) throw new Error('浏览器授权凭证不完整，请重新授权。')
+  let result
+  if (options.id) {
+    // Renewal must keep its exact ID; duplicate consolidation belongs to login/import.
+    const updated = { ...account, ...principalMetadata(store, byId, account), addedAt: byId!.addedAt }
+    store.accounts[store.accounts.indexOf(byId!)] = updated
+    result = { account: updated, added: false, store, mergedIds: [] as string[], mergedIdMap: {} as Record<string, string> }
+  } else result = upsertAccount(store, account)
+  await writeStore(store, options.signal)
+  return result
+})
+
 /**
  * Add one account, or update it when the AK is already present.
  * @param {object} input the pair plus optional label.
@@ -220,27 +410,14 @@ export const rememberAccountName = (id: string, accountName: string) =>
  * @param {string} [input.label] display name.
  * @returns {Promise<{account: Account, added: boolean, store: StoreDocument}>} the outcome.
  */
-async function addAccountUnlocked({ ak, sk, label }: AccountInput) {
-  const candidate = accountFrom({ ak, sk, label, addedAt: Date.now() })
+async function addAccountUnlocked({ ak, sk, label, id, identityKey, accountName, addedAt }: AccountInput) {
+  const candidate = accountFrom({ ak, sk, label, id, identityKey, accountName, addedAt: addedAt ?? Date.now() })
   if (!candidate) throw new Error('Access Key ID 和 Secret Access Key 都要填。')
 
   const store = readStore()
-  const existing = store.accounts.findIndex((account) => account.id === candidate.id)
-  const added = existing < 0
-  if (added) {
-    store.accounts.push(candidate)
-  } else {
-    // Same AK: refresh the secret and let an explicit new label win.
-    store.accounts[existing] = {
-      ...store.accounts[existing],
-      sk: candidate.sk,
-      ...(candidate.label ? { label: candidate.label } : {}),
-    }
-  }
-  // The first account added becomes active; adding more never steals focus.
-  store.activeId ??= candidate.id
+  const result = upsertAccount(store, candidate)
   await writeStore(store)
-  return { account: store.accounts[added ? store.accounts.length - 1 : existing], added, store }
+  return result
 }
 
 /**
@@ -254,30 +431,23 @@ async function addAccountsUnlocked(entries: AccountInput[]) {
   let added = 0
   let updated = 0
   let skipped = 0
+  const mergedIdMap: Record<string, string> = {}
 
   for (const entry of entries ?? []) {
-    const candidate = accountFrom({ ...entry, addedAt: Date.now() })
-    if (!candidate) {
-      skipped += 1
-      continue
-    }
-    const existing = store.accounts.findIndex((account) => account.id === candidate.id)
-    if (existing < 0) {
-      store.accounts.push(candidate)
-      added += 1
-    } else {
-      store.accounts[existing] = {
-        ...store.accounts[existing],
-        sk: candidate.sk,
-        ...(candidate.label ? { label: candidate.label } : {}),
-      }
-      updated += 1
-    }
+    const candidate = accountFrom({ ...entry, addedAt: entry.addedAt ?? Date.now() })
+    if (!candidate) { skipped += 1; continue }
+    try {
+      const result = upsertAccount(store, candidate)
+      Object.assign(mergedIdMap, result.mergedIdMap)
+      if (result.added) added += 1
+      else updated += 1
+    } catch { skipped += 1 }
   }
-
   store.activeId ??= store.accounts[0]?.id ?? null
   if (added > 0 || updated > 0) await writeStore(store)
-  return { added, updated, skipped, store }
+  const folded = normaliseAliases({ ...store.accountAliases, ...mergedIdMap }, store.accounts)
+  const aliases = Object.fromEntries(Object.keys(mergedIdMap).filter(id => folded[id]).map(id => [id, folded[id]])) as Record<string, string>
+  return { added, updated, skipped, store, mergedIds: Object.keys(aliases), mergedIdMap: aliases }
 }
 
 /**
@@ -288,6 +458,7 @@ async function addAccountsUnlocked(entries: AccountInput[]) {
 async function removeAccountUnlocked(id) {
   const store = readStore()
   store.accounts = store.accounts.filter((account) => account.id !== id)
+  rememberAliases(store)
   // Removing the active account promotes whatever is left, so the plugin never
   // points at an id that no longer exists.
   if (store.activeId !== null && !store.accounts.some((account) => account.id === store.activeId)) {
@@ -372,7 +543,7 @@ export function parseImport(text: string) {
       const parsed = JSON.parse(raw)
       const store = normaliseStore(parsed)
       return {
-        accounts: store.accounts.map(({ ak, sk, label }) => ({ ak, sk, ...(label ? { label } : {}) })),
+        accounts: store.accounts,
         skipped: 0,
       }
     } catch {
@@ -478,6 +649,7 @@ export function publicAccount(account, store) {
     akMasked: maskKey(account.ak),
     accountName: account.accountName ?? null,
     active: store.activeId === account.id,
+    ...(account.authType === 'browser' ? { authType: 'browser', expiresAt: account.expiresAt, refreshAvailable: !!account.browserAuth?.refreshToken } : {}),
   }
 }
 

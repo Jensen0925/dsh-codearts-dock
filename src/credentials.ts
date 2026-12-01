@@ -20,6 +20,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getSts, StsError } from './sts.js'
 import { activeAccount, defaultLabel, locateStore } from './accounts.js'
+import { resolveBrowserAccount } from './browser-credentials.js'
 import {
   CONFIG_DIR,
   CREDENTIAL_PATH,
@@ -42,6 +43,7 @@ type CredentialCandidate = {
   source: 'env' | 'file' | 'legacy-file' | 'codearts' | 'config'
   label: string
   accountId?: string
+  browser?: boolean
 }
 type ResolvedCredential = {
   key: StoredKey
@@ -146,10 +148,12 @@ export function listCandidates(): CredentialCandidate[] {
   const active = activeAccount(located.store)
   if (active) {
     candidates.push({
-      key: { ak: active.ak, sk: active.sk, ...(active.accountName ? { account: active.accountName } : {}) },
+      key: { ak: active.ak, sk: active.sk, ...(active.accountName ? { account: active.accountName } : {}),
+        ...(active.authType === 'browser' ? { securityToken: active.securityToken, expiresAt: active.expiresAt } : {}) },
       source: 'file',
       label: `账号「${active.label ?? defaultLabel(active.ak)}」（${located.path ?? CREDENTIAL_PATH}）`,
       accountId: active.id,
+      ...(active.authType === 'browser' ? { browser: true } : {}),
     })
   }
 
@@ -411,10 +415,18 @@ export class CredentialProvider {
 
   /** Exchange (or accept) one candidate's credentials. */
   async #verify(candidate: CredentialCandidate): Promise<ResolvedCredential> {
+    if (candidate.browser && candidate.accountId) {
+      const stored = locateStore().store.accounts.find(account => account.id === candidate.accountId)
+      if (!stored) throw new CredentialError('浏览器账号已移除，请重新授权。')
+      const account = await resolveBrowserAccount(stored)
+      candidate.key = { ak: account.ak, sk: account.sk, securityToken: account.securityToken, expiresAt: account.expiresAt,
+        ...(account.accountName ? { account: account.accountName } : {}) }
+    }
     const key = candidate.key
 
     // A pre-exchanged triple is used as-is; nothing to verify offline.
     if (key.securityToken) {
+      if (key.expiresAt !== undefined && (toEpochMs(key.expiresAt) === null || toEpochMs(key.expiresAt)! <= Date.now())) throw new CredentialError('临时凭证已过期，请重新登录。')
       return {
         key,
         source: candidate.source,

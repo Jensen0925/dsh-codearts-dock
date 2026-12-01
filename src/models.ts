@@ -15,9 +15,8 @@
  * gateway is unreachable on a first start.
  */
 
-import { MODEL_BUSY_PATH, MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
+import { MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
 import { errorMessage } from './errors.js'
-import { batchModelIds, parseBusyLevels, type BusyLevel } from './busy.js'
 import { parseWorkBuddyPromos, promosByModel } from './promo.js'
 
 /**
@@ -43,7 +42,6 @@ const MAX_OUTPUT_CAP = 32768
  * @property {string[]} strengths accepted thinking levels; empty when none.
  * @property {string} [defaultStrength] the upstream default level.
  * @property {string} [description] one-line description.
- * @property {BusyLevel} [busyLevel] current upstream congestion; never persisted.
  * @property {import('./promo.js').ModelPromoCandidate[]} promoCandidates upstream promotion and tier entries for this model.
  */
 
@@ -101,24 +99,18 @@ export async function discoverModels(client) {
 
     let variants = {}
     let capabilitiesComplete = false
-    let busyLevels = new Map()
-    let busyError
-    const [variantResult, busyResult] = await Promise.allSettled([
-      client.postJson(THINKING_VARIANTS_PATH, {
+    try {
+      const reply = await client.postJson(THINKING_VARIANTS_PATH, {
         model_names: list.map((model) => model.model_id).filter(Boolean),
-      }),
-      fetchBusyLevels(client, list.map((model) => model?.model_id).filter(Boolean)),
-    ])
-    if (variantResult.status === 'fulfilled') {
-      const reply = variantResult.value
+      })
       const roster = reply?.variants ?? reply?.data?.variants
       if ((reply?.code === undefined || Number(reply.code) === 0) && roster && typeof roster === 'object' && !Array.isArray(roster)) {
         variants = roster
         capabilitiesComplete = true
       }
+    } catch {
+      // The optional thinking roster must not prevent catalog discovery.
     }
-    if (busyResult.status === 'fulfilled') busyLevels = busyResult.value
-    else busyError = describeBusyProbeFailure(busyResult.reason)
 
     const promoCandidates = parseWorkBuddyPromos(
       payload?.modelPromotions ?? raw?.modelPromotions,
@@ -144,11 +136,10 @@ export async function discoverModels(client) {
           promotion: model.promotion ?? model.promo ?? model.promotion_text ?? model.promo_text,
           limitedTimeHalfPrice: model.limited_time_half_price === true || model.limitedTimeHalfPrice === true,
           promoCandidates: promoMap.get(model.model_id) ?? [],
-          busyLevel: busyLevels.get(model.model_id) ?? 'unknown',
         }
       })
 
-    return { models, source: 'gateway', busyError, capabilitiesComplete }
+    return { models, source: 'gateway', capabilitiesComplete }
   } catch (error) {
     return {
       models: FALLBACK_MODELS,
@@ -156,38 +147,6 @@ export async function discoverModels(client) {
       error: errorMessage(error),
     }
   }
-}
-
-/** Keep the optional busy probe's failure visible without exposing response bodies. */
-function describeBusyProbeFailure(error) {
-  const status = error && typeof error === 'object' ? error.status : undefined
-  const code = error && typeof error === 'object' ? error.code : undefined
-  if (Number.isInteger(status)) return `HTTP ${status}${code === undefined ? '' : ` (${String(code).slice(0, 40)})`}`
-  if (code !== undefined && code !== null) return `响应码 ${String(code).slice(0, 40)}`
-  if (error && typeof error === 'object' && error.name === 'TimeoutError') return '请求超时'
-  return '连接失败或响应异常'
-}
-
-/**
- * Read the live load probe without letting an optional endpoint hold catalog
- * discovery indefinitely. Failed, missing, or unrecognized answers stay
- * `unknown` at the model level.
- */
-export async function fetchBusyLevels(client, modelIds: string[]): Promise<Map<string, BusyLevel>> {
-  const levels = new Map<string, BusyLevel>()
-  for (const batch of batchModelIds(modelIds)) {
-    const options = typeof AbortSignal.timeout === 'function'
-      ? { signal: AbortSignal.timeout(5000) }
-      : {}
-    const reply = await client.postJson(MODEL_BUSY_PATH, { models: batch }, options)
-    if (reply?.code !== undefined && Number(reply.code) !== 0) {
-      throw Object.assign(new Error('模型繁忙度探测失败'), { code: reply.code })
-    }
-    for (const [id, level] of parseBusyLevels(reply?.data ?? reply?.models ?? reply)) {
-      levels.set(id, level)
-    }
-  }
-  return levels
 }
 
 /**
@@ -243,7 +202,7 @@ function comparableModel(model: CatalogDiffModel): Record<string, CatalogDiffVal
 /**
  * Compare stable catalog metadata without mutating either input. Call only
  * after a successful, complete live discovery; cache/fallback/partial results
- * cannot establish removals. Busy levels and transient promotions are ignored.
+ * cannot establish removals. Transient promotions are ignored.
  * Selection and overrides deliberately do not enter this function.
  */
 export function diffModels(previous: readonly CatalogDiffModel[], current: readonly CatalogDiffModel[]): CatalogChanges {

@@ -1,143 +1,24 @@
-/** Busy-level and promotion metadata stay explicit, optional, and short-lived. */
+/** Model badges follow the real builtin metadata without a model-load probe. */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-
-import {
-  BUSY_BATCH_SIZE,
-  batchModelIds,
-  normalizeBusyLevel,
-  parseBusyLevels,
-  resolveBusyBadge,
-} from '../src/busy.ts'
 import { parseWorkBuddyPromos, resolveModelPromo } from '../src/promo.ts'
-import { discoverModels, fetchBusyLevels } from '../src/models.ts'
-import { MODEL_BUSY_PATH, MODELS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
+import { discoverModels } from '../src/models.ts'
+import { MODELS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 import { Catalog } from '../src/catalog.ts'
 
 const check = (name: string, fn: () => void | Promise<void>) => test(name, fn)
-
-await check('busy levels accept known values and map malformed or prototype keys to unknown', () => {
-  assert.equal(normalizeBusyLevel('congested'), 'congested')
-  assert.equal(normalizeBusyLevel('idle'), 'idle')
-  assert.equal(normalizeBusyLevel('toString'), 'unknown')
-  assert.equal(normalizeBusyLevel('__proto__'), 'unknown')
-  assert.equal(normalizeBusyLevel(undefined), 'unknown')
-
-  const parsed = parseBusyLevels([
-    { model: 'busy-model', busy_level: 'busy' },
-    { model: 'new-enum', busy_level: 'overloaded' },
-    { model: '', busy_level: 'idle' },
-    null,
-  ])
-  assert.deepEqual([...parsed], [['busy-model', 'busy'], ['new-enum', 'unknown']])
-})
-
-await check('busy badges use compact queue icons and omit unknown levels', () => {
-  assert.equal(resolveBusyBadge('idle')?.symbol, '🚀')
-  assert.equal(resolveBusyBadge('normal')?.symbol, '🧍')
-  assert.equal(resolveBusyBadge('busy')?.symbol, '🧍🧍')
-  assert.equal(resolveBusyBadge('congested')?.symbol, '🧍🧍🧍')
-  assert.equal(resolveBusyBadge('unavailable')?.symbol, '🚫')
-  assert.equal(resolveBusyBadge('unknown'), undefined)
-})
-
-await check('model ids are deduplicated and split at the upstream limit', () => {
-  const ids = Array.from({ length: BUSY_BATCH_SIZE + 2 }, (_, index) => `model-${index}`)
-  const batches = batchModelIds([...ids, ids[0], ''])
-  assert.deepEqual(batches.map((batch) => batch.length), [BUSY_BATCH_SIZE, 2])
-  assert.equal(new Set(batches.flat()).size, BUSY_BATCH_SIZE + 2)
-})
-
-await check('busy probe sends batches and accepts the upstream data envelope', async () => {
-  const requested: Array<{ path: string; body: { models: string[] }; options: unknown }> = []
-  const client = {
-    async postJson(path: string, body: { models: string[] }, options: unknown) {
-      requested.push({ path, body, options })
-      return { data: body.models.map((model) => ({ model, busy_level: model === 'm0' ? 'congested' : 'normal' })) }
-    },
-  }
-  const ids = Array.from({ length: BUSY_BATCH_SIZE + 1 }, (_, index) => `m${index}`)
-  const levels = await fetchBusyLevels(client, ids)
-  assert.equal(requested.length, 2)
-  assert.ok(requested.every((entry) => entry.path === MODEL_BUSY_PATH))
-  assert.equal(requested[0].body.models.length, BUSY_BATCH_SIZE)
-  assert.equal(requested[1].body.models.length, 1)
-  assert.equal(levels.get('m0'), 'congested')
-  assert.equal(levels.get('m50'), 'normal')
-})
-
-await check('optional busy probe failures and missing rows do not hide discovered models', async () => {
-  const catalog = [{ model_id: 'm1', model_name: 'Model 1', enable: true }]
-  const variantCalls: string[] = []
-  const client = {
-    async getJson(path: string) {
-      assert.equal(path, MODELS_PATH)
-      return { builtinModels: catalog }
-    },
-    async postJson(path: string) {
-      if (path === THINKING_VARIANTS_PATH) {
-        variantCalls.push(path)
-        return { variants: { m1: { strengths: ['high'], default_strength: 'high' } } }
-      }
-      assert.equal(path, MODEL_BUSY_PATH)
-      throw new Error('busy endpoint unavailable')
-    },
-  }
-  const result = await discoverModels(client)
-  assert.equal(result.source, 'gateway')
-  assert.equal(result.models.length, 1)
-  assert.equal(result.models[0].id, 'm1')
-  const firstResult = result.models[0] as (typeof result.models[number] & { busyLevel?: string }) | undefined
-  assert.ok(firstResult)
-  assert.equal(firstResult.busyLevel, 'unknown')
-  assert.equal(result.busyError, '连接失败或响应异常')
-  assert.deepEqual(result.models[0].strengths, ['high'])
-  assert.equal(variantCalls.length, 1)
-
-  const missing = await discoverModels({
-    async getJson() { return { builtinModels: catalog } },
-    async postJson(path: string) {
-      return path === THINKING_VARIANTS_PATH ? { variants: {} } : { data: [{ model: 'other', busy_level: 'idle' }] }
-    },
-  })
-  const missingFirst = missing.models[0] as (typeof missing.models[number] & { busyLevel?: string }) | undefined
-  assert.ok(missingFirst)
-  assert.equal(missingFirst.busyLevel, 'unknown')
-})
-
-await check('a non-zero busy probe response is rejected by the helper and degraded by discovery', async () => {
-  const client = {
-    async postJson() { return { code: 1001, msg: 'not supported' } },
-  }
-  await assert.rejects(fetchBusyLevels(client, ['m1']), /模型繁忙度探测失败/)
-
-  const result = await discoverModels({
-    async getJson() { return { builtinModels: [{ model_id: 'm1', enable: true }] } },
-    async postJson(path: string) {
-      return path === THINKING_VARIANTS_PATH ? { variants: {} } : { code: 1001, msg: 'not supported' }
-    },
-  })
-  assert.equal(result.source, 'gateway')
-  const firstResult = result.models[0] as (typeof result.models[number] & { busyLevel?: string }) | undefined
-  assert.ok(firstResult)
-  assert.equal(firstResult.busyLevel, 'unknown')
-  assert.equal(result.busyError, '响应码 1001')
-})
-
-await check('busy probe HTTP errors preserve a safe status for the model page', async () => {
-  const result = await discoverModels({
-    async getJson() { return { builtinModels: [{ model_id: 'm1', enable: true }] } },
-    async postJson(path: string) {
-      if (path === THINKING_VARIANTS_PATH) return { variants: {} }
-      throw Object.assign(new Error('upstream response body is not exposed'), { status: 404, code: 'NOT_FOUND' })
-    },
-  })
-  assert.equal(result.source, 'gateway')
-  assert.equal(result.busyError, 'HTTP 404 (NOT_FOUND)')
-})
+const at = (value: string) => Date.parse(`2026-11-30T${value}+08:00`)
+const offPeak = {
+  timezone: 'Asia/Shanghai', schedule: '0 0 21 * * *', duration: 11, timeunit: 'hour',
+  notice: { zh_cn: '错峰时段折扣优惠，积分消耗速度从0.18x降至0.12x（每晚21:00-次日7:59）', en_us: 'Off-peak discount: 0.18x to 0.12x' },
+}
+const liveModel = {
+  id: 'deepseek-v4.1-flash-1017', description: '【限时体验】许愿式编程一键成真',
+  time_slots: { off_peak: offPeak },
+}
 
 await check('promotion badges use the explicit upstream roster and daily schedule', () => {
   const inferredHints = { id: 'm1', description: '限时半价活动进行中', ratio: '0.5x', limited_time_half_price: true }
@@ -163,28 +44,122 @@ await check('promotion badges use the explicit upstream roster and daily schedul
   assert.equal(resolveModelPromo(model, Date.parse('2026-11-30T00:00:00Z'))?.label, '标准倍率', 'the tier resumes at the end of the daily window')
 })
 
-await check('busy values never persist and cached congestion is invalidated on load', () => {
+await check('literal builtin description tags work with absent or empty promotion candidates', () => {
+  for (const label of ['限时体验', '限时特惠', '限时半价', '即将下线']) {
+    const model = { description: `【${label}】上游模型说明` }
+    assert.equal(resolveModelPromo(model)?.label, label)
+    assert.equal(resolveModelPromo({ ...model, promoCandidates: [] })?.label, label)
+    assert.equal(resolveModelPromo(model)?.source, 'description')
+    assert.match(resolveModelPromo(model)!.tooltip.zh, /上游模型说明/)
+  }
+  assert.equal(resolveModelPromo({ description: '【限时体验】编程模型' })?.tone, 'info')
+  assert.equal(resolveModelPromo({ description: '【限时特惠】编程模型' })?.tone, 'success')
+})
+
+await check('model ids, cheap ratios and narrative mentions do not manufacture promotions', () => {
+  for (const model of [
+    { id: 'other-cheap-model', ratio: '0.07x' },
+    { id: 'openpangu-2.1-pro', ratio: '0.7x' },
+    { id: 'openpangu-2.1-pro' },
+    { id: 'speed' },
+    { description: '可能参与限时体验，也可能有特惠' },
+    { description: { label: '【限时体验】' } },
+    { limitedTimeHalfPrice: true },
+    {},
+  ]) assert.equal(resolveModelPromo(model), undefined)
+})
+
+await check('the original OpenPangu offer is scoped to its known model and displayed rate', () => {
+  const model = { id: 'openpangu-2.1-pro', ratio: '0.07x' }
+  assert.equal(resolveModelPromo(model)?.label, '限时特惠')
+  assert.equal(resolveModelPromo(model)?.source, 'compatibility')
+  assert.equal(resolveModelPromo({ ...model, description: '【即将下线】模型' })?.label, '即将下线')
+})
+
+await check('builtin off-peak notices switch at the upstream daily window boundaries', () => {
+  for (const [time, label] of [
+    ['20:59:59', '夜间特惠'], ['21:00:00', '错峰折扣'],
+    ['23:59:59', '错峰折扣'], ['00:00:00', '错峰折扣'],
+    ['07:59:59', '错峰折扣'], ['08:00:00', '夜间特惠'],
+  ]) assert.equal(resolveModelPromo(liveModel, at(time))?.label, label, time)
+  const active = resolveModelPromo(liveModel, at('21:00:00'))!
+  assert.equal(active.source, 'time_slot')
+  assert.equal(active.tone, 'success')
+  assert.match(active.tooltip.zh, /0.18x降至0.12x/)
+  assert.match(active.tooltip.zh, /21:00–08:00.*Asia\/Shanghai/)
+  assert.equal(resolveModelPromo(liveModel, at('12:00:00'))?.tone, 'info')
+})
+
+await check('builtin schedules use the declared timezone and accept daily minute durations', () => {
+  const utc = { time_slots: { off_peak: { ...offPeak, timezone: 'UTC' } } }
+  assert.equal(resolveModelPromo(utc, at('21:00:00'))?.label, '夜间特惠')
+  assert.equal(resolveModelPromo(utc, at('05:00:00'))?.label, '错峰折扣')
+  const minutes = { time_slots: { off_peak: { ...offPeak, schedule: '30 9 * * *', duration: 90, timeunit: 'minute' } } }
+  assert.equal(resolveModelPromo(minutes, at('09:30:00'))?.label, '错峰折扣')
+  assert.equal(resolveModelPromo(minutes, at('10:59:59'))?.label, '错峰折扣')
+  assert.notEqual(resolveModelPromo(minutes, at('11:00:00'))?.label, '错峰折扣')
+  const allDay = { time_slots: { off_peak: { ...offPeak, duration: 24 } } }
+  assert.equal(resolveModelPromo(allDay, at('12:00:00'))?.label, '错峰折扣')
+})
+
+await check('malformed or unsupported builtin schedules never claim a night discount', () => {
+  for (const patch of [
+    { schedule: '' }, { schedule: '0 0 21 * * 1' }, { schedule: '0 0 */2 * * *' },
+    { schedule: '0 60 21 * * *' }, { schedule: '0 0 24 * * *' },
+    { schedule: '1 0 21 * * *' }, { schedule: '0 0 21 * * * *' },
+    { timezone: '' }, { timezone: 'invalid/timezone' }, { timezone: undefined },
+    { duration: 0 }, { duration: -1 }, { duration: 25 }, { duration: Infinity },
+    { duration: '11junk' }, { timeunit: 'week' }, { duration: undefined },
+  ]) {
+    const model = { time_slots: { off_peak: { ...offPeak, ...patch } } }
+    assert.equal(resolveModelPromo(model, at('22:00:00')), undefined, JSON.stringify(patch))
+    assert.equal(resolveModelPromo({ ...model, description: '【限时体验】模型' }, at('22:00:00'))?.label, '限时体验')
+  }
+})
+
+await check('explicit activity state remains authoritative over builtin tags and time slots', () => {
+  const promoCandidates = parseWorkBuddyPromos([{
+    modelIds: [liveModel.id], badge: { label: '上游专属活动' },
+    schedule: { validUntil: '2026-12-01T00:00:00Z' },
+  }], [])
+  assert.equal(resolveModelPromo({ ...liveModel, promoCandidates }, at('22:00:00'))?.label, '上游专属活动')
+  assert.equal(resolveModelPromo({ ...liveModel, promoCandidates }, Date.parse('2026-12-02T00:00:00Z')), undefined)
+})
+
+await check('discovery restores builtin tags and only probes thinking variants', async () => {
+  const calls: string[] = []
+  const result = await discoverModels({
+    async getJson(path: string) {
+      assert.equal(path, MODELS_PATH)
+      return { builtinModels: [
+        { model_id: 'glm-5.3', model_name: 'GLM-5.3', model_desc: '【限时体验】面向复杂编程与长程任务' },
+        { model_id: liveModel.id, model_desc: liveModel.description, time_slots: liveModel.time_slots },
+      ] }
+    },
+    async postJson(path: string) { calls.push(path); assert.equal(path, THINKING_VARIANTS_PATH); return { variants: {} } },
+  })
+  assert.equal(result.source, 'gateway')
+  assert.deepEqual(calls, [THINKING_VARIANTS_PATH])
+  assert.equal(resolveModelPromo(result.models[0])?.label, '限时体验')
+  assert.equal(resolveModelPromo(result.models[1], at('22:00:00'))?.label, '错峰折扣')
+  assert.ok(!('busyLevel' in result.models[0]))
+  assert.ok(!('busyError' in result))
+})
+
+await check('old cached catalogs restore raw promotion metadata while dropping stale load levels', () => {
   const directory = mkdtempSync(join(tmpdir(), 'dca-model-signals-'))
   const path = join(directory, 'catalog.json')
   try {
-    const catalog = new Catalog()
-    catalog.current = [{
-      id: 'm1', name: 'Model 1', context: 1024, maxOutput: 256,
+    const model = {
+      ...liveModel, name: 'DeepSeek', context: 1024, maxOutput: 256,
       supportsImages: false, strengths: [], busyLevel: 'congested',
-    }]
-    catalog.source = 'gateway'
-    catalog.refreshedAt = Date.now()
-    catalog.persist(path)
-
-    const saved = JSON.parse(readFileSync(path, 'utf8'))
-    assert.ok(!('busyLevel' in saved.models[0]))
-
-    saved.models[0].busyLevel = 'congested'
-    writeFileSync(path, JSON.stringify(saved))
+    }
+    writeFileSync(path, JSON.stringify({ models: [model] }))
     const restored = new Catalog()
     assert.equal(restored.loadPersisted(path), true)
-    assert.equal(restored.current[0].busyLevel, 'unknown')
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
+    assert.ok(!('busyLevel' in restored.current[0]))
+    assert.equal(resolveModelPromo(restored.current[0], at('22:00:00'))?.label, '错峰折扣')
+    restored.persist(path)
+    assert.ok(!('busyLevel' in JSON.parse(readFileSync(path, 'utf8')).models[0]))
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

@@ -1,30 +1,15 @@
-// Feed adapter chunks through the Host's real BlockAssembler when a DSH shell
-// installation is available. Vitest reports the check as skipped otherwise.
-import { test } from 'vitest'
+// Feed adapter chunks through the installed Host's real BlockAssembler.
+// Only machines without a Host installation skip this check.
+import { afterAll, test } from 'vitest'
+import { findInstalledHost, loadInstalledHost } from './helpers/installed-host.ts'
 
-const base = process.env.DSH_INSTALL_DIR
-let BlockAssembler
-let skipReason
-
-if (!base) {
-  skipReason = 'DSH_INSTALL_DIR unavailable'
+const location = findInstalledHost()
+if (!location) {
+  test.skip('BlockAssembler integration: no local Host; set DSH_INSTALL_DIR', () => {})
 } else {
-  try {
-    const { createRequire } = await import('node:module')
-    const req = createRequire(base + '/package.json')
-    const host = await import(req.resolve('@deepseek-ai/dsh-llm'))
-    BlockAssembler = host.BlockAssembler
-    if (!BlockAssembler) skipReason = 'BlockAssembler is not exported by the installed host'
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    skipReason = `host package unavailable (${detail})`
-  }
-}
-
-if (skipReason) {
-  test.skip(`BlockAssembler integration: ${skipReason}`, () => {})
-} else {
-  test('adapter chunks survive the Host BlockAssembler', async () => {
+  const { BlockAssembler, version, cleanup } = await loadInstalledHost(location)
+  afterAll(cleanup)
+  test(`adapter chunks survive the installed Host BlockAssembler (${version})`, async () => {
     const { createCodeArtsAdapter } = await import(new URL('../src/adapter.ts', import.meta.url).href)
     const chunks = [
       { reasoning: '让我想想' },

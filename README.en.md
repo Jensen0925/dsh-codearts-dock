@@ -74,7 +74,11 @@ Install through Harness; running `npm install` in an arbitrary directory will no
 
 ### 2. Add an account
 
-Open **Settings → CodeArts → Accounts**, click **Add an account**, enter your Access Key ID (AK) and Secret Access Key (SK), then click **Add**.
+Open **Settings → CodeArts → Accounts**, then choose **Add an account → Browser authorization → Authorize in browser** and sign in on the official Huawei Cloud page. The plugin verifies the connection before adding the account. Authorizing the same account again updates its existing credentials.
+
+To sign in with another account, click **Use another account**. With Chrome or Edge installed locally, the plugin opens a separate temporary browser session that does not reuse your regular browser or existing Incognito session. When authorization completes, is cancelled, or times out, that window closes and its temporary data is removed. Your regular browser's cookies and windows are left intact. This option supports local desktop and loopback web sessions on macOS, Windows, and Linux. Remote sessions or missing browsers show an explanation rather than opening a regular browser automatically. You can also use regular authorization and copy its link into a private window you open yourself.
+
+Alternatively, choose **AK / SK**, enter your Access Key ID (AK) and Secret Access Key (SK), then click **Add**.
 
 Alternatively, click **Import** and select a Huawei Cloud `credentials.csv`, a text file with one `AK,SK` pair per line, or an account JSON file exported by this plugin. Review and confirm the account list before importing.
 
@@ -102,7 +106,7 @@ Your account selection is retained after a restart. Automatic rotation is off by
 
 - **Find models quickly**: Search by name or ID, filter by enabled status or image/reasoning support, and sort by credit multiplier.
 - **Configure each model**: Adjust image and thinking switches, default reasoning level, and context length. Save to apply the changes in Harness.
-- **Check status and test models**: View multipliers, promotion labels, and busy status reported by the service. Test text, image understanding, tool round trips, and declared reasoning levels with the current draft settings.
+- **Check offers and test models**: View model multipliers and promotion labels. Test text, image understanding, tool round trips, and declared reasoning levels with the current draft settings.
 
 Context length cannot exceed the model catalog's limit, and capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
 

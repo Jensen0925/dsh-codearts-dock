@@ -1,6 +1,7 @@
 /** Parse and resolve promotional badges supplied with the upstream catalog. */
 
-export type PromoSource = 'promotion' | 'tier'
+export type PromoSource = 'promotion' | 'tier' | 'description' | 'time_slot' | 'compatibility'
+type PromoTone = 'success' | 'info' | 'warning' | 'neutral'
 
 export interface PromoDailyWindow {
   start: string
@@ -18,6 +19,7 @@ export interface ModelPromoCandidate {
   shortLabel: string
   shortLabelEn?: string
   color?: string
+  tone?: PromoTone
   display?: string
   hoverTextZh?: string
   hoverTextEn?: string
@@ -36,7 +38,7 @@ export interface ModelPromoBadge {
   shortLabel: string
   shortLabelEn: string
   color?: string
-  tone: 'neutral'
+  tone: PromoTone
   tooltip: { zh: string; en: string }
   priority: number
   source: PromoSource
@@ -107,6 +109,7 @@ function parseCandidate(value: unknown, source: PromoSource): ModelPromoCandidat
     shortLabel,
     shortLabelEn: text(badge.shortLabelEn, badge.labelShortEn, badge.compactLabelEn) ?? (shortLabel === label ? text(badge.labelEn) : undefined),
     color: colorValue(badge.color),
+    tone: badge.tone === 'success' || badge.tone === 'info' || badge.tone === 'warning' ? badge.tone : 'neutral',
     display: text(badge.display, item.display),
     hoverTextZh: text(hover?.textZh),
     hoverTextEn: text(hover?.textEn),
@@ -213,19 +216,95 @@ function detailText(candidate: ModelPromoCandidate, language: 'zh' | 'en'): stri
   return lines.filter((line): line is string => typeof line === 'string' && line !== '').join('\n')
 }
 
+/** The live builtin roster uses a daily cron plus a duration, not schedule.daily. */
+function builtinOffPeak(model: PromoModel, nowMs: number): ModelPromoCandidate | undefined {
+  const slot = record(record(model.time_slots)?.off_peak)
+  if (!slot || !text(slot.timezone) || currentMinute(String(slot.timezone), nowMs) === undefined) return undefined
+  const fields = typeof slot.schedule === 'string' ? slot.schedule.trim().split(/\s+/) : []
+  if (fields.length === 6 && fields[0] === '0') fields.shift()
+  if (fields.length !== 5 || fields.slice(2).some((part) => part !== '*')) return undefined
+  if (!/^\d{1,2}$/.test(fields[0]) || !/^\d{1,2}$/.test(fields[1])) return undefined
+  const minute = Number(fields[0])
+  const hour = Number(fields[1])
+  if (minute > 59 || hour > 23) return undefined
+  const unit = slot.timeunit === 'hour' ? 60 : slot.timeunit === 'minute' ? 1 : 0
+  const duration = typeof slot.duration === 'number' ? slot.duration * unit : NaN
+  if (!Number.isSafeInteger(duration) || duration <= 0 || duration > 1440) return undefined
+  const clock = (value: number) => `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
+  const start = hour * 60 + minute
+  const notice = record(slot.notice)
+  const candidate = parseCandidate({
+    modelIds: ['builtin'],
+    badge: { label: '错峰折扣', labelEn: 'Off-peak discount', color: '#10b981', tone: 'success' },
+    hover: { textZh: text(notice?.zh_cn), textEn: text(notice?.en_us) },
+    schedule: { timezone: slot.timezone, daily: [{ start: clock(start), end: clock((start + duration) % 1440) }] },
+  }, 'time_slot')!
+  // Outside the window, advertise the declared offer without claiming it is active.
+  const night = start >= 18 * 60 && (start + duration) % 1440 <= 8 * 60
+  return scheduledNow(candidate, nowMs) ? candidate : {
+    ...candidate,
+    label: night ? '夜间特惠' : '错峰优惠', labelEn: night ? 'Night offer' : 'Off-peak offer',
+    shortLabel: night ? '夜间特惠' : '错峰优惠', shortLabelEn: night ? 'Night offer' : 'Off-peak offer',
+    color: '#3b82f6', tone: 'info',
+  }
+}
+
+type PromoModel = {
+  id?: string
+  ratio?: string
+  description?: unknown
+  time_slots?: unknown
+  limitedTimeHalfPrice?: boolean
+  promoCandidates?: readonly ModelPromoCandidate[]
+}
+
+/** Restore builtin tags and the original, narrowly scoped OpenPangu display rule. */
+function builtinPromo(model: PromoModel, nowMs: number): ModelPromoCandidate | undefined {
+  const marker = typeof model.description === 'string'
+    ? /【\s*(限时半价|即将下线|限时体验|限时特惠)\s*】/.exec(model.description)?.[1]
+    : undefined
+  const offPeak = builtinOffPeak(model, nowMs)
+  if (offPeak && marker !== '限时半价' && marker !== '即将下线') return offPeak
+  if (!marker) {
+    // Preserve the offer shown in the existing UI, only while that model's rate matches.
+    // Do not apply this label to arbitrary low-price models.
+    if (model.id !== 'openpangu-2.1-pro' || model.ratio?.trim().toLowerCase() !== '0.07x') return undefined
+    return parseCandidate({
+      modelIds: [model.id],
+      badge: { label: '限时特惠', labelEn: 'Special offer', color: '#10b981', tone: 'success' },
+      hover: { textZh: '当前积分消耗倍率：0.07x', textEn: 'Current credit multiplier: 0.07x' },
+    }, 'compatibility')
+  }
+  const labels: Record<string, { labelEn: string; color: string; tone: PromoTone }> = {
+    限时体验: { labelEn: 'Limited-time trial', color: '#3b82f6', tone: 'info' },
+    限时特惠: { labelEn: 'Special offer', color: '#10b981', tone: 'success' },
+    限时半价: { labelEn: 'Limited-time half price', color: '#ef4444', tone: 'success' },
+    即将下线: { labelEn: 'Retiring soon', color: '#f59e0b', tone: 'warning' },
+  }
+  return parseCandidate({
+    modelIds: ['builtin'],
+    badge: { label: marker, ...labels[marker] },
+    hover: { textZh: model.description },
+  }, 'description')
+}
+
 /** Resolve one model's best live badge against an explicit clock reading. */
 export function resolveModelPromo(
-  model: { promoCandidates?: readonly ModelPromoCandidate[] } | undefined,
+  model: PromoModel | undefined,
   nowMs: number = Date.now(),
 ): ModelPromoBadge | undefined {
-  if (!model || !Array.isArray(model.promoCandidates)) return undefined
-  const eligible = model.promoCandidates.filter((candidate) => candidate.enabled && withinLifetime(candidate, nowMs))
+  if (!model) return undefined
+  const candidates = Array.isArray(model.promoCandidates) ? model.promoCandidates : []
+  const eligible = candidates.filter((candidate) => candidate.enabled && withinLifetime(candidate, nowMs))
   const scheduled = eligible
     .filter((candidate) => candidate.scheduleDeclared && candidate.dailyUsable && scheduledNow(candidate, nowMs))
     .sort(compareCandidates)[0]
-  const selected = scheduled ?? eligible
+  const explicit = scheduled ?? eligible
     .filter((candidate) => !candidate.scheduleDeclared && candidate.display !== 'activeOnly')
     .sort(compareCandidates)[0]
+  // A declared activity remains authoritative, even when expired or outside its window.
+  // Resolve raw builtin metadata at read time so old persisted catalogs work too.
+  const selected = explicit ?? (candidates.length === 0 ? builtinPromo(model, nowMs) : undefined)
   if (!selected) return undefined
 
   return {
@@ -234,7 +313,7 @@ export function resolveModelPromo(
     shortLabel: selected.shortLabel,
     shortLabelEn: selected.shortLabelEn ?? selected.shortLabel,
     color: selected.color,
-    tone: 'neutral',
+    tone: selected.tone ?? 'neutral',
     tooltip: {
       zh: detailText(selected, 'zh'),
       en: detailText(selected, 'en'),

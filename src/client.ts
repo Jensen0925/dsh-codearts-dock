@@ -130,9 +130,11 @@ window.__ModuleLoader__.load({
       'pool.autoSwitchLabel': ['账号池自动切换', 'Automatic account switching'],
       'pool.memberCount': ['已入池 {selected} / {total}', '{selected} / {total} in pool'],
       'pool.member': ['将{name}加入自动切换账号池', 'Include {name} in the automatic account pool'],
-      'pool.autoOff': ['自动切换默认关闭。可先勾选参与账号；未勾选账号仍可手动切换、签到。', 'Automatic switching is off by default. Choose pool members first; manual switching and check-in remain available for every account.'],
-      'pool.autoOn': ['仅使用勾选的账号，池内当前账号优先；仅明确的额度不足或账号级限流触发备用切换。', 'Only checked accounts participate, with the current pool member preferred. Only explicit account credit or account rate limits trigger failover.'],
-      'pool.autoEmpty': ['尚未选择参与账号；请先勾选账号，或关闭自动切换使用当前账号。', 'No pool members selected. Select accounts or turn automatic switching off to use the current account.'],
+      'pool.autoWhat': ['开启后只影响新请求：明确的账号额度不足或账号级限流，且尚未开始回复时，才会切到已勾选账号重试。网络错误、模型繁忙、权限或上下文错误不会触发；已有回复不会重发。', 'When enabled, only new requests are affected: an explicit account credit limit or account-level rate limit can retry on a checked account before any reply starts. Network errors, model busy, permission or context errors do not trigger a switch; partial replies are never replayed.'],
+      'pool.autoOff': ['已关闭：新请求继续使用当前账号；检查和签到仍覆盖全部账号。开启时保留已有选择；若没有有效成员，会先将当前账号加入池。', 'Off: new requests keep using the current account; checks and check-ins still cover every account. Existing selections are retained when enabled; if none are valid, the current account is added first.'],
+      'pool.autoOn': ['仅使用勾选账号，并至少保留一个入池账号；池内当前账号优先。需要备用切换时，再勾选其他账号。', 'Only checked accounts participate; keep at least one in the pool, and the current pool member is preferred. Select another account to enable failover.'],
+      'pool.autoEmpty': ['没有有效的入池账号；请勾选至少一个账号。', 'No valid pool account. Select at least one account.'],
+      'pool.autoNoAccounts': ['请先添加账号，再开启自动切换。', 'Add an account before enabling automatic switching.'],
       'pool.autoExcluded': ['当前账号未入池，新请求仅从勾选账号中分配；已运行请求保持原账号。', 'The current account is outside the pool. New requests use checked accounts; running requests keep their identity.'],
       'pool.autoEnvironment': ['环境变量凭证优先；入池选择已保留，暂不参与自动切换。', 'Environment credentials take priority. Pool selection is retained and automatic switching is inactive.'],
       'pool.autoSaving': ['保存账号池设置…', 'Saving account pool…'],
@@ -143,9 +145,27 @@ window.__ModuleLoader__.load({
       'pool.reason.rate_limited': ['明确的账号级限流', 'Explicit account rate limit'],
       'pool.unknownAccount': ['原账号', 'Previous account'],
       'auth.keys': ['AK / SK', 'AK / SK'],
-      'auth.browser': ['浏览器授权 · 待验证', 'Browser authorization · unverified'],
-      'auth.login': ['使用华为云账号登录', 'Sign in with a Huawei Cloud account'],
-      'auth.unverified': ['浏览器授权尚未接通：临时凭证格式与现有网关兼容，但本插件可用的客户端身份、授权许可和续期仍待验证。请继续使用 AK/SK；不会在插件内收集华为云密码。', 'Browser sign-in is not available yet. The credential format is compatible, but client registration, authorization and renewal for this plugin remain unverified. Use AK/SK; this plugin does not collect Huawei Cloud passwords.'],
+      'auth.browser': ['浏览器授权', 'Browser authorization'],
+      'auth.hint': ['在华为云官方页面登录并授权，返回后会验证连接并自动添加账号。', 'Sign in and authorize on the official Huawei Cloud page. The connection is verified before the account is added.'],
+      'auth.open': ['打开浏览器授权', 'Authorize in browser'],
+      'auth.otherAccount': ['使用其他账号', 'Use another account'],
+      'auth.otherAccountHint': ['将在独立浏览器窗口中登录其他华为云账号。', 'Sign in to another Huawei Cloud account in a separate browser window.'],
+      'auth.isolatedUnavailable': ['请在本机桌面打开此页面后再使用其他账号。', 'Open this page on the local desktop before using another account.'],
+      'auth.remotePrivateHint': ['远程页面无法启动隔离浏览器。可先用普通授权入口取得链接，再手动复制到私密窗口。', 'Remote pages cannot start an isolated browser. Start ordinary authorization, then copy its link into a private window.'],
+      'auth.isolatedRequired': ['无法启动独立浏览器窗口，请重试。', 'The isolated browser window could not be started. Try again.'],
+      'auth.isolatedWaiting': ['请在新打开的窗口登录其他账号。', 'Sign in to the other account in the newly opened window.'],
+      'auth.opening': ['正在打开授权页…', 'Opening authorization…'],
+      'auth.reopen': ['重新打开授权页', 'Reopen authorization page'],
+      'auth.waiting_browser': ['等待浏览器授权，请在打开的华为云页面完成登录。', 'Waiting for authorization. Complete sign-in on the Huawei Cloud page.'],
+      'auth.exchanging': ['已收到授权，正在验证连接并添加账号…', 'Authorization received. Verifying the connection and adding the account…'],
+      'auth.complete': ['浏览器授权成功，账号已添加。', 'Browser authorization succeeded. Account added.'],
+      'auth.updated': ['该账号已添加过，已更新授权凭证。', 'This account was already added. Authorization credentials updated.'],
+      'auth.cancelled': ['已取消本次授权。', 'Authorization cancelled.'],
+      'auth.timeout': ['授权已超时，请重新打开浏览器授权。', 'Authorization timed out. Start again.'],
+      'auth.failed': ['浏览器授权失败，请重试。', 'Browser authorization failed. Try again.'],
+      'auth.cancel': ['取消授权', 'Cancel authorization'],
+      'auth.refreshFailed': ['账号已添加，列表刷新失败，请手动刷新。', 'Account added, but the list could not refresh. Refresh it manually.'],
+      'auth.blocked': ['若浏览器未自动打开，请点击下方链接继续授权。', 'If the browser did not open automatically, use the link below.'],
       'activity.action.account.autoswitch': ['自动选择备用账号', 'Automatically selected a backup account'],
       'cap.title': ['逐项测试模型能力', 'Test model capabilities'],
       'cap.hint': ['采用当前配置草稿，整组固定使用当前账号；正式请求会消耗积分，仅在主动运行时发送。单次通过不保证后续始终可用。', 'Uses the current draft and one fixed current account for the entire group. Running sends real requests and consumes credits. A pass does not guarantee future availability.'],
@@ -234,12 +254,6 @@ window.__ModuleLoader__.load({
       'credit.refreshFailed': ['积分刷新失败，显示上次结果', 'Credits refresh failed; showing the last result'],
       'credit.unavailable': ['积分暂时无法读取，请重试', 'Credits are unavailable; please retry'],
       'chip.lastCredits': ['上次积分', 'Last credits'],
-      'models.busy.idle': ['空闲', 'Idle'],
-      'models.busy.label': ['繁忙程度', 'Load'],
-      'models.busy.normal': ['正常', 'Normal'],
-      'models.busy.busy': ['轻微拥堵', 'Slightly congested'],
-      'models.busy.congested': ['极度拥堵', 'Extremely congested'],
-      'models.busy.unavailable': ['不可用', 'Unavailable'],
       'models.unsaved': ['有未保存的模型配置', 'Unsaved model settings'],
       'models.needOne': ['请至少启用一个模型后保存', 'Enable at least one model to save'],
       'diag.details': ['技术详情', 'Technical details'],
@@ -624,15 +638,15 @@ window.__ModuleLoader__.load({
         return () => { live = false; clearInterval(timer) }
       }, [provider?.id, model?.id, selected])
 
-      const busyBadge = model?.badge
-      const badgeTextValue = busyBadge?.text
-      const busyText = typeof badgeTextValue === 'string'
+      const isCodearts = provider?.id === PROVIDER_ID
+      const providerBadge = isCodearts ? null : model?.badge
+      const badgeTextValue = providerBadge?.text
+      const badgeText = typeof badgeTextValue === 'string'
         ? badgeTextValue
         : badgeTextValue && (badgeTextValue[isChinese() ? 'zh' : 'en'] ?? badgeTextValue.en ?? badgeTextValue.zh) || ''
-      const busyNode = busyBadge && busyText
-        ? h('span', { className: `dca-picker-badge dca-picker-badge-${busyBadge.tone ?? 'info'}`, title: busyText, 'aria-label': busyText }, busyText)
+      const providerBadgeNode = providerBadge && badgeText
+        ? h('span', { className: `dca-picker-badge dca-picker-badge-${providerBadge.tone ?? 'info'}`, title: badgeText, 'aria-label': badgeText }, badgeText)
         : null
-      const isCodearts = provider?.id === PROVIDER_ID
       const promoText = promo
         ? placement === 'option' || placement === 'menu'
           ? (isChinese() ? promo.shortLabel : promo.shortLabelEn) || promo.shortLabel || promo.label
@@ -650,10 +664,10 @@ window.__ModuleLoader__.load({
         : null
 
       return h('span', { className: 'dca-picker-model-label', title: provider?.name },
-        !isCodearts && placement === 'trigger' ? busyNode : null,
+        placement === 'trigger' ? providerBadgeNode : null,
         model?.name ?? model?.id ?? '',
         promoNode,
-        isCodearts || placement !== 'trigger' ? busyNode : null,
+        placement !== 'trigger' ? providerBadgeNode : null,
       )
     }
 
@@ -790,10 +804,13 @@ window.__ModuleLoader__.load({
 }
 
 .dca-pool-member{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer}
+.dca-pool-member:disabled{cursor:default}
 .dca-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
 .dca-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
 .dca-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dca-auth-methods .dca-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.08)}
 .dca-auth-pending{display:flex;flex-direction:column;gap:12px}
+.dca-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
 .dca-test-panel{margin-inline-start:22px;border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:12px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .dca-test-item{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);font-size:12px}
 .dca-test-item input{flex:none;margin-top:3px;width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#5686fe)}
@@ -967,7 +984,6 @@ window.__ModuleLoader__.load({
 }
 .dca-model-flag input[type="checkbox"]:disabled{cursor:default;opacity:.6}
 .dca-model-flag-on{
-  border-color:var(--dsw-alias-brand-primary,rgba(86,134,254,.5));
   background:rgba(86,134,254,.08);
   color:var(--dsw-alias-brand-primary,#5686fe);
 }
@@ -1035,7 +1051,7 @@ window.__ModuleLoader__.load({
    reference does not, and at four sections the cards read as buttons.) */
 .dca-tabs{
   position:sticky;top:-1px;z-index:2;
-  display:flex;align-items:stretch;gap:2px;margin:0;
+  display:flex;align-items:stretch;gap:2px;margin:0;max-width:100%;overflow-x:auto;
   border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
   background:var(--dsw-alias-bg-layer-1,#17181b);
 }
@@ -1108,7 +1124,7 @@ window.__ModuleLoader__.load({
 }
 .dca-model-name b{font-size:13px;font-weight:500;min-width:0;overflow-wrap:anywhere}
 .dca-model-signals{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
-.dca-model-promo,.dca-model-busy{
+.dca-model-promo{
   display:inline-flex;align-items:center;gap:4px;flex:none;
   border:1px solid transparent;border-radius:999px;padding:1px 7px;
   font-size:10px;font-weight:500;line-height:15px;white-space:nowrap;
@@ -1118,14 +1134,6 @@ window.__ModuleLoader__.load({
 .dca-model-promo-info{color:var(--dsw-alias-brand-primary,#5686fe);border-color:rgba(86,134,254,.35);background:rgba(86,134,254,.1)}
 .dca-model-promo-warning{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:rgba(210,153,34,.38);background:rgba(210,153,34,.1)}
 .dca-model-promo-neutral{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
-.dca-model-busy{color:#f59e0b;border-color:rgba(245,158,11,.34);background:rgba(245,158,11,.08)}
-.dca-model-busy[data-level="busy"]{color:#f97316;border-color:rgba(249,115,22,.38);background:rgba(249,115,22,.1)}
-.dca-model-busy[data-level="congested"]{color:#ef4444;border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.1)}
-.dca-model-busy[data-level="idle"]{color:#10b981;border-color:rgba(16,185,129,.3);background:rgba(16,185,129,.08)}
-.dca-model-busy[data-level="unavailable"]{color:var(--dsw-alias-label-tertiary,#999);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
-.dca-model-busy-icons{display:inline-flex;align-items:center;gap:0}
-.dca-model-busy-icons svg+svg{margin-inline-start:-3px}
-.dca-model-busy svg{display:block;flex:none}
 .dca-effort{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
 /* A quiet pill, not a boxed form control: the row already carries two checkboxes,
    and a third bordered control would make a settings table look like a form. */
@@ -1334,6 +1342,11 @@ window.__ModuleLoader__.load({
   .dca-model-actions-buttons{width:100%}
   .dca-form-field{max-width:100%}
 }
+@container dca-settings (max-width:360px){
+  .dca-tab{padding-inline:5px;font-size:12px}
+  .dca-tab-content{gap:4px}
+  .dca-tab-icon{width:14px;height:14px}
+}
 .dca-credit-status{display:block;flex-basis:100%;font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#d49937)}
 .dca-pop-notice{margin:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#d49937)}
 /* The balance is the one number on the row, but at 16px it outranked the
@@ -1397,7 +1410,15 @@ window.__ModuleLoader__.load({
   padding:16px;border-radius:12px;
   border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16));
   background:var(--dsw-alias-bg-overlay,#26282e);
-  box-shadow:0 8px 28px rgba(0,0,0,.12),0 2px 6px rgba(0,0,0,.04);
+  /* The reference account panel uses a white card even when the host app is dark. */
+  --dsw-alias-bg-overlay:#fff;
+  --dsw-alias-label-primary:#17191d;
+  --dsw-alias-label-secondary:#666d75;
+  --dsw-alias-label-tertiary:#697078;
+  --dsw-alias-border-l1:#e5e7eb;
+  --dsw-alias-interactive-bg-hover:rgba(15,23,42,.06);
+  --dsw-alias-interactive-bg-pressed:rgba(15,23,42,.10);
+  box-shadow:0 8px 28px rgba(0,0,0,.10),0 2px 6px rgba(0,0,0,.04);
   display:flex;flex-direction:column;gap:0;
   font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary,#e6e6e6);
 }
@@ -1587,6 +1608,145 @@ window.__ModuleLoader__.load({
         if (hasAccounts !== null) setExpanded(!hasAccounts)
       }, [hasAccounts])
       const [authMode, setAuthMode] = useState('keys')
+      const [browserAuth, setBrowserAuth] = useState({ stage: 'idle', url: '', error: '', blocked: false, isolated: false })
+      const browserFlow = useRef({ generation: 0, sessionId: '', starting: false, disposed: false, polling: false, timer: null, request: null })
+      const browserCallbacks = useRef({ onChanged, onResult })
+      browserCallbacks.current = { onChanged, onResult }
+      const stopBrowserPoll = () => {
+        const flow = browserFlow.current
+        if (flow.timer !== null) clearInterval(flow.timer)
+        flow.timer = null
+        flow.request?.abort(); flow.request = null; flow.polling = false
+      }
+      useEffect(() => {
+        const flow = browserFlow.current
+        flow.disposed = false
+        return () => {
+          flow.disposed = true; flow.generation += 1
+          stopBrowserPoll()
+          const sessionId = flow.sessionId
+          flow.sessionId = ''; flow.starting = false
+          if (sessionId) void postRoute('/auth/browser/cancel', { sessionId }).catch(() => {})
+        }
+      }, [])
+      const cancelBrowser = async () => {
+        const flow = browserFlow.current
+        flow.generation += 1; flow.starting = false
+        const sessionId = flow.sessionId
+        flow.sessionId = ''; stopBrowserPoll()
+        setBusy(null)
+        setBrowserAuth({ stage: 'cancelled', url: '', error: '', blocked: false, isolated: false })
+        if (sessionId) {
+          try { await postRoute('/auth/browser/cancel', { sessionId }) }
+          catch { /* The Host deadline still releases a session if its cancel request fails. */ }
+        }
+      }
+      const canUseIsolatedBrowser = () => {
+        const location = window.location
+        if (location?.protocol === 'dsh-app:') return true
+        return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(String(location?.hostname ?? '').toLowerCase())
+      }
+      const startBrowser = async (mode = 'normal') => {
+        const flow = browserFlow.current
+        if (flow.disposed || flow.starting || flow.sessionId || disabled === true || busy !== null) return
+        const isolated = mode === 'isolated'
+        if (isolated && !canUseIsolatedBrowser()) {
+          setBrowserAuth({ stage: 'failed', url: '', error: t('auth.isolatedUnavailable'), blocked: false, isolated: true })
+          return
+        }
+        flow.starting = true
+        const generation = ++flow.generation
+        // Harness denies new renderer windows and dispatches only HTTP(S) URLs
+        // to the system browser. An about:blank reservation cannot work there.
+        const nativeHost = window.location?.protocol === 'dsh-app:'
+        let popup = null
+        if (!nativeHost && !isolated) {
+          try { popup = window.open('about:blank', '_blank'); if (popup) popup.opener = null } catch { /* Retry with the real URL after validation. */ }
+        }
+        const closeBlank = () => { try { if (popup && popup.location.href === 'about:blank') popup.close() } catch {} }
+        setBusy('browser')
+        setBrowserAuth({ stage: 'opening', url: '', error: '', blocked: !popup, isolated })
+        let createdSession = ''
+        try {
+          const result = await postRoute('/auth/browser/start', isolated ? { mode: 'isolated' } : {})
+          createdSession = typeof result.sessionId === 'string' ? result.sessionId : ''
+          if (flow.disposed || generation !== flow.generation) {
+            closeBlank()
+            if (createdSession) await postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
+            return
+          }
+          if (!result.ok || !createdSession || typeof result.authorizeUrl !== 'string') {
+            throw new Error(isolated ? String(result.error ?? t('auth.isolatedRequired')) : t('auth.failed'))
+          }
+          const url = new URL(result.authorizeUrl)
+          if (url.protocol !== 'https:' || url.hostname !== 'codearts.huaweicloud.com' || (url.port && url.port !== '443') || url.pathname !== '/portal/authorize' || url.username || url.password || url.hash) throw new Error(t('auth.failed'))
+          const expiresAt = Number(result.expiresAt)
+          if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error(t('auth.timeout'))
+          flow.sessionId = createdSession
+          let blocked = false
+          try {
+            if (isolated) {
+              if (result.opened !== true || !['chrome', 'edge'].includes(result.browser)) throw new Error(t('auth.isolatedRequired'))
+            } else if (popup) { popup.location.href = url.href; blocked = !!popup.closed }
+            else {
+              // Electron returns null even when shell.openExternal succeeds.
+              window.open(url.href, '_blank', 'noopener,noreferrer')
+              blocked = !nativeHost
+            }
+          } catch (error) {
+            if (isolated) throw error
+            blocked = true; closeBlank()
+          }
+          setBrowserAuth({ stage: 'waiting_browser', url: isolated ? '' : url.href, error: '', blocked, isolated })
+          const poll = async () => {
+            if (flow.disposed || generation !== flow.generation || flow.polling || flow.sessionId !== createdSession) return
+            flow.polling = true
+            const request = new AbortController()
+            flow.request = request
+            try {
+              const reply = await getRoute(`/auth/browser/status?sessionId=${encodeURIComponent(createdSession)}`, { signal: request.signal })
+              if (flow.disposed || generation !== flow.generation || flow.sessionId !== createdSession) return
+              if (!reply.ok || reply.sessionId !== createdSession || !['waiting_browser', 'exchanging', 'complete', 'failed', 'cancelled', 'timeout'].includes(reply.stage)) throw new Error(t('auth.failed'))
+              if (reply.stage === 'waiting_browser' || reply.stage === 'exchanging') {
+                if (Date.now() >= expiresAt) {
+                  flow.sessionId = ''; stopBrowserPoll(); setBusy(null)
+                  setBrowserAuth({ stage: 'timeout', url: '', error: '', blocked: false, isolated })
+                  void postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
+                  return
+                }
+                setBrowserAuth({ stage: reply.stage, url: isolated ? '' : url.href, error: '', blocked, isolated })
+                return
+              }
+              flow.sessionId = ''; stopBrowserPoll(); setBusy(null)
+              setBrowserAuth({ stage: reply.stage === 'complete' && reply.added === false ? 'updated' : reply.stage, url: '', error: reply.stage === 'failed' ? String(reply.error ?? t('auth.failed')) : '', blocked: false, isolated })
+              if (reply.stage === 'complete') {
+                browserCallbacks.current.onResult({ kind: 'success', text: t(reply.added === false ? 'auth.updated' : 'auth.complete') })
+                creditsChanged()
+                try { await browserCallbacks.current.onChanged() }
+                catch { if (!flow.disposed) browserCallbacks.current.onResult({ kind: 'success', text: t('auth.refreshFailed') }) }
+              }
+            } catch (error) {
+              if (flow.disposed || generation !== flow.generation || request.signal.aborted) return
+              flow.sessionId = ''; stopBrowserPoll(); setBusy(null)
+              setBrowserAuth({ stage: 'failed', url: '', error: isolated ? t('auth.isolatedRequired') : t('auth.failed'), blocked: false, isolated })
+              void postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
+            } finally {
+              if (flow.request === request) { flow.request = null; flow.polling = false }
+            }
+          }
+          flow.timer = setInterval(() => { void poll() }, 1000)
+          void poll()
+        } catch (error) {
+          closeBlank()
+          if (createdSession) void postRoute('/auth/browser/cancel', { sessionId: createdSession }).catch(() => {})
+          if (!flow.disposed && generation === flow.generation) {
+            flow.sessionId = ''; setBusy(null)
+            setBrowserAuth({ stage: 'failed', url: '', error: isolated ? (error?.message || t('auth.isolatedRequired')) : t('auth.failed'), blocked: false, isolated })
+          }
+        } finally {
+          if (generation === flow.generation) flow.starting = false
+        }
+      }
       const [showSecret, setShowSecret] = useState(false)
       const [ak, setAk] = useState('')
       const [sk, setSk] = useState('')
@@ -1600,8 +1760,8 @@ window.__ModuleLoader__.load({
       const akInput = useRef(null)
       useEffect(() => {
         if (!updateTarget) return
-        setExpanded(true); setAuthMode('keys'); setAk(''); setSk('')
-        akInput.current?.focus()
+        setExpanded(true); setAuthMode(updateTarget.authType === 'browser' ? 'browser' : 'keys'); setAk(''); setSk('')
+        if (updateTarget.authType !== 'browser') akInput.current?.focus()
       }, [updateTarget])
 
       const add = useCallback(async () => {
@@ -1692,11 +1852,23 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dca-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') },
             ...[['keys', 'auth.keys'], ['browser', 'auth.browser']].map(([mode, label]) => h('button', { type: 'button', className: 'dca-btn-xs', 'aria-pressed': authMode === mode, onClick: () => setAuthMode(mode) }, t(label))),
           ),
-          authMode === 'browser' ? h('div', { className: 'dca-auth-pending' }, h('p', { className: 'dca-hint' }, t('auth.unverified')), h('button', { type: 'button', className: 'dca-btn', disabled: true }, t('auth.login'))) : null,
-          updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null,
-          h(
+          authMode === 'browser' ? h('div', { className: 'dca-auth-pending' },
+            h('p', { className: 'dca-hint' }, t('auth.hint')),
+            !canUseIsolatedBrowser() ? h('p', { className: 'dca-hint' }, t('auth.remotePrivateHint')) : null,
+            browserAuth.stage !== 'idle' ? h('p', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || (browserAuth.isolated && browserAuth.stage === 'waiting_browser' ? t('auth.isolatedWaiting') : t(`auth.${browserAuth.stage}`))) : null,
+            browserAuth.blocked && browserAuth.url ? h('p', { className: 'dca-hint' }, t('auth.blocked')) : null,
+            browserAuth.url && !browserAuth.isolated ? h('a', { className: 'dca-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null,
+            ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
+              ? h('button', { type: 'button', className: 'dca-btn', onClick: cancelBrowser }, t('auth.cancel'))
+              : h('div', { className: 'dca-account-tools-bar' },
+                h('button', { type: 'button', className: 'dca-btn', disabled: actionBusy, onClick: startBrowser }, t('auth.open')),
+                h('button', { type: 'button', className: 'dca-btn', disabled: actionBusy || !canUseIsolatedBrowser(), title: !canUseIsolatedBrowser() ? t('auth.isolatedUnavailable') : t('auth.otherAccountHint'), onClick: () => startBrowser('isolated') }, t('auth.otherAccount')),
+              ),
+          ) : null,
+          authMode === 'keys' && updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null,
+          authMode === 'keys' ? h(
             'form',
-            { className: 'dca-form', hidden: authMode !== 'keys', onSubmit: (event) => { event.preventDefault(); if (!actionBusy) void add() } },
+            { className: 'dca-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy) void add() } },
             h(
               'div',
               { className: 'dca-fields' },
@@ -1732,11 +1904,11 @@ window.__ModuleLoader__.load({
                 disabled: actionBusy || !ak.trim() || !sk.trim(),
               }, busy === 'add' ? t('account.saving') : t('pool.add')),
             ),
-          ),
-          h('details', { className: 'dca-details' },
+          ) : null,
+          authMode === 'keys' ? h('details', { className: 'dca-details' },
             h('summary', null, t('account.whereToGet')),
             h('p', { className: 'dca-hint' }, t('account.whereToGetBody')),
-          ),
+          ) : null,
         ),
         h('input', {
           ref: fileInput, type: 'file', accept: 'application/json,.json,.csv,.txt',
@@ -2010,6 +2182,8 @@ window.__ModuleLoader__.load({
       const anyClaimable = accounts.some((account) => account.checkin?.claimable)
       const allSigned = accounts.length > 0 && accounts.every((account) => account.checkin?.claimedToday === true)
       const active = accounts.find((account) => account.active || account.id === pool?.activeId)
+      const poolMembers = accounts.filter(account => routingPreferences.memberIds.includes(account.id))
+      const hasPoolMember = poolMembers.length > 0
       return h(
         'div',
         { className: 'dca-pool' },
@@ -2017,11 +2191,13 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dca-pool-card-head' },
           h('div', { className: 'dca-pool-head' },
             h('h2', { className: 'dca-pool-card-title' }, t('pool.title')),
-            h('span', { className: 'dca-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(accounts.filter(account => routingPreferences.memberIds.includes(account.id)).length)).replace('{total}', String(accounts.length))),
+            routingPreferences.enabled ? h('span', { className: 'dca-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(poolMembers.length)).replace('{total}', String(accounts.length))) : null,
           ),
           h('div', { className: 'dca-pool-auto-control' },
             h('span', null, t('pool.autoSwitch')),
-            h('button', { type: 'button', className: `dca-switch${routingPreferences.enabled ? ' dca-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dca-pool-routing-hint', disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange({ accountAutoSwitchEnabled: !routingPreferences.enabled }) }),
+            h('button', { type: 'button', className: `dca-switch${routingPreferences.enabled ? ' dca-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dca-pool-routing-description dca-pool-routing-hint', disabled: anyBusy || busyId !== null || !accounts.length || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange(routingPreferences.enabled
+              ? { accountAutoSwitchEnabled: false }
+              : { accountAutoSwitchEnabled: true, ...(!hasPoolMember ? { accountPoolIds: [(active ?? accounts[0]).id] } : { accountPoolIds: poolMembers.map(account => account.id) }) }) }),
           ),
         ),
 
@@ -2062,8 +2238,9 @@ window.__ModuleLoader__.load({
           }, busy === 'test' ? t('account.testing') : t('account.test')) : null,
         ) : null,
 
-        h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !routingPreferences.memberIds.length ? ' dca-msg-warn' : ''}`, role: 'status' },
-          routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !routingPreferences.enabled ? t('pool.autoOff') : !accounts.some(account => routingPreferences.memberIds.includes(account.id)) ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')),
+        h('p', { id: 'dca-pool-routing-description', className: 'dca-hint' }, t('pool.autoWhat')),
+        h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !hasPoolMember ? ' dca-msg-warn' : ''}`, role: 'status' },
+          routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !accounts.length ? t('pool.autoNoAccounts') : !routingPreferences.enabled ? t('pool.autoOff') : !hasPoolMember ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')),
         pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dca-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null,
 
         accounts.length === 0
@@ -2093,7 +2270,11 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'dca-pool-account-row' },
-                      h('input', { type: 'checkbox', className: 'dca-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null, 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dca-pool-routing-hint', onChange: (event) => onRoutingChange({ accountPoolIds: event.target.checked ? [...new Set([...routingPreferences.memberIds, account.id])] : routingPreferences.memberIds.filter(id => id !== account.id) }) }),
+                      routingPreferences.enabled ? h('input', { type: 'checkbox', className: 'dca-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true || (poolMembers.length === 1 && routingPreferences.memberIds.includes(account.id)), 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dca-pool-routing-description dca-pool-routing-hint', onChange: (event) => {
+                        const nextIds = event.target.checked ? [...new Set([...routingPreferences.memberIds, account.id])] : routingPreferences.memberIds.filter(id => id !== account.id)
+                        if (!accounts.some(candidate => nextIds.includes(candidate.id))) return
+                        onRoutingChange({ accountPoolIds: nextIds })
+                      } }) : null,
                       account.active ? h('span', { className: 'dca-current-tag' }, t('pool.current')) : null,
                       h('b', { className: 'dca-pool-account-name' }, account.label),
                       h('button', {
@@ -2502,11 +2683,15 @@ window.__ModuleLoader__.load({
       const images = (model.declaredImages ?? model.supportsImages) === true && (override.images ?? model.supportsImages) === true
       return [
         { key: 'text', label: t('cap.text'), supported: true },
-        { key: 'images', label: t('cap.images'), supported: images, reason: (model.declaredImages ?? model.supportsImages) !== true ? t('cap.unsupported') : t('cap.draftOff') },
+        { key: 'images', label: t('cap.images'), supported: images, reason: images ? null : (model.declaredImages ?? model.supportsImages) !== true ? t('cap.unsupported') : t('cap.draftOff') },
         { key: 'tools', label: t('cap.tools'), supported: true },
         { key: 'tool-result', label: t('cap.tool-result'), supported: true, reason: t('cap.dependency') },
         ...(model.strengths?.length ? model.strengths.map(level => ({ key: `thinking:${level}`, label: `${t('cap.thinking')} · ${level}`, supported: true })) : [{ key: 'thinking', label: t('cap.thinking'), supported: false, reason: t('cap.unsupported') }]),
       ]
+    }
+
+    function capabilityConfigurationKey(model, override) {
+      return JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths, model.context, model.maxOutput, model.defaultStrength])
     }
 
     function ModelCapabilityTests({ model, override, disabled, onResult, onRunning, onClose }) {
@@ -2516,15 +2701,27 @@ window.__ModuleLoader__.load({
       const [running, setRunning] = useState(false)
       const [notice, setNotice] = useState('')
       const request = useRef<AbortController | null>(null)
-      const configurationKey = JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths])
+      const configurationKey = capabilityConfigurationKey(model, override)
       useEffect(() => {
+        if (request.current) {
+          const controller = request.current
+          request.current = null
+          controller.abort()
+          setRunning(false); onRunning(false)
+        }
         setResults([]); setNotice('')
         setSelected(current => current.filter(key => items.some(item => item.key === key && item.supported)))
       }, [configurationKey])
-      useEffect(() => () => { request.current?.abort() }, [])
+      useEffect(() => () => {
+        if (!request.current) return
+        const controller = request.current
+        request.current = null
+        controller.abort()
+        onRunning(false)
+      }, [])
       const stop = () => {
         request.current?.abort(); request.current = null
-        setRunning(false); onRunning(false); setNotice(t('cap.cancelled'))
+        setResults([]); setRunning(false); onRunning(false); setNotice(t('cap.cancelled'))
       }
       const run = async () => {
         if (request.current || disabled) return
@@ -2536,11 +2733,17 @@ window.__ModuleLoader__.load({
           const result = await postRoute('/models/test', { modelId: model.id, overrides: override, capabilities: true, items: keys }, { signal: controller.signal })
           if (request.current !== controller || controller.signal.aborted) return
           if (!Array.isArray(result.results)) throw new Error(result.error ?? t('cap.invalid'))
-          const replies = result.results.filter(item => item && typeof item.key === 'string' && ['passed', 'failed', 'skipped'].includes(item.status))
+          const replies = result.results
+          const seen = new Set()
+          if (replies.length !== keys.length || !replies.every(item => {
+            if (!item || !keys.includes(item.key) || seen.has(item.key) || !['passed', 'failed', 'skipped'].includes(item.status) || (item.reason !== undefined && typeof item.reason !== 'string')) return false
+            seen.add(item.key)
+            return true
+          })) throw new Error(t('cap.invalid'))
           setResults(replies)
           const elapsedMs = Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : 0
           const summary = t('cap.summary').replace('{passed}', String(replies.filter(item => item.status === 'passed').length)).replace('{total}', String(replies.length)).replace('{elapsedMs}', String(elapsedMs))
-          setNotice(summary); onResult({ ok: result.ok === true, elapsedMs, results: replies })
+          setNotice(summary); onResult({ ok: result.ok === true && replies.every(item => item.status === 'passed'), elapsedMs, results: replies, configurationKey })
           creditsChanged()
         } catch (error) {
           if (request.current === controller && !controller.signal.aborted) setNotice(`${t('models.testFailed')}：${error.message}`)
@@ -2554,6 +2757,7 @@ window.__ModuleLoader__.load({
         h('div', null, ...items.map(item => {
           const result = results.find(entry => entry.key === item.key)
           const status = result?.status ?? (!item.supported ? 'skipped' : running && selected.includes(item.key) ? 'pending' : 'untested')
+          const elapsed = Number.isFinite(result?.elapsedMs) ? ` · ${Math.max(0, Math.round(result.elapsedMs))} ms` : ''
           return h('div', { key: item.key, className: 'dca-test-item' },
             h('input', { type: 'checkbox', 'data-capability-key': item.key, 'aria-label': `${t('models.test')} — ${item.label}`, checked: item.supported && selected.includes(item.key), disabled: running || !item.supported || disabled,
               onChange: event => setSelected(current => {
@@ -2563,7 +2767,7 @@ window.__ModuleLoader__.load({
                 return [...next]
               }) }),
             h('div', { className: 'dca-test-item-main' }, h('span', null, item.label), (result?.reason || item.reason) ? h('p', { className: 'dca-test-item-reason' }, result?.reason || item.reason) : null),
-            h('span', { className: `dca-test-status${status === 'passed' ? ' dca-msg-ok' : status === 'failed' ? ' dca-msg-error' : ' dca-hint'}` }, t(`cap.${status}`)),
+            h('span', { className: `dca-test-status${status === 'passed' ? ' dca-msg-ok' : status === 'failed' ? ' dca-msg-error' : ' dca-hint'}` }, t(`cap.${status}`), elapsed),
           )
         })),
         h('div', { className: 'dca-test-actions' },
@@ -2806,7 +3010,8 @@ window.__ModuleLoader__.load({
                   const strengths = model.strengths ?? []
                   const preferredStrength = override.defaultStrength ?? model.defaultStrength
                   const defaultStrength = strengths.includes(preferredStrength) ? preferredStrength : strengths[0]
-                  const testResult = testResults[model.id]
+                  const savedTestResult = testResults[model.id]
+                  const testResult = savedTestResult?.configurationKey === capabilityConfigurationKey(model, override) ? savedTestResult : null
                   const contextLimit = modelContextLimit(model)
                   const contextChoices = new Map(CONTEXT_OPTIONS.filter(([value]) => contextLimit !== null && value <= contextLimit))
                   if (contextLimit !== null) {
@@ -2822,11 +3027,7 @@ window.__ModuleLoader__.load({
                   const promoLabel = promoIsHalfPrice
                     ? t('models.promo.halfPrice')
                     : isChinese() ? promo?.label : (promo?.labelEn || promo?.label)
-                  const busyLevel = ['idle', 'normal', 'busy', 'congested', 'unavailable'].includes(model.busyLevel)
-                    ? model.busyLevel
-                    : null
-                  const peopleCount = busyLevel === 'normal' ? 1 : busyLevel === 'busy' ? 2 : busyLevel === 'congested' ? 3 : busyLevel === 'unavailable' ? 1 : 0
-                  const busyLabel = busyLevel ? t(`models.busy.${busyLevel}`) : ''
+                  const promoTitle = promo?.tooltip?.[isChinese() ? 'zh' : 'en'] || promo?.tooltip?.zh || promo?.tooltip?.en || promoLabel
                   return h(
                     'div',
                     { key: model.id, className: `dca-model${on ? '' : ' dca-model-off'}` },
@@ -2852,31 +3053,12 @@ window.__ModuleLoader__.load({
                               `x${String(model.ratio).replace(/x$/i, '')}`,
                             )
                           : null,
-                        promo || busyLevel ? h('span', { className: 'dca-model-signals' },
-                          promo ? h('span', {
+                        promo ? h('span', { className: 'dca-model-signals' },
+                          h('span', {
                             className: `dca-model-promo dca-model-promo-${promoTone}${promoIsHalfPrice ? ' dca-model-promo-half' : ''}`,
-                            title: promoLabel,
-                          }, promoLabel) : null,
-                          busyLevel ? h('span', {
-                            className: 'dca-model-busy',
-                            'data-level': busyLevel,
-                            title: busyLabel,
-                            role: 'img',
-                            'aria-label': `${t('models.busy.label')}：${busyLabel}`,
-                          },
-                            h('span', { className: 'dca-model-busy-icons', 'aria-hidden': true },
-                              busyLevel === 'idle'
-                                ? h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
-                                    h('path', { d: 'M8.3 1.4c2.4 1.6 3.7 4.2 3.8 7.3l-2.4 2.4H6.4L4 8.7c.1-3.1 1.6-5.7 4.3-7.3Z' }),
-                                    h('path', { d: 'm6.1 10.2-1 3.1 2.3-1.4m2.7-1.7 1 3.1-2.3-1.4M8 4.3v2.3' }))
-                                : Array.from({ length: peopleCount }, (_, index) => h('svg', { key: index, width: 10, height: 13, viewBox: '0 0 12 16', fill: 'currentColor' },
-                                    h('circle', { cx: 6, cy: 3, r: 2 }),
-                                    h('path', { d: 'M3.2 7.2a2.8 2.8 0 0 1 5.6 0v1.5h1.4v5.7H1.8V8.7h1.4V7.2Z' }),
-                                    busyLevel === 'unavailable' ? h('path', { d: 'm2 2 8 12', fill: 'none', stroke: 'var(--dsw-alias-bg-layer-1,#1c1d21)', strokeWidth: 2.4 }) : null,
-                                  )),
-                            ),
-                            busyLabel,
-                          ) : null,
+                            style: promoColorStyle(promo.color),
+                            title: promoTitle,
+                          }, promoLabel),
                         ) : null,
                       ),
                       h(

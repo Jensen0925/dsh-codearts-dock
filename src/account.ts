@@ -6,7 +6,7 @@
  * therefore runs only when a user clicks it.
  */
 
-import { BENEFITS_PATH, BENEFIT_CLAIM_PATH, CREDIT_STATISTICS_PATH, ROLES_PATH } from './gateway.js'
+import { BENEFITS_PATH, BENEFIT_CLAIM_PATH, CREDIT_STATISTICS_PATH, ROLES_PATH, CURRENT_USER_PATH } from './gateway.js'
 import { errorMessage } from './errors.js'
 
 /**
@@ -90,6 +90,18 @@ export async function readRoles(client) {
   } catch {
     return []
   }
+}
+
+/** Identify the authenticated principal with a signed, read-only upstream request. */
+export async function readAccountIdentity(client): Promise<{ domainId: string; userId: string }> {
+  const reply = await client.getJson(CURRENT_USER_PATH)
+  const value = reply?.data ?? reply
+  const domainId = value?.domain_id
+  const userId = value?.user_id
+  if (![domainId, userId].every(id => typeof id === 'string' && id.trim() && id.length <= 512 && !/[\u0000-\u001f\u007f]/.test(id))) {
+    throw new Error('无法确认华为云账号身份，请重试。')
+  }
+  return { domainId: domainId.trim(), userId: userId.trim() }
 }
 
 /**
