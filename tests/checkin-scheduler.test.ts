@@ -17,6 +17,7 @@ const accounts = await import('../src/accounts.ts')
 const checkin = await import('../src/checkin.ts')
 const { apply } = await import('../src/index.ts')
 const originalFetch = globalThis.fetch
+const realSetTimeout = globalThis.setTimeout
 let serial = 0
 beforeEach(() => {
   for (const name of ['credentials.json', 'checkin-state.json', 'preferences.json', 'activity.json']) rmSync(join(paths.CONFIG_DIR, name), { force: true })
@@ -25,7 +26,11 @@ afterAll(() => { globalThis.fetch = originalFetch; vi.useRealTimers(); rmSync(sc
 const clock = () => new Date(2026, 10, 29, 10, 0, 0)
 const turn = () => new Promise<void>(resolve => immediate(resolve))
 async function until(condition: () => boolean) {
-  for (let i = 0; i < 300; i++) { if (condition()) return; await turn() }
+  // Give real file I/O time to finish while keeping the retry clock frozen.
+  const deadline = vi.getRealSystemTime() + 2_000
+  while (!condition() && vi.getRealSystemTime() < deadline) {
+    await new Promise<void>(resolve => realSetTimeout(resolve, 5))
+  }
   assert.ok(condition(), 'background check-in did not settle')
 }
 const item = (id = 34) => ({ campaignId: id, title: id === 34 ? '每日签到' : '一次性福利', claimable: true, status: 'ELIGIBLE', pendingTotalAmount: 100, benefitAmount: 100, type: 'USER_LOGIN', extra: { triggerMode: 'MANUAL_CLAIM' } })
@@ -74,6 +79,21 @@ async function withFixture(options: Parameters<typeof fixture>[0], run: (app: Aw
   const app = await fixture(options)
   try { await run(app) } finally { await app.cleanup(); vi.useRealTimers(); globalThis.fetch = originalFetch }
 }
+
+test('background waiting allows real I/O delays without advancing the check-in clock', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(clock())
+  const startedAt = Date.now()
+  let settled = false
+  const pending = new Promise<void>(resolve => realSetTimeout(() => { settled = true; resolve() }, 100))
+  try {
+    await until(() => settled)
+    assert.equal(Date.now(), startedAt, 'waiting for background work must not advance scheduled retries')
+  } finally {
+    await pending
+    vi.useRealTimers()
+  }
+})
 
 test('automatic claim retries after its durable cooldown and never auto-claims a one-off', async () => {
   await withFixture({ failClaims: 1, oneoff: true }, async app => {
