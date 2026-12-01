@@ -154,7 +154,7 @@ function harness(surface = 'settings', rootProps = {}) {
   })
   vm.runInContext(source, context)
 
-  function render() {
+  function render(flushEffects = true) {
     const live = new Set()
     function resolve(element, path) {
       if (element === undefined || element === null || typeof element === 'boolean') return null
@@ -180,7 +180,7 @@ function harness(surface = 'settings', rootProps = {}) {
         instances.delete(key)
       }
     }
-    effects.splice(0).forEach((run) => run())
+    if (flushEffects) effects.splice(0).forEach((run) => run())
     return currentTree
   }
   function findAll(predicate, node = currentTree) {
@@ -1114,32 +1114,31 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   assert.equal(testButton().props.disabled, false)
   let finishTest: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finishTest = resolve }))
-  testButton().props.onClick()
-  app.render(); app.render()
-  assert.equal(app.writes.length, 0, 'opening the capability panel sends no request')
-  const testing = button('运行所选测试').props.onClick()
+  const testing = testButton().props.onClick()
+  assert.equal(app.writes.length, 1, 'one click sends exactly one availability request')
   app.render()
   assert.match(app.text(testButton()), /测试中/)
   assert.equal(testButton().props.disabled, true, 'the in-flight test cannot be submitted twice')
   assert.deepEqual(latest(app.writes), {
     path: '/models/test',
-    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 }, capabilities: true, items: ['text', 'images', 'tools', 'tool-result', 'thinking:high', 'thinking:max'] },
+    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 } },
   })
-  finishTest({ ok: true, elapsedMs: 124, results: latest(app.writes).body.items.map((key: string) => ({ key, status: 'passed', reason: '预期正文', elapsedMs: 12 })) })
+  finishTest({ ok: true, elapsedMs: 124 })
   await testing
   app.render()
-  assert.match(app.text(app.render()), /6\/6 项通过.*124.*ms/)
-  assert.ok(app.findAll((node) => node.props.className?.startsWith('dca-test-status')).every((node) => /通过.*12 ms/.test(app.text(node))), 'each completed capability reports its own elapsed time')
+  assert.match(app.text(app.render()), /✓ 可用（0\.12s）/)
+  assert.equal(app.findAll((node) => node.props['data-capability-key'] || node.props.className?.startsWith('dca-test')).length, 0, 'capability details are not rendered')
+  assert.doesNotMatch(app.text(app.render()), /逐项测试模型能力|文本回复|图片理解|工具结果回传|重新测试/)
   assert.equal(Number(select().props.value), 65536)
   assert.equal(button('保存模型配置').props.disabled, false, 'testing leaves the local changes unsaved')
   assert.ok(!app.writes.some((entry) => entry.path === '/models/select'), 'testing never saves model settings')
   assert.ok(!app.pending.some((entry) => entry.path === '/models'), 'testing does not reload and replace the draft')
 
   app.postResponses.set('/models/test', { ok: false, elapsedMs: 60, error: 'MODEL_UNAVAILABLE' })
-  await button('运行所选测试').props.onClick()
+  await testButton().props.onClick()
   app.render()
-  assert.match(app.text(app.render()), /测试失败.*MODEL_UNAVAILABLE/)
-  assert.doesNotMatch(app.text(app.render()), /测试成功/)
+  assert.match(app.text(app.render()), /✗ 不可用（0\.06s）.*MODEL_UNAVAILABLE/)
+  assert.doesNotMatch(app.text(app.render()), /项通过|测试成功/)
   assert.equal(Number(select().props.value), 65536, 'a rejected test preserves the selected context')
   assert.equal(testButton().props.disabled, false, 'a failed test can be retried')
 })
@@ -1171,10 +1170,8 @@ test('outdated context overrides above the upstream limit render as default and 
   assert.equal(select().props.value, '', 'an old 2M override is unavailable for a 128K model')
   const choices = app.findAll((node) => node.type === 'option', select()).map((node) => String(node.props.value))
   assert.ok(!choices.includes('2097152'), 'an unsupported saved value cannot be reselected')
-  app.postResponses.set('/models/test', (body) => ({ ok: true, elapsedMs: 10, results: body.items.map((key: string) => ({ key, status: 'passed' })) }))
-  testButton().props.onClick()
-  app.render(); app.render()
-  await button('运行所选测试').props.onClick()
+  app.postResponses.set('/models/test', (body) => ({ ok: true, elapsedMs: 10 }))
+  await testButton().props.onClick()
   app.render()
   assert.equal(latest(app.writes).body.overrides.context, null, 'testing clears the stale override instead of forwarding it')
   app.one((node) => node.type === 'input' && node.props['aria-label'] === 'Coder').props.onChange({ target: { checked: false } })
@@ -1490,83 +1487,76 @@ test('environment credentials disable automatic switching while saved pool choic
   assert.equal(app.writes.length, 0)
 })
 
-test('capability selections enforce tool dependencies and explain image availability correctly', async () => {
+test('availability tests send one plain request regardless of model capability settings', async () => {
   const { app, testButton } = await modelContextHarness()
-  testButton().props.onClick()
-  app.render(); app.render()
-  const item = (key: string) => app.one((node) => node.type === 'input' && node.props['data-capability-key'] === key)
-  const imageRow = () => app.one((node) => node.props.className === 'dca-test-item' && app.findAll((child) => child.props['data-capability-key'] === 'images', node).length === 1)
-  assert.equal(item('images').props.checked, true)
-  assert.equal(item('images').props.disabled, false)
-  assert.doesNotMatch(app.text(imageRow()), /当前草稿已关闭|目录未声明支持/)
-  item('tools').props.onChange({ target: { checked: false } })
+  app.postResponses.set('/models/test', { ok: true, elapsedMs: 10 })
+  await testButton().props.onClick()
   app.render()
-  assert.equal(item('tools').props.checked, false)
-  assert.equal(item('tool-result').props.checked, false, 'a round-trip cannot run without a tool call')
-  item('tool-result').props.onChange({ target: { checked: true } })
-  app.render()
-  assert.equal(item('tools').props.checked, true, 'selecting a round-trip restores its tool-call prerequisite')
-  assert.equal(item('tool-result').props.checked, true)
-  assert.equal(app.writes.length, 0, 'selecting capabilities does not run or save anything')
-
+  assert.equal(app.writes.length, 1)
+  assert.equal(app.findAll((node) => node.props['data-capability-key'] || node.props.className?.startsWith('dca-test')).length, 0)
+  assert.doesNotMatch(app.text(app.render()), /逐项测试模型能力|文本回复|图片理解|工具结果回传|重新测试|项通过/)
+  assert.deepEqual(Object.keys(latest(app.writes).body).sort(), ['modelId', 'overrides'])
   const reasoner = app.one((node) => node.props.className?.startsWith('dca-model') && node.props.key === 'reasoner')
   const images = app.one((node) => node.type === 'label' && node.props.className?.startsWith('dca-model-flag') && app.text(node) === '图片', reasoner)
   app.one((node) => node.type === 'input', images).props.onChange({ target: { checked: false } })
   app.render(); app.render()
-  assert.equal(item('images').props.checked, false)
-  assert.equal(item('images').props.disabled, true)
-  assert.match(app.text(imageRow()), /当前草稿已关闭图片输入/)
+  await testButton().props.onClick()
+  app.render()
+  assert.equal(app.writes.length, 2, 'retesting sends exactly one additional request')
+  assert.deepEqual(Object.keys(latest(app.writes).body).sort(), ['modelId', 'overrides'])
+  assert.equal(latest(app.writes).body.overrides.images, false)
+  assert.match(app.text(app.render()), /✓ 可用（0\.01s）/)
 })
 
-test('stopping a capability test aborts its request and ignores a late response', async () => {
+test('stopping an availability test aborts its request and ignores a late response', async () => {
   const { app, button, testButton, change, select } = await modelContextHarness()
   change('65536')
-  testButton().props.onClick()
-  app.render(); app.render()
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finish = resolve }))
-  const testing = button('运行所选测试').props.onClick()
+  const testing = testButton().props.onClick()
   app.render()
   const request = latest(app.posted)
   assert.equal(request.options.signal?.aborted, false)
   button('停止测试').props.onClick()
   app.render()
   assert.equal(request.options.signal?.aborted, true)
-  assert.match(app.text(app.render()), /测试已停止/)
-  assert.equal(button('运行所选测试').props.disabled, false, 'stopping unlocks the interface before a server response arrives')
+  assert.equal(app.findAll(node => node.props['aria-busy'] === true).length, 0)
+  assert.equal(testButton().props.disabled, false, 'stopping unlocks the interface before a server response arrives')
   assert.equal(testButton().props.disabled, false)
-  finish({ ok: true, elapsedMs: 99, results: latest(app.writes).body.items.map((key: string) => ({ key, status: 'passed' })) })
+  finish({ ok: true, elapsedMs: 99 })
   await testing
   app.render()
-  assert.match(app.text(app.render()), /测试已停止/)
+  assert.equal(app.findAll(node => node.props['aria-busy'] === true).length, 0)
   assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-model-feedback')).length, 0)
   assert.equal(Number(select().props.value), 65536)
   assert.equal(button('保存模型配置').props.disabled, false)
 })
 
-test('collapsing a running capability panel cancels it and lets another model be tested', async () => {
+test('stopping a running model cancels it and lets another model be tested', async () => {
   const { app, button, testButton } = await modelContextHarness()
-  testButton().props.onClick()
-  app.render(); app.render()
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finish = resolve }))
-  const testing = button('运行所选测试').props.onClick()
+  const testing = testButton().props.onClick()
   app.render()
   const request = latest(app.posted)
-  button('收起').props.onClick()
+  button('停止测试').props.onClick()
   app.render()
   assert.equal(request.options.signal?.aborted, true)
-  assert.equal(app.findAll((node) => node.props.className === 'dca-test-panel').length, 0)
+  assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-test')).length, 0)
   const coderTest = app.one((node) => node.type === 'button' && node.props['aria-label'] === '测试模型 — Coder')
   assert.equal(coderTest.props.disabled, false)
-  coderTest.props.onClick()
+  app.postResponses.set('/models/test', (body) => ({ ok: true, elapsedMs: 10 }))
+  await coderTest.props.onClick()
   app.render(); app.render()
-  assert.match(app.one((node) => node.props.className === 'dca-test-panel').props['aria-label'], /Coder/)
-  finish({ ok: true, elapsedMs: 99, results: latest(app.writes).body.items.map((key: string) => ({ key, status: 'passed' })) })
+  const coderCard = app.one(node => node.props.className?.startsWith('dca-model') && node.props.key === 'coder')
+  assert.match(app.text(coderCard), /✓ 可用（0\.01s）/)
+  finish({ ok: true, elapsedMs: 99 })
   await testing
   app.render()
-  assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-model-feedback')).length, 0)
-  assert.equal(button('运行所选测试').props.disabled, false)
+  const feedback = app.findAll((node) => node.props.className?.startsWith('dca-model-feedback'))
+  assert.equal(feedback.length, 1, 'only the newly tested model receives a summary')
+  assert.match(app.text(feedback[0]), /✓ 可用（0\.01s）/)
+  assert.equal(testButton().props.disabled, false)
 })
 
 test('catalog differences render inline while refresh preserves model selection and configuration drafts', async () => {
@@ -1859,11 +1849,9 @@ test('updating browser account credentials opens browser authorization instead o
 test('a catalog capability change invalidates an in-flight test and ignores its former results', async () => {
   const { app, button, testButton, change, select } = await modelContextHarness()
   change('65536')
-  testButton().props.onClick()
-  app.render(); app.render()
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finish = resolve }))
-  const testing = button('运行所选测试').props.onClick()
+  const testing = testButton().props.onClick()
   app.render()
   const request = latest(app.posted)
   app.intervals[0]()
@@ -1875,10 +1863,10 @@ test('a catalog capability change invalidates an in-flight test and ignores its 
   })
   app.render(); app.render()
   assert.equal(request.options.signal?.aborted, true, 'a changed capability declaration cancels the former configuration')
-  assert.equal(button('运行所选测试').props.disabled, false)
-  assert.equal(app.one((node) => node.type === 'input' && node.props['data-capability-key'] === 'images').props.disabled, true)
+  assert.equal(testButton().props.disabled, false)
+  assert.equal(app.findAll(node => node.props['data-capability-key']).length, 0)
   assert.equal(app.findAll((node) => node.props['data-capability-key'] === 'thinking:max').length, 0)
-  finish({ ok: true, elapsedMs: 99, results: latest(app.writes).body.items.map((key: string) => ({ key, status: 'passed' })) })
+  finish({ ok: true, elapsedMs: 99 })
   await testing
   app.render()
   assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-model-feedback')).length, 0, 'late results do not attach to the updated capability declaration')
@@ -1887,17 +1875,15 @@ test('a catalog capability change invalidates an in-flight test and ignores its 
   assert.equal(button('保存模型配置').props.disabled, false)
 })
 
-test('completed capability summaries follow the tested configuration and ignore transient catalog signals', async () => {
+test('completed availability results follow the tested configuration and ignore transient catalog signals', async () => {
   const { app, button, testButton, change, select } = await modelContextHarness()
   change('65536')
-  testButton().props.onClick()
-  app.render(); app.render()
-  app.postResponses.set('/models/test', (body) => ({ ok: true, elapsedMs: 20, results: body.items.map((key: string) => ({ key, status: 'passed' })) }))
-  await button('运行所选测试').props.onClick()
+  app.postResponses.set('/models/test', (body) => ({ ok: true, elapsedMs: 20 }))
+  await testButton().props.onClick()
   app.render()
   const summaries = () => app.findAll((node) => node.props.className?.startsWith('dca-model-feedback'))
   assert.equal(summaries().length, 1)
-  assert.match(app.text(summaries()[0]), /6\/6 项通过/)
+  assert.match(app.text(summaries()[0]), /✓ 可用（0\.02s）/)
 
   app.intervals[0]()
   await new Promise(setImmediate)
@@ -1905,7 +1891,7 @@ test('completed capability summaries follow the tested configuration and ignore 
     ...modelContextFixture(), models: modelContextFixture().models.map((model) => ({ ...model, busyLevel: 'busy', ratio: '0.5x' })),
   })
   app.render(); app.render()
-  assert.equal(summaries().length, 1, 'congestion and pricing do not invalidate capability results')
+  assert.equal(summaries().length, 1, 'congestion and pricing do not invalidate availability results')
 
   app.intervals[0]()
   await new Promise(setImmediate)
@@ -1919,41 +1905,222 @@ test('completed capability summaries follow the tested configuration and ignore 
   assert.equal(button('保存模型配置').props.disabled, false)
 })
 
-test.each([
-  { name: 'empty', mutate: (items: any[]) => [] },
-  { name: 'missing', mutate: (items: any[]) => items.slice(1) },
-  { name: 'duplicate', mutate: (items: any[]) => [...items.slice(1), items[1]] },
-  { name: 'unknown key', mutate: (items: any[]) => [{ ...items[0], key: 'unknown-capability' }, ...items.slice(1)] },
-  { name: 'invalid status', mutate: (items: any[]) => [{ ...items[0], status: 'success' }, ...items.slice(1)] },
-])('capability tests reject a $name result set instead of announcing a partial pass', async ({ mutate }) => {
-  const { app, button, testButton } = await modelContextHarness()
-  testButton().props.onClick()
-  app.render(); app.render()
-  app.postResponses.set('/models/test', (body) => ({
-    ok: true, elapsedMs: 20,
-    results: mutate(body.items.map((key: string) => ({ key, status: 'passed' }))),
-  }))
-  await button('运行所选测试').props.onClick()
+test.each([undefined, null, 'yes'])('availability tests reject an invalid success flag: %s', async (ok) => {
+  const { app, testButton } = await modelContextHarness()
+  app.postResponses.set('/models/test', { ok, elapsedMs: 20 })
+  await testButton().props.onClick()
   app.render()
-  assert.match(app.text(app.render()), /测试失败.*测试响应不完整/)
-  assert.doesNotMatch(app.text(app.render()), /项通过/)
-  assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-model-feedback')).length, 0)
-  assert.equal(button('运行所选测试').props.disabled, false, 'an invalid response can be retried')
+  const summary = app.one(node => node.props.className?.startsWith('dca-model-feedback'))
+  assert.equal(summary.props.role, 'alert')
+  assert.match(app.text(summary), /✗ 不可用（0\.00s） · 未收到有效响应/)
+  assert.equal(testButton().props.disabled, false)
 })
 
-test('a complete result set containing a failed item cannot announce an overall success', async () => {
-  const { app, button, testButton } = await modelContextHarness()
-  testButton().props.onClick()
-  app.render(); app.render()
-  app.postResponses.set('/models/test', (body) => ({
-    ok: true, elapsedMs: 20,
-    results: body.items.map((key: string) => ({ key, status: key === 'images' ? 'failed' : 'passed', reason: key === 'images' ? '图片请求被拒绝' : '通过' })),
-  }))
-  await button('运行所选测试').props.onClick()
+test('an unavailable model shows a short reason and elapsed time', async () => {
+  const { app, testButton } = await modelContextHarness()
+  app.postResponses.set('/models/test', { ok: false, elapsedMs: 20, error: '服务暂不可用' })
+  await testButton().props.onClick()
   app.render()
-  const summary = app.one((node) => node.props.className?.startsWith('dca-model-feedback'))
+  const summary = app.one(node => node.props.className?.startsWith('dca-model-feedback'))
   assert.equal(summary.props.role, 'alert')
   assert.match(summary.props.className, /dca-msg-error/)
-  assert.match(app.text(summary), /5\/6 项通过/)
-  assert.match(app.text(app.render()), /图片请求被拒绝/)
+  assert.equal(app.text(summary), '✗ 不可用（0.02s） · 服务暂不可用')
+  assert.equal(app.writes.length, 1)
+})
+
+test('enabled model tests run sequentially with draft snapshots and ignore search filters', async () => {
+  const app = harness()
+  const fixture = modelContextFixture()
+  await app.settle('/models', { ...fixture, enabledIds: ['reasoner', 'coder'], models: [...fixture.models, { ...fixture.models[1], id: 'disabled-model', name: 'Disabled Model' }] })
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
+  app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.onChange({ target: { value: '65536' } })
+  app.render()
+  app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: 'Reasoner' } })
+  app.render()
+  let finishFirst: (value: unknown) => void = () => {}
+  let finishSecond: (value: unknown) => void = () => {}
+  const first = new Promise(resolve => { finishFirst = resolve })
+  const second = new Promise(resolve => { finishSecond = resolve })
+  app.postResponses.set('/models/test', body => body.modelId === 'reasoner' ? first : second)
+  const running = button('测试启用模型').props.onClick()
+  app.render()
+  const testWrites = () => app.writes.filter(write => write.path === '/models/test')
+  assert.deepEqual(testWrites().map(write => write.body.modelId), ['reasoner'], 'only one model is in flight')
+  assert.equal(testWrites()[0].body.overrides.context, 65536, 'batch uses the current unsaved draft')
+  assert.equal(button('测试启用模型').props.disabled, true)
+  assert.equal(app.one(node => node.type === 'button' && node.props['aria-label'] === '测试模型 — Reasoner').props.disabled, true)
+  assert.match(app.text(app.render()), /已测试 0\/2/)
+  finishFirst({ ok: true, elapsedMs: 20 })
+  await new Promise(setImmediate)
+  app.render()
+  assert.deepEqual(testWrites().map(write => write.body.modelId), ['reasoner', 'coder'], 'search does not exclude an enabled model and disabled models are not tested')
+  assert.ok(testWrites().every(write => JSON.stringify(Object.keys(write.body).sort()) === JSON.stringify(['modelId', 'overrides'])), 'each enabled model uses the plain availability route')
+  assert.match(app.text(app.render()), /已测试 1\/2/)
+  finishSecond({ ok: true, elapsedMs: 10 })
+  await running
+  app.render()
+  assert.match(app.text(app.render()), /已测试 2\/2/)
+  assert.equal(button('测试启用模型').props.disabled, false)
+  assert.equal(button('保存模型配置').props.disabled, false, 'batch does not save the draft')
+  app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: '' } })
+  app.render()
+  assert.equal(app.findAll(node => node.props.className?.startsWith('dca-model-feedback')).length, 2, 'each tested model retains its own summary')
+  assert.equal(app.writes.some(write => write.path === '/models/select'), false)
+})
+
+test('enabled model tests continue after an unavailable model', async () => {
+  const { app, button } = await modelContextHarness()
+  app.postResponses.set('/models/test', body => body.modelId === 'reasoner'
+    ? { ok: false, elapsedMs: 12, error: 'MODEL_UNAVAILABLE' }
+    : { ok: true, elapsedMs: 8 })
+  await button('测试启用模型').props.onClick()
+  app.render()
+  assert.deepEqual(app.writes.map(write => write.body.modelId), ['reasoner', 'coder'])
+  assert.match(app.text(app.render()), /已测试 2\/2/)
+  const summaries = app.findAll(node => node.props.className?.startsWith('dca-model-feedback')).map(node => app.text(node))
+  assert.deepEqual(summaries, ['✗ 不可用（0.01s） · MODEL_UNAVAILABLE', '✓ 可用（0.01s）'])
+  assert.equal(app.findAll(node => node.type === 'progress').length, 0, 'batch progress stays a single line')
+  assert.equal(button('测试启用模型').props.disabled, false)
+})
+
+test.each(['stop', 'draft', 'selection', 'catalog', 'unmount'])('enabled model tests cancel the remaining queue on %s and ignore late results', async (cancel) => {
+  const { app, button, change } = await modelContextHarness()
+  let finish: (value: unknown) => void = () => {}
+  app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
+  const running = button('测试启用模型').props.onClick()
+  app.render()
+  const request = latest(app.posted)
+  if (cancel === 'stop') app.findAll(node => node.type === 'button' && app.text(node) === '停止测试')[0].props.onClick()
+  if (cancel === 'draft') change('65536')
+  if (cancel === 'selection') app.one(node => node.type === 'input' && node.props['aria-label'] === 'Coder').props.onChange({ target: { checked: false } })
+  if (cancel === 'catalog') {
+    app.intervals[0]()
+    await new Promise(setImmediate)
+    await app.settle('/models', { ...modelContextFixture(), models: modelContextFixture().models.map(model => model.id === 'coder' ? { ...model, strengths: ['high'] } : model) })
+  }
+  if (cancel === 'unmount') app.unmount()
+  else { app.render(); app.render() }
+  assert.equal(request.options.signal?.aborted, true)
+  finish({ ok: true, elapsedMs: 20 })
+  await running
+  assert.equal(app.writes.filter(write => write.path === '/models/test').length, 1, 'the next model never starts after cancellation')
+  if (cancel !== 'unmount') {
+    app.render()
+    assert.match(app.text(app.render()), /已停止 · 已测试/)
+    assert.equal(app.findAll(node => node.props.className?.startsWith('dca-model-feedback')).length, 0, 'late responses do not become completed summaries')
+    assert.equal(button('测试启用模型').props.disabled, false)
+  }
+})
+
+test.each([
+  { mode: 'single', deferredEffects: false },
+  { mode: 'batch', deferredEffects: false },
+  { mode: 'single', deferredEffects: true },
+  { mode: 'batch', deferredEffects: true },
+])('$mode model tests cancel on tab navigation (deferred effects: $deferredEffects), retain drafts, and can restart', async ({ mode, deferredEffects }) => {
+  const { app, button, testButton, change } = await modelContextHarness()
+  const tab = id => app.one(node => node.props.role === 'tab' && node.props.id.endsWith(`-tab-${id}`))
+
+  change('65536')
+  app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: 'Reasoner' } })
+  app.render()
+
+  let finish: (value: unknown) => void = () => {}
+  app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
+  const running = mode === 'batch' ? button('测试启用模型').props.onClick() : testButton().props.onClick()
+  app.render()
+  const request = latest(app.posted)
+  assert.deepEqual(JSON.parse(request.options.body!), {
+    modelId: 'reasoner',
+    overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 },
+  }, 'the active request uses the current draft')
+
+  tab('account').props.onClick()
+  app.render(!deferredEffects)
+  if (!deferredEffects) assert.equal(request.options.signal?.aborted, true, 'leaving the model tab cancels the active request')
+  else assert.equal(request.options.signal?.aborted, false, 'passive cleanup has not run yet')
+
+  finish({ ok: true, elapsedMs: 20 })
+  await running
+  assert.equal(request.options.signal?.aborted, true, 'a response racing navigation is still cancelled')
+  assert.equal(app.writes.filter(write => write.path === '/models/test').length, 1, 'the next batch model never starts')
+  app.render(false)
+  assert.equal(app.findAll(node => node.props.className?.startsWith('dca-model-feedback')).length, 0, 'late responses are discarded')
+  if (mode === 'batch') assert.match(app.text(app.render(false)), /已停止 · 已测试/)
+
+  app.render()
+  tab('models').props.onClick()
+  app.render()
+  assert.equal(app.one(node => node.type === 'input' && node.props.type === 'search').props.value, 'Reasoner', 'search survives tab navigation')
+  assert.equal(app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.value, 65536, 'the unsaved draft survives tab navigation')
+  app.postResponses.set('/models/test', { ok: true, elapsedMs: 10 })
+  await testButton().props.onClick()
+  app.render()
+  assert.match(app.text(app.one(node => node.props.className?.startsWith('dca-model-feedback'))), /✓ 可用（0\.01s）/, 'a fresh test works after returning')
+})
+
+test('enabled model tests respect the enabled draft and cannot start with no enabled models', async () => {
+  const { app, button } = await modelContextHarness()
+  app.one(node => node.type === 'input' && node.props['aria-label'] === 'Coder').props.onChange({ target: { checked: false } })
+  app.render()
+  app.postResponses.set('/models/test', body => ({ ok: true, elapsedMs: 1 }))
+  await button('测试启用模型').props.onClick()
+  app.render()
+  assert.deepEqual(app.writes.map(write => write.body.modelId), ['reasoner'])
+  app.one(node => node.type === 'input' && node.props['aria-label'] === 'Reasoner').props.onChange({ target: { checked: false } })
+  app.render()
+  assert.equal(button('测试启用模型').props.disabled, true)
+})
+
+test.each([
+  { mode: 'single', response: 'success' }, { mode: 'single', response: 'error' },
+  { mode: 'batch', response: 'success' }, { mode: 'batch', response: 'error' },
+])('$mode tests settle cancellation when a $response response beats the configuration effect', async ({ mode, response }) => {
+  const { app, button, testButton } = await modelContextHarness()
+  let finish: (value: unknown) => void = () => {}
+  app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
+  const running = mode === 'batch' ? button('测试启用模型').props.onClick() : testButton().props.onClick()
+  app.render()
+  const request = latest(app.posted)
+  app.intervals[0]()
+  await new Promise(setImmediate)
+  const poll = app.pending.find(entry => entry.path === '/models')!
+  assert.ok(poll)
+  app.pending.splice(app.pending.indexOf(poll), 1)
+  poll.resolve({ ...modelContextFixture(), models: modelContextFixture().models.map(model => model.id === 'reasoner' ? { ...model, maxOutput: 8192 } : model) })
+  await new Promise(setImmediate)
+  app.render(false) // React has committed the new configuration, but passive effects have not run.
+  assert.equal(request.options.signal?.aborted, false, 'configuration cleanup is still deferred')
+  finish(response === 'success'
+    ? { ok: true, elapsedMs: 20 }
+    : { ok: false, error: 'MODEL_UNAVAILABLE' })
+  await running
+  app.render(false)
+  assert.equal(request.options.signal?.aborted, true, 'the request owner completes cancellation before clearing its ref')
+  assert.equal(app.writes.filter(write => write.path === '/models/test').length, 1)
+  assert.equal(testButton().props.disabled, false)
+  assert.equal(app.findAll(node => node.props['aria-busy'] === true).length, 0)
+  if (mode === 'batch') assert.match(app.text(app.render(false)), /已停止 · 已测试/)
+  app.render(); app.render()
+  if (mode === 'batch') assert.match(app.text(app.render()), /已停止 · 已测试/, 'the deferred effect cannot revive the old batch')
+  assert.equal(app.findAll(node => node.props.className?.startsWith('dca-model-feedback')).length, 0)
+  app.postResponses.set('/models/test', body => ({ ok: true, elapsedMs: 1 }))
+  await testButton().props.onClick()
+  app.render()
+  assert.match(app.text(app.render()), /✓ 可用（0\.00s）/, 'a fresh run works after the interrupted configuration')
+})
+
+
+test.each([0, 0.125, null, undefined, -1, '0'])('availability summaries show only status and seconds: %s', async (credit) => {
+  const { app, testButton } = await modelContextHarness()
+  app.postResponses.set('/models/test', { ok: true, elapsedMs: 2420, credit })
+  await testButton().props.onClick()
+  app.render()
+  const summary = app.one(node => node.props.className?.startsWith('dca-model-feedback'))
+  assert.equal(app.text(summary), '✓ 可用（2.42s）')
+  assert.equal(app.writes.length, 1)
+  const page = app.one(node => node.props.className === 'dca-page dca-model-page')
+  assert.doesNotMatch(app.text(page), /上游网关/)
 })

@@ -18,31 +18,13 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
-[v1.7.0 changes](#v170-changes) · [Quick start](#quick-start) · [Features](#features) · [FAQ](#faq) · [User guide (中文)](docs/USAGE.md) · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/Jensen0925/dsh-codearts-dock/issues)
+[Quick start](#quick-start) · [Features](#features) · [FAQ](#faq) · [User guide (中文)](docs/USAGE.md) · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/Jensen0925/dsh-codearts-dock/issues)
 
 `dsh-codearts-dock` adds CodeArts to the Harness model picker without an extra local proxy process. It supports streaming replies, reasoning output, tool calls, and image input on models that support it. View credits and switch accounts directly from a conversation.
 
 <p align="center">
   <img src="docs/assets/dsh-codearts-dock-model-picker.png" width="640" alt="CodeArts model picker, promotion labels, and credit indicator in a Harness conversation" />
 </p>
-
-## v1.7.0 changes
-
-**Released on December 1, 2026.** This update includes:
-
-- **Browser authorization**: Sign in through your default browser. Use **Open Huawei Cloud sign-in page** to switch accounts manually on the official website before authorizing again.
-- **Account merging**: Browser authorization, AK/SK, and JSON imports use consistent identity matching. Merging retains account names, the active account, and account-pool selections.
-- **Automatic account switching**: Off by default. Once enabled with pool members selected, switches to a backup account only for insufficient credits or account-level rate limits before any reply output.
-- **Model tests and display**: Test text, image input, tool round trips, and reasoning levels. Promotion labels remain available; model-busyness probing and icons have been removed.
-- **Check-in retries**: Temporary failures retry after one-minute and five-minute cooldowns, up to three attempts per day. The Accounts tab shows the attempt count, next retry time, and stop reason.
-
-Existing users can update through the Harness plugin manager or with the dsh CLI:
-
-```sh
-dsh plugin --profile web update dsh-codearts-dock@latest
-```
-
-Enable the plugin or restart Harness when prompted. See the [full changelog](CHANGELOG.md#170---2026-12-01) (Chinese) for details.
 
 ## Quick start
 
@@ -98,7 +80,7 @@ Authorization uses the Huawei Cloud account already signed in to your browser. T
 
 Alternatively, choose **AK / SK**, enter your Access Key ID (AK) and Secret Access Key (SK), then click **Add**.
 
-Alternatively, click **Import** and select a Huawei Cloud `credentials.csv`, a text file with one `AK,SK` pair per line, or an account JSON file exported by this plugin. Review and confirm the account list before importing. Browser authorization, AK/SK, and JSON imports that match the same account identity merge into one record, retaining its name, active-account selection, and account-pool membership.
+Alternatively, click **Import** and select a Huawei Cloud `credentials.csv`, a text file with one `AK,SK` pair per line, or an account JSON file exported by this plugin. Review and confirm the account list before importing.
 
 For instructions on obtaining AK/SK, see Huawei Cloud's [access key guide](https://support.huaweicloud.com/iam_faq/iam_01_0618.html) (Chinese). With long-term AK/SK credentials, the plugin automatically obtains STS temporary credentials and renews them as needed. You do not need to enter a temporary token manually.
 
@@ -118,13 +100,13 @@ To shorten the model list or adjust parameters, open **Settings → CodeArts →
 
 Your account selection is retained after a restart. Automatic rotation is off by default; when you enable the account pool and select members, only insufficient-credit or account-level rate-limit failures before any reply can switch to another pool member. Partial replies are never replayed, and environment credentials still take priority.
 
-![Accounts: balances, expiring credits, health status, and account switching](docs/assets/dsh-codearts-dock-account-pool.png)
+![Accounts: automatic switching, pool membership, balances, and check-in status](docs/assets/dsh-codearts-dock-account-pool.png)
 
 ### Find a model and adjust its settings
 
 - **Find models quickly**: Search by name or ID, filter by enabled status or image/reasoning support, and sort by credit multiplier.
 - **Configure each model**: Adjust image and thinking switches, default reasoning level, and context length. Save to apply the changes in Harness.
-- **Check offers and test models**: View model multipliers and promotion labels. Test text, image understanding, tool round trips, and declared reasoning levels with the current draft settings.
+- **Check offers and test models**: View model multipliers and promotion labels. Send a short request to check availability and latency, individually or for all enabled models.
 
 Context length cannot exceed the model catalog's limit, and capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
 
@@ -134,12 +116,12 @@ Context length cannot exceed the model catalog's limit, and capability switches 
 
 | Feature | How it works |
 | --- | --- |
-| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running. Temporary failures retry after one-minute and five-minute cooldowns, up to three attempts per day, with the attempt count, next retry time, and stop reason displayed. |
+| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running; temporary failures retry with a cooldown and a three-attempt daily cap. |
 | Manual check-in | Attempts to claim check-in rewards and other eligible benefits for all added accounts. Eligibility and results are determined by the upstream service. |
 | Local activity history | Keeps the latest 200 account, configuration, check-in, and error events. Supports filtering and clearing, and survives restarts. |
 | Connection diagnostics | Checks connection status and copies a report containing selected diagnostic fields to help investigate issues. |
 
-See the [user guide](docs/USAGE.md) (Chinese) for check-in rules, credential priority, draft settings, and other details. Screenshots illustrate the interface; models, balances, multipliers, and campaigns depend on the current version and upstream data.
+See the [user guide](docs/USAGE.md) (Chinese) for check-in rules, credential priority, draft settings, and other details. The Accounts and Models screenshots use demonstration data from the interactive prototype; models, balances, multipliers, and campaigns depend on the current version and upstream data.
 
 ## FAQ
 

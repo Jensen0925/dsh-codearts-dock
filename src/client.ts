@@ -164,28 +164,10 @@ window.__ModuleLoader__.load({
       'auth.refreshFailed': ['账号已添加，列表刷新失败，请手动刷新。', 'Account added, but the list could not refresh. Refresh it manually.'],
       'auth.blocked': ['若浏览器未自动打开，请点击下方链接继续授权。', 'If the browser did not open automatically, use the link below.'],
       'activity.action.account.autoswitch': ['自动选择备用账号', 'Automatically selected a backup account'],
-      'cap.title': ['逐项测试模型能力', 'Test model capabilities'],
-      'cap.hint': ['采用当前配置草稿，整组固定使用当前账号；正式请求会消耗积分，仅在主动运行时发送。单次通过不保证后续始终可用。', 'Uses the current draft and one fixed current account for the entire group. Running sends real requests and consumes credits. A pass does not guarantee future availability.'],
-      'cap.text': ['文本回复', 'Text response'],
-      'cap.images': ['图片理解', 'Image understanding'],
-      'cap.tools': ['工具调用', 'Tool call'],
-      'cap.tool-result': ['工具结果回传', 'Tool result round-trip'],
-      'cap.thinking': ['思考档位', 'Thinking level'],
-      'cap.dependency': ['依赖工具调用通过；只回传固定测试结果，不执行任意工具。', 'Requires a valid tool call. Returns a fixed test result and executes no arbitrary tools.'],
-      'cap.unsupported': ['目录未声明支持，跳过', 'Not declared in the catalog; skipped'],
-      'cap.draftOff': ['当前草稿已关闭图片输入，跳过', 'Image input is disabled in this draft; skipped'],
-      'cap.run': ['运行所选测试', 'Run selected tests'],
+      'cap.batch': ['测试启用模型', 'Test enabled models'],
+      'cap.batchProgress': ['已测试 {completed}/{total}', 'Tested {completed}/{total}'],
+      'cap.batchStopped': ['已停止', 'Stopped'],
       'cap.stop': ['停止测试', 'Stop tests'],
-      'cap.close': ['收起', 'Collapse'],
-      'cap.untested': ['未测试', 'Not tested'],
-      'cap.pending': ['等待结果', 'Awaiting result'],
-      'cap.passed': ['通过', 'Passed'],
-      'cap.failed': ['失败', 'Failed'],
-      'cap.skipped': ['跳过', 'Skipped'],
-      'cap.running': ['测试中… 整组账号已固定', 'Testing… account fixed for this group'],
-      'cap.cancelled': ['测试已停止，本次结果未保存。', 'Tests stopped. Results from this run were not saved.'],
-      'cap.summary': ['{passed}/{total} 项通过 · {elapsedMs} ms', '{passed}/{total} passed · {elapsedMs} ms'],
-      'cap.invalid': ['测试响应不完整，请重试', 'Incomplete test response; try again'],
       'changes.title': ['目录变化：新增 {added} · 移除 {removed} · 调整 {changed}', 'Catalog changes: {added} added · {removed} removed · {changed} changed'],
       'changes.hint': ['原有勾选与配置草稿保留；新增模型默认不启用。仅比较成功读取的目录，繁忙度不计入能力变化。', 'Existing selection and drafts are preserved; new models start disabled. Only successful catalogs are compared; congestion is excluded.'],
       'changes.added': ['新增', 'Added'],
@@ -243,9 +225,10 @@ window.__ModuleLoader__.load({
       'models.contextLength': ['上下文长度', 'Context length'],
       'models.contextDefault': ['默认', 'Default'],
       'models.test': ['测试模型', 'Test model'],
-      'models.testHint': ['使用当前上下文长度发送简短请求，会消耗少量积分。', 'Sends a short request with the current context length and uses a small amount of credit.'],
-      'models.testSuccess': ['测试成功 · {elapsedMs} ms', 'Test passed · {elapsedMs} ms'],
-      'models.testFailed': ['测试失败', 'Test failed'],
+      'models.testHint': ['发送一次简短请求，检查模型是否可用，会消耗少量积分。', 'Sends one short request to check availability; uses a small amount of credit.'],
+      'models.testSuccess': ['✓ 可用（{seconds}s）', '✓ Available ({seconds}s)'],
+      'models.testFailed': ['✗ 不可用（{seconds}s）', '✗ Unavailable ({seconds}s)'],
+      'models.testInvalid': ['未收到有效响应', 'No valid response'],
       'credit.lastResult': ['上次结果', 'Last result'],
       'credit.updated': ['积分更新时间', 'Credits updated'],
       'credit.refreshFailed': ['积分刷新失败，显示上次结果', 'Credits refresh failed; showing the last result'],
@@ -809,15 +792,10 @@ window.__ModuleLoader__.load({
 .dca-auth-pending{display:flex;flex-direction:column;gap:12px}
 .dca-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
 .dca-auth-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-test-panel{margin-inline-start:22px;border-top:1px solid var(--dsw-alias-border-l2,#36373b);padding-top:12px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.dca-test-item{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);font-size:12px}
-.dca-test-item input{flex:none;margin-top:3px;width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#5686fe)}
-.dca-test-item-main{flex:1;min-width:0}.dca-test-item-reason{font-size:11px;line-height:17px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere;margin-top:4px}
-.dca-test-status{font-size:11px;white-space:nowrap}.dca-test-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dca-model-batch{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dca-catalog-changes{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;padding:10px 12px}
 .dca-catalog-change{font-size:12px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);overflow-wrap:anywhere}
 .dca-checkin-details{font-size:12px}.dca-checkin-detail-item{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);padding-top:9px;display:flex;flex-direction:column;gap:4px}
-@container dca-settings (max-width:420px){.dca-test-panel{margin-inline-start:0}.dca-test-status{white-space:normal;max-width:90px}}
 
 /* ---- account pool rows ------------------------------------------------
    One row per account, two lines each: identity on the first, what the account
@@ -2664,102 +2642,24 @@ window.__ModuleLoader__.load({
       return override
     }
 
-    function capabilityItems(model, override) {
-      const images = (model.declaredImages ?? model.supportsImages) === true && (override.images ?? model.supportsImages) === true
-      return [
-        { key: 'text', label: t('cap.text'), supported: true },
-        { key: 'images', label: t('cap.images'), supported: images, reason: images ? null : (model.declaredImages ?? model.supportsImages) !== true ? t('cap.unsupported') : t('cap.draftOff') },
-        { key: 'tools', label: t('cap.tools'), supported: true },
-        { key: 'tool-result', label: t('cap.tool-result'), supported: true, reason: t('cap.dependency') },
-        ...(model.strengths?.length ? model.strengths.map(level => ({ key: `thinking:${level}`, label: `${t('cap.thinking')} · ${level}`, supported: true })) : [{ key: 'thinking', label: t('cap.thinking'), supported: false, reason: t('cap.unsupported') }]),
-      ]
-    }
-
-    function capabilityConfigurationKey(model, override) {
+    function modelTestConfigurationKey(model, override) {
       return JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths, model.context, model.maxOutput, model.defaultStrength])
     }
 
-    function ModelCapabilityTests({ model, override, disabled, onResult, onRunning, onClose }) {
-      const items = capabilityItems(model, override)
-      const [selected, setSelected] = useState(() => items.filter(item => item.supported).map(item => item.key))
-      const [results, setResults] = useState([])
-      const [running, setRunning] = useState(false)
-      const [notice, setNotice] = useState('')
-      const request = useRef<AbortController | null>(null)
-      const configurationKey = capabilityConfigurationKey(model, override)
-      useEffect(() => {
-        if (request.current) {
-          const controller = request.current
-          request.current = null
-          controller.abort()
-          setRunning(false); onRunning(false)
-        }
-        setResults([]); setNotice('')
-        setSelected(current => current.filter(key => items.some(item => item.key === key && item.supported)))
-      }, [configurationKey])
-      useEffect(() => () => {
-        if (!request.current) return
-        const controller = request.current
-        request.current = null
-        controller.abort()
-        onRunning(false)
-      }, [])
-      const stop = () => {
-        request.current?.abort(); request.current = null
-        setResults([]); setRunning(false); onRunning(false); setNotice(t('cap.cancelled'))
+    async function requestModelTest(modelId, override, signal) {
+      const result = await postRoute('/models/test', { modelId, overrides: override }, { signal })
+      if (typeof result.ok !== 'boolean') throw new Error(t('models.testInvalid'))
+      return {
+        ok: result.ok,
+        elapsedMs: Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : 0,
+        error: typeof result.error === 'string' ? result.error.replace(/\s+/g, ' ').slice(0, 100) : undefined,
       }
-      const run = async () => {
-        if (request.current || disabled) return
-        const keys = selected.filter(key => items.some(item => item.key === key && item.supported))
-        if (!keys.length) return
-        const controller = new AbortController()
-        request.current = controller; setRunning(true); onRunning(true); setResults([]); setNotice('')
-        try {
-          const result = await postRoute('/models/test', { modelId: model.id, overrides: override, capabilities: true, items: keys }, { signal: controller.signal })
-          if (request.current !== controller || controller.signal.aborted) return
-          if (!Array.isArray(result.results)) throw new Error(result.error ?? t('cap.invalid'))
-          const replies = result.results
-          const seen = new Set()
-          if (replies.length !== keys.length || !replies.every(item => {
-            if (!item || !keys.includes(item.key) || seen.has(item.key) || !['passed', 'failed', 'skipped'].includes(item.status) || (item.reason !== undefined && typeof item.reason !== 'string')) return false
-            seen.add(item.key)
-            return true
-          })) throw new Error(t('cap.invalid'))
-          setResults(replies)
-          const elapsedMs = Number.isFinite(result.elapsedMs) ? Math.max(0, Math.round(result.elapsedMs)) : 0
-          const summary = t('cap.summary').replace('{passed}', String(replies.filter(item => item.status === 'passed').length)).replace('{total}', String(replies.length)).replace('{elapsedMs}', String(elapsedMs))
-          setNotice(summary); onResult({ ok: result.ok === true && replies.every(item => item.status === 'passed'), elapsedMs, results: replies, configurationKey })
-          creditsChanged()
-        } catch (error) {
-          if (request.current === controller && !controller.signal.aborted) setNotice(`${t('models.testFailed')}：${error.message}`)
-        } finally {
-          if (request.current === controller) { request.current = null; setRunning(false); onRunning(false) }
-        }
-      }
-      return h('section', { className: 'dca-test-panel', 'aria-label': `${t('cap.title')} — ${model.name}`, 'aria-busy': running },
-        h('div', { className: 'dca-pool-card-head' }, h('h3', { className: 'dca-subtitle' }, t('cap.title')), h('button', { type: 'button', className: 'dca-btn-xs', onClick: () => { if (request.current) stop(); onClose() } }, t('cap.close'))),
-        h('p', { className: 'dca-hint' }, t('cap.hint')),
-        h('div', null, ...items.map(item => {
-          const result = results.find(entry => entry.key === item.key)
-          const status = result?.status ?? (!item.supported ? 'skipped' : running && selected.includes(item.key) ? 'pending' : 'untested')
-          const elapsed = Number.isFinite(result?.elapsedMs) ? ` · ${Math.max(0, Math.round(result.elapsedMs))} ms` : ''
-          return h('div', { key: item.key, className: 'dca-test-item' },
-            h('input', { type: 'checkbox', 'data-capability-key': item.key, 'aria-label': `${t('models.test')} — ${item.label}`, checked: item.supported && selected.includes(item.key), disabled: running || !item.supported || disabled,
-              onChange: event => setSelected(current => {
-                const next = new Set(current)
-                if (event.target.checked) { next.add(item.key); if (item.key === 'tool-result') next.add('tools') }
-                else { next.delete(item.key); if (item.key === 'tools') next.delete('tool-result') }
-                return [...next]
-              }) }),
-            h('div', { className: 'dca-test-item-main' }, h('span', null, item.label), (result?.reason || item.reason) ? h('p', { className: 'dca-test-item-reason' }, result?.reason || item.reason) : null),
-            h('span', { className: `dca-test-status${status === 'passed' ? ' dca-msg-ok' : status === 'failed' ? ' dca-msg-error' : ' dca-hint'}` }, t(`cap.${status}`), elapsed),
-          )
-        })),
-        h('div', { className: 'dca-test-actions' },
-          h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, running ? t('cap.running') : notice || t('models.testHint')),
-          running ? h('button', { type: 'button', className: 'dca-btn', onClick: stop }, t('cap.stop')) : h('button', { type: 'button', className: 'dca-btn dca-btn-primary', disabled: disabled || !selected.length, onClick: run }, t('cap.run')),
-        ),
-      )
+    }
+
+    function modelTestSummary(result) {
+      const seconds = (Math.max(0, result.elapsedMs) / 1000).toFixed(2)
+      const summary = t(result.ok ? 'models.testSuccess' : 'models.testFailed').replace('{seconds}', seconds)
+      return !result.ok && result.error ? `${summary} · ${result.error}` : summary
     }
 
     function CatalogChanges({ changes }) {
@@ -2777,7 +2677,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ModelsTab({ models, onRefresh, onSaved }) {
+    function ModelsTab({ models, onRefresh, onSaved, active }) {
       const [busy, setBusy] = useState(null)
       const [query, setQuery] = useState('')
       const [filter, setFilter] = useState('all')
@@ -2789,7 +2689,13 @@ window.__ModuleLoader__.load({
       const [enabledIds, setEnabledIds] = useState(null)
       const [overrides, setOverrides] = useState({})
       const [testResults, setTestResults] = useState({})
-      const [capabilityId, setCapabilityId] = useState(null)
+      const [batch, setBatch] = useState(null)
+      const testRequest = useRef<AbortController | null>(null)
+      const currentTestConfiguration = useRef('')
+      const testView = useRef({ active, generation: 0 })
+      if (testView.current.active !== active) {
+        testView.current = { active, generation: testView.current.generation + 1 }
+      }
 
       const list = models?.models ?? []
       const selectionIsDefault = models?.enabledIds === null || models?.enabledIds === undefined
@@ -2814,6 +2720,64 @@ window.__ModuleLoader__.load({
         })
       const selectedIds = list.filter((model) => isEnabled(model.id)).map((model) => model.id)
       const selectedCount = selectedIds.length
+      const testConfiguration = JSON.stringify(list.map(model => [isEnabled(model.id), modelTestConfigurationKey(model, normalizeModelOverride(model, overrides[model.id]))]))
+      currentTestConfiguration.current = testConfiguration
+      const stopTests = () => {
+        testRequest.current?.abort(); testRequest.current = null
+        setBusy(null)
+        setBatch(current => current?.running ? { ...current, running: false, stopped: true } : current)
+      }
+      useEffect(() => {
+        if (testRequest.current) stopTests()
+      }, [testConfiguration])
+      useEffect(() => {
+        if (!active && testRequest.current) stopTests()
+      }, [active])
+      useEffect(() => () => { testRequest.current?.abort(); testRequest.current = null }, [])
+
+      const runTests = async (targets, all = false) => {
+        if (testRequest.current || busy !== null || !targets.length) return
+        const snapshots = targets.map(model => {
+          const override = normalizeModelOverride(model, overrides[model.id])
+          return { modelId: model.id, override, configurationKey: modelTestConfigurationKey(model, override) }
+        })
+        const controller = new AbortController()
+        const configuration = currentTestConfiguration.current
+        const viewGeneration = testView.current.generation
+        const isCurrent = () => testRequest.current === controller && !controller.signal.aborted &&
+          currentTestConfiguration.current === configuration &&
+          testView.current.active && testView.current.generation === viewGeneration
+        testRequest.current = controller
+        setBatch(all ? { running: true, stopped: false, completed: 0, total: snapshots.length } : null)
+        try {
+          for (const [index, { modelId, override, configurationKey }] of snapshots.entries()) {
+            if (!isCurrent()) return
+            setBusy(`test:${modelId}`)
+            setTestResults(current => { const next = { ...current }; delete next[modelId]; return next })
+            const startedAt = Date.now()
+            let outcome
+            try {
+              outcome = { ...await requestModelTest(modelId, override, controller.signal), configurationKey }
+              if (!isCurrent()) return
+              creditsChanged()
+            } catch (error) {
+              if (!isCurrent()) return
+              outcome = { ok: false, error: String(error.message).replace(/\s+/g, ' ').slice(0, 100), elapsedMs: Math.max(0, Date.now() - startedAt), configurationKey }
+            }
+            setTestResults(current => ({ ...current, [modelId]: outcome }))
+            if (all) setBatch(current => ({ ...current, completed: index + 1 }))
+          }
+          if (all && isCurrent()) setBatch(current => ({ ...current, running: false }))
+        } finally {
+          if (testRequest.current === controller) {
+            // A catalog render may invalidate this run before its passive
+            // cleanup effect runs. Finish cancellation while we still own
+            // the request, so that effect cannot miss a running batch.
+            if (!isCurrent()) stopTests()
+            else { testRequest.current = null; setBusy(null) }
+          }
+        }
+      }
       const normalizedQuery = query.trim().toLowerCase()
       const visibleModels = list.filter((model) =>
         (filter !== 'enabled' || isEnabled(model.id)) &&
@@ -2932,7 +2896,8 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dca-pool-actions-group' },
-            h('span', { className: 'dca-pool-tag' }, source),
+            models.source !== 'gateway' ? h('span', { className: 'dca-pool-tag' }, source) : null,
+            h('button', { type: 'button', className: 'dca-btn', disabled: busy !== null || selectedCount === 0, title: t('models.testHint'), onClick: () => runTests(list.filter(model => isEnabled(model.id)), true) }, t('cap.batch')),
             h(
               'button',
               { type: 'button', className: 'dca-btn', onClick: refresh, disabled: busy !== null },
@@ -2945,6 +2910,10 @@ window.__ModuleLoader__.load({
           h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`),
         ),
         h('p', { className: 'dca-hint' }, t('models.saveHint')),
+        batch ? h('div', { className: 'dca-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running },
+          h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`),
+          batch.running ? h('button', { type: 'button', className: 'dca-btn', onClick: stopTests }, t('cap.stop')) : null,
+        ) : null,
         h(CatalogChanges, { changes: models.changes }),
         h('div', { className: 'dca-toolbar' },
           h('input', {
@@ -2996,7 +2965,7 @@ window.__ModuleLoader__.load({
                   const preferredStrength = override.defaultStrength ?? model.defaultStrength
                   const defaultStrength = strengths.includes(preferredStrength) ? preferredStrength : strengths[0]
                   const savedTestResult = testResults[model.id]
-                  const testResult = savedTestResult?.configurationKey === capabilityConfigurationKey(model, override) ? savedTestResult : null
+                  const testResult = savedTestResult?.configurationKey === modelTestConfigurationKey(model, override) ? savedTestResult : null
                   const contextLimit = modelContextLimit(model)
                   const contextChoices = new Map(CONTEXT_OPTIONS.filter(([value]) => contextLimit !== null && value <= contextLimit))
                   if (contextLimit !== null) {
@@ -3015,7 +2984,7 @@ window.__ModuleLoader__.load({
                   const promoTitle = promo?.tooltip?.[isChinese() ? 'zh' : 'en'] || promo?.tooltip?.zh || promo?.tooltip?.en || promoLabel
                   return h(
                     'div',
-                    { key: model.id, className: `dca-model${on ? '' : ' dca-model-off'}` },
+                    { key: model.id, className: `dca-model${on ? '' : ' dca-model-off'}`, 'aria-busy': busy === `test:${model.id}` },
                     h(
                       'div',
                       { className: 'dca-model-head' },
@@ -3139,16 +3108,14 @@ window.__ModuleLoader__.load({
                         'aria-label': `${t('models.test')} — ${model.name}`,
                         title: t('models.testHint'),
                         disabled: busy !== null,
-                        onClick: () => { if (busy === null) setCapabilityId(current => current === model.id ? null : model.id) },
+                        onClick: () => runTests([model]),
                       }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')),
+                      busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dca-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null,
                     ),
-                    testResult ? h('p', {
+                    busy === `test:${model.id}` ? h('p', { className: 'dca-model-feedback dca-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
                       className: `dca-model-feedback dca-msg-${testResult.ok ? 'ok' : 'error'}`,
                       role: testResult.ok ? 'status' : 'alert',
-                    }, testResult.ok
-                      ? testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : t('models.testSuccess').replace('{elapsedMs}', testResult.elapsedMs)
-                      : testResult.results ? t('cap.summary').replace('{passed}', String(testResult.results.filter(item => item.status === 'passed').length)).replace('{total}', String(testResult.results.length)).replace('{elapsedMs}', String(testResult.elapsedMs)) : `${t('models.testFailed')}：${testResult.error}`) : null,
-                    capabilityId === model.id ? h(ModelCapabilityTests, { key: model.id, model, override, disabled: busy !== null && busy !== `test:${model.id}`, onRunning: running => setBusy(running ? `test:${model.id}` : null), onResult: result => setTestResults(current => ({ ...current, [model.id]: result })), onClose: () => setCapabilityId(null) }) : null,
+                    }, modelTestSummary(testResult)) : null,
                   )
                 }),
               ),
@@ -3509,7 +3476,7 @@ window.__ModuleLoader__.load({
       const pool = data['/accounts']
       const tabs = [
         { id: 'account', count: Array.isArray(pool?.accounts) ? pool.accounts.length : null, paths: ['/accounts'], content: pool && h(AccountTab, { status, pool, onChanged: loadAll }) },
-        { id: 'models', count: Array.isArray(models?.models) ? models.models.length : null, paths: ['/models'], content: models && h(ModelsTab, { models, onRefresh: refreshModels, onSaved: loadModels }) },
+        { id: 'models', count: Array.isArray(models?.models) ? models.models.length : null, paths: ['/models'], content: models && h(ModelsTab, { models, onRefresh: refreshModels, onSaved: loadModels, active: tab === 'models' }) },
         { id: 'activity', count: null, paths: [], content: h(ActivityTab, { active: tab === 'activity' }) },
         { id: 'diagnostics', count: null, paths: ['/status', '/account'], content: status && h(DiagnosticsTab, { status, account, accountError: errors['/account'] }) },
       ]

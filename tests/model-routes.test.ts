@@ -17,6 +17,8 @@ const { readPreferences } = await import('../src/preferences.ts')
 const plugin = await import('../src/index.ts')
 const upstream = { model_id: 'test-model', model_name: 'Test Model', context_window: 1048576, max_tokens: 65536, enable: true }
 let mode = 'success'
+let streamUsage: { inputTokens: number; outputTokens: number; totalTokens: number } | undefined
+const gatewayGetPaths: string[] = []
 const catalogPostPaths: string[] = []
 const sent: Array<Record<string, any>> = []
 const heartbeats: string[] = []
@@ -25,7 +27,10 @@ vi.spyOn(CredentialProvider.prototype, 'resolve').mockImplementation(async () =>
   if (mode === 'credentials') throw new Error('请配置可用凭证')
   return { key: { ak: 'TEST_AK', sk: 'TEST_SK', securityToken: 'TEST_TOKEN' }, label: 'Test', source: 'env' }
 })
-vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async (path) => path.includes('/model/builtin') ? { builtinModels: [upstream] } : {})
+vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async (path) => {
+  gatewayGetPaths.push(path)
+  return path.includes('/model/builtin') ? { builtinModels: [upstream] } : {}
+})
 vi.spyOn(MadaoClient.prototype, 'postJson').mockImplementation(async (path) => {
   catalogPostPaths.push(path)
   assert.equal(path, THINKING_VARIANTS_PATH)
@@ -42,6 +47,7 @@ vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function*
     return
   }
   yield { text: 'OK' }
+  if (streamUsage) yield { usage: streamUsage }
   yield { done: true }
 })
 
@@ -90,12 +96,31 @@ test('draft model tests use the requested values without saving or enabling a mo
   const result = await request('/models/test', { modelId: 'test-model', overrides: { context: 32768 } })
   assert.equal(result.body.ok, true)
   assert.ok(result.body.elapsedMs >= 0)
+  assert.equal(result.body.credit, null)
   assert.equal(sent.at(-1)?.model, 'test-model')
   assert.equal(sent.at(-1)?.maxTokens, 8192, 'a 32K context leaves room for the prompt')
   assert.equal(sent.at(-1)?.reasoningEffort, 'high', 'missing upstream defaults use the first supported reasoning level')
   assert.match(testSessions.at(-1)!, /^codearts-test-/)
   assert.deepEqual(readPreferences(), before)
   assert.deepEqual(heartbeats.slice(-2), ['busy', 'idle'])
+})
+
+test.each([
+  { name: 'missing', usage: undefined },
+  { name: 'zero', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+  { name: 'nonzero', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5 } },
+])('model tests report unknown credit for $name token usage without extra requests', async ({ usage }) => {
+  const before = { streams: sent.length, reads: gatewayGetPaths.length, posts: catalogPostPaths.length, heartbeats: heartbeats.length }
+  streamUsage = usage
+  try {
+    const result = await request('/models/test', { modelId: 'test-model' })
+    assert.equal(result.body.ok, true)
+    assert.equal(result.body.credit, null, 'token counts are not credit charges; missing credit must not become zero')
+    assert.equal(sent.length - before.streams, 1, 'only the original availability request is sent')
+    assert.equal(gatewayGetPaths.length, before.reads, 'credit display does not query account balances')
+    assert.equal(catalogPostPaths.length, before.posts)
+    assert.deepEqual(heartbeats.slice(before.heartbeats), ['busy', 'idle'])
+  } finally { streamUsage = undefined }
 })
 
 test('clearing context restores the default while retaining capability settings', async () => {
@@ -151,6 +176,7 @@ test('model tests expose gateway, missing text and credential failures without c
       assert.equal(result.body.ok, false)
       assert.match(result.body.error, pattern)
       assert.ok(result.body.elapsedMs >= 0)
+      assert.equal(result.body.credit, null)
     }
   } finally { mode = 'success' }
   assert.deepEqual(readPreferences(), before)
@@ -165,6 +191,7 @@ test('a stalled model test times out and aborts its upstream stream', async () =
     const response = await result
     assert.equal(response.body.ok, false)
     assert.match(response.body.error, /超时/)
+    assert.equal(response.body.credit, null)
     assert.equal(sent.at(-1)?.signal.aborted, true)
     assert.equal(heartbeats.at(-1), 'idle')
   } finally {

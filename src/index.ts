@@ -1192,9 +1192,11 @@ async function handleModelTest(req, deps) {
       }, body.capabilities === true ? 180000 : 30000)
     })
     const result = await Promise.race([run(), deadline])
-    return result ?? { ok: true, elapsedMs: Date.now() - started }
+    // The current chat usage contract contains token counts, not per-request
+    // credits. Keep an unavailable amount distinct from a real zero charge.
+    return result ?? { ok: true, elapsedMs: Date.now() - started, credit: null }
   } catch (error) {
-    return { ok: false, elapsedMs: Date.now() - started, error: message(error) }
+    return { ok: false, elapsedMs: Date.now() - started, error: message(error), ...(body.capabilities === true ? {} : { credit: null }) }
   } finally {
     clearTimeout(timer)
     req.codeartsSignal?.removeEventListener('abort', cancel)

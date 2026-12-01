@@ -11,7 +11,7 @@ An unofficial third-party plugin, unaffiliated with Huawei and DeepSeek / Harnes
 - Optional account-pool switching, disabled by default; only insufficient-credit or account-level rate-limit failures before any reply can select a checked backup account.
 - Local activity history for account changes, settings, check-ins and connection status, with filters and clearing.
 - Composer credit chip and multi-account balance overview, retaining clearly marked last results when refreshes fail.
-- Model search, capability filters, multiplier sorting and configuration drafts, with context lengths bounded by each model's catalog limit and draft tests for text, images, tool round trips, and reasoning levels. Tests consume a small amount of credits.
+- Model search, capability filters, multiplier sorting and configuration drafts, with context lengths bounded by each model's catalog limit. Test availability and latency with one short text request using the current draft, individually or sequentially for all enabled models. Tests consume a small amount of credits and do not save the draft.
 - Recognized upstream promotion labels in model settings and the picker, following the campaign information and declared schedules.
 - Optional automatic daily check-in, disabled by default, for all added accounts while the plugin is running. Other rewards still require a manual action.
 - Manual bulk claim: eligible campaigns are discovered live from the upstream welfare list (daily check-in, Skill contest gifts and any future ones), then claimed for all added accounts. Only campaigns marked claimable upstream and not auto-granted are attempted; certification and other eligibility requirements are determined upstream.
