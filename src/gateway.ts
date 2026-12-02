@@ -32,6 +32,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { signRequest } from './protocol/sign.js'
 import { completeKeyExchange, createEcdhPair, deriveRequestEnvelope, openChunk } from './protocol/crypto.js'
 import { parseStreamEvent, splitSseEvents } from './protocol/sse.js'
+import { providerFailureCode, providerFailureSummary, readProviderFailure } from './provider-errors.js'
 
 /** The gateway root used when configuration names none. */
 export const DEFAULT_GATEWAY = 'https://snap-access.cn-north-4.myhuaweicloud.com'
@@ -82,6 +83,9 @@ export class GatewayError extends Error {
   status?: number
   /** Upstream business code, when provided. */
   code?: string
+  /** Original provider facts, retained when `code` is normalized for the Host. */
+  providerCode?: string
+  providerType?: string
   /** Whether retrying the failed operation could succeed. */
   retryable: boolean
 
@@ -92,11 +96,13 @@ export class GatewayError extends Error {
    * @param {string} [details.code] gateway business code.
    * @param {boolean} [details.retryable] whether a retry could succeed.
    */
-  constructor(message: string, { status, code, retryable = false }: { status?: number; code?: string; retryable?: boolean } = {}) {
+  constructor(message: string, { status, code, providerCode, providerType, retryable = false }: { status?: number; code?: string; providerCode?: string; providerType?: string; retryable?: boolean } = {}) {
     super(message)
     this.name = 'GatewayError'
     this.status = status
     this.code = code
+    this.providerCode = providerCode
+    this.providerType = providerType
     this.retryable = retryable
   }
 }
@@ -155,21 +161,51 @@ export class MadaoClient {
   /**
    * Return a usable session key, negotiating one when the cached key is
    * near expiry. Concurrent callers share a single negotiation.
+   * @param {AbortSignal} [signal] cancel only this caller's wait.
    * @returns {Promise<{keyId: string, key: Buffer, expiresAt: number}>} the key.
    */
-  async ensureSessionKey() {
+  async ensureSessionKey(signal?: AbortSignal) {
+    signal?.throwIfAborted()
     if (this.sessionKey && Date.now() < this.sessionKey.expiresAt - REFRESH_MARGIN_MS) {
       return this.sessionKey
     }
-    if (this.negotiating) return this.negotiating
-    this.negotiating = this.negotiate().finally(() => {
-      this.negotiating = null
+    if (!this.negotiating) {
+      this.negotiating = this.negotiate().finally(() => {
+        this.negotiating = null
+      })
+    }
+    // Each caller may stop waiting without cancelling an exchange shared by others.
+    if (!signal) return this.negotiating
+    let onAbort
+    const cancelled = new Promise((_resolve, reject) => {
+      onAbort = () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
     })
-    return this.negotiating
+    return Promise.race([this.negotiating, cancelled]).finally(() => signal.removeEventListener('abort', onAbort))
   }
 
   /** Run one P-256 agreement and cache its result. */
   async negotiate() {
+    const controller = new AbortController()
+    let timer
+    const timeout = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new GatewayError('等待码道会话密钥协商超时', { code: 'REQUEST_FAILED', retryable: true }))
+        controller.abort()
+      }, this.streamIdleTimeoutMs)
+    })
+    try {
+      const session = await Promise.race([this.#exchangeSessionKey(controller.signal), timeout])
+      this.sessionKey = session
+      return session
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Fetch and derive one key; only a non-expired negotiation may update the cache. */
+  async #exchangeSessionKey(signal) {
     const pathname = KEY_EXCHANGE_PATH
     const url = new URL(this.gateway + pathname)
     const pair = createEcdhPair()
@@ -196,15 +232,12 @@ export class MadaoClient {
         ...this.#identityHeaders(),
       },
       body,
+      signal,
     })
 
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new GatewayError(summariseFailure(response.status, text), {
-        status: response.status,
-        code: extractBusinessCode(text),
-        retryable: response.status >= 500,
-      })
+      throw httpFailure(response.status, text, response.status >= 500)
     }
 
     const payload = await response.json()
@@ -219,12 +252,11 @@ export class MadaoClient {
     }
 
     const sharedSecret = pair.ecdh.computeSecret(Buffer.from(serverKey, 'base64'))
-    this.sessionKey = {
+    return {
       keyId: String(keyId),
       key: completeKeyExchange(sharedSecret),
       expiresAt: Date.now() + Number(expiresInSec) * 1000,
     }
-    return this.sessionKey
   }
 
   // ── plain JSON reads ─────────────────────────────────────────────────────
@@ -279,11 +311,7 @@ export class MadaoClient {
 
     const replyText = await response.text()
     if (!response.ok) {
-      throw new GatewayError(summariseFailure(response.status, replyText), {
-        status: response.status,
-        code: extractBusinessCode(replyText),
-        retryable: response.status === 429 || response.status >= 500,
-      })
+      throw httpFailure(response.status, replyText, response.status === 429 || response.status >= 500)
     }
     try {
       return JSON.parse(replyText)
@@ -351,7 +379,7 @@ export class MadaoClient {
    * @returns {AsyncGenerator<import('./protocol/sse.js').ParsedEvent>} parsed events.
    */
   async *streamChat(request) {
-    const session = await this.ensureSessionKey()
+    const session = await this.ensureSessionKey(request.signal)
     const pathname = CHAT_PATH
     const url = new URL(this.gateway + pathname)
     const timestamp = Date.now()
@@ -451,15 +479,22 @@ export class MadaoClient {
     }
 
     if (!response.ok) {
-      const errorText = await response.text().catch(() => '')
+      let errorText = ''
+      try {
+        errorText = await waitForProgress(response.text())
+      } catch (error) {
+        if (request.signal?.aborted) {
+          throw Object.assign(new Error('已取消'), { name: 'AbortError' })
+        }
+        if (idleTimedOut) {
+          throw new GatewayError('读取码道网关错误响应超时', { code: 'REQUEST_FAILED', retryable: true })
+        }
+        // A failed error-body read still retains the received HTTP status.
+      }
       // A 4xx body is also sealed, so it is unreadable until decrypted;
       // trying is what turns "HTTP 400" into something actionable.
       const detail = openSealedBody(errorText, session.key, session.keyId)
-      throw new GatewayError(summariseFailure(response.status, detail, true), {
-        status: response.status,
-        code: extractBusinessCode(detail),
-        retryable: response.status === 429 || response.status >= 500,
-      })
+      throw httpFailure(response.status, detail, response.status === 429 || response.status >= 500)
     }
 
     const sealed = response.headers.get('x-encrypt-algo') === 'sm4-gcm'
@@ -520,10 +555,7 @@ export class MadaoClient {
           if (plaintext === null) continue
           for (const event of parseFrames(plaintext)) {
             if (event.error) {
-              throw new GatewayError(`码道上游返回错误：${event.error}`, {
-                code: event.error,
-                retryable: false,
-              })
+              throw streamFailure(event)
             }
             if (event.finish) sawFinish = true
             yield event
@@ -549,7 +581,7 @@ export class MadaoClient {
       if (plaintext) {
         for (const event of parseFrames(plaintext)) {
           if (event.error) {
-            throw new GatewayError(`码道上游返回错误：${event.error}`, { code: event.error })
+            throw streamFailure(event)
           }
           if (event.finish) sawFinish = true
           yield event
@@ -602,43 +634,30 @@ function openSealedBody(text, key, keyId) {
   const trimmed = (text ?? '').trim()
   if (trimmed === '') return '(空响应体)'
   try {
-    return openChunk(trimmed, key, keyId, 0) ?? trimmed.slice(0, 300)
+    return openChunk(trimmed, key, keyId, 0) ?? trimmed
   } catch {
-    return trimmed.slice(0, 300)
+    return trimmed
   }
 }
 
-/** Turn one gateway failure body into a readable sentence. */
-function summariseFailure(status, text, alreadyReadable = false) {
-  const code = alreadyReadable ? extractBusinessCode(text) : extractBusinessCode(text)
-  let detail = ''
-  try {
-    const parsed = JSON.parse(text)
-    // The gateway's own failures use `error_code` / `error_msg`; a proxy in
-    // front of it may use `msg` / `message`. Accept both, or the message is
-    // an empty shell with only the status.
-    detail =
-      parsed?.error_msg ??
-      parsed?.msg ??
-      parsed?.message ??
-      parsed?.error?.message ??
-      ''
-    if (detail === '' && typeof parsed?.error === 'string') detail = parsed.error
-  } catch {
-    detail = text.slice(0, 300)
-  }
-  const suffix = code ? ` (code ${code})` : ''
-  return `码道网关返回 HTTP ${status}${suffix}${detail ? `：${detail}` : ''}`
+/** Classify the complete HTTP body before truncating its displayed message. */
+function httpFailure(status, text, retryable) {
+  const failure = readProviderFailure(text)
+  return new GatewayError(`码道网关返回 HTTP ${status}${providerFailureSummary(failure)}`, {
+    status,
+    code: providerFailureCode(failure),
+    providerCode: failure.code,
+    providerType: failure.type,
+    retryable,
+  })
 }
 
-/** Pull a gateway business code out of a failure body. */
-function extractBusinessCode(text) {
-  try {
-    const parsed = JSON.parse(text)
-    const code =
-      parsed?.error_code ?? parsed?.code ?? parsed?.error?.code ?? parsed?.error?.type
-    return code === undefined || code === null ? undefined : String(code)
-  } catch {
-    return undefined
-  }
+/** HTTP errors and in-band SSE errors share the same Host-facing classifier. */
+function streamFailure(event) {
+  const failure = { message: event.error, code: event.errorCode, type: event.errorType }
+  return new GatewayError(`码道上游返回错误${providerFailureSummary(failure)}`, {
+    code: providerFailureCode(failure) ?? failure.message,
+    providerCode: failure.code,
+    providerType: failure.type,
+  })
 }

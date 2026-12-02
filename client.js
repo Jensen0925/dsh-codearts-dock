@@ -70,13 +70,15 @@ window.__ModuleLoader__.load({
             }
             return () => { creditListeners.delete(fn); };
         }
-        /** Tell every reader to re-read. Listeners are isolated from each other. */
-        function creditsChanged() {
+        /** Tell readers to re-read; an initiating reader can keep its own awaited refresh. */
+        function creditsChanged(exclude) {
             if (creditListeners.size === 0) {
                 creditChangePending = true;
                 return;
             }
             for (const fn of [...creditListeners]) {
+                if (fn === exclude)
+                    continue;
                 try {
                     fn();
                 }
@@ -196,6 +198,8 @@ window.__ModuleLoader__.load({
             'models.saveHint': ['修改模型选择、能力开关、推理强度和上下文长度后，点击「保存模型配置」使修改生效。', 'Save model selection, capability switches, reasoning levels and context lengths with “Save model settings”.'],
             'models.contextLength': ['上下文长度', 'Context length'],
             'models.contextDefault': ['默认', 'Default'],
+            'models.contextHint': ['为兼容宿主默认压缩预算，上下文至少为 128K；旧的小窗口配置将恢复模型默认值。', 'Context must be at least 128K for the Host’s default compaction budget; older smaller selections revert to the model default.'],
+            'models.contextUnsupported': ['该模型上下文不足 128K，无法满足宿主默认压缩预算。', 'This model has less than 128K context and cannot support the Host’s default compaction budget.'],
             'models.test': ['测试模型', 'Test model'],
             'models.testHint': ['发送一次简短请求，检查模型是否可用，会消耗少量积分。', 'Sends one short request to check availability; uses a small amount of credit.'],
             'models.testSuccess': ['✓ 可用（{seconds}s）', '✓ Available ({seconds}s)'],
@@ -1747,6 +1751,7 @@ window.__ModuleLoader__.load({
                         setShowSecret(false);
                         setExpanded(false);
                         onResult({ kind: 'success', text: result.added ? t('pool.added') : t('pool.updated') });
+                        creditsChanged();
                         await onChanged();
                     }
                     else {
@@ -1796,6 +1801,7 @@ window.__ModuleLoader__.load({
                                 .replace('{updated}', result.updated)
                                 .replace('{skipped}', result.skipped),
                         });
+                        creditsChanged();
                         await onChanged();
                     }
                     else {
@@ -2264,7 +2270,10 @@ window.__ModuleLoader__.load({
                 setRowAction({ id: account.id, kind: 'remove' });
                 setRowNotice(null);
                 try {
-                    await postRoute('/accounts/remove', { id: account.id });
+                    const result = await postRoute('/accounts/remove', { id: account.id });
+                    if (!result.ok)
+                        throw new Error(result.error ?? t('common.retryHint'));
+                    creditsChanged();
                     report({ kind: 'success', text: t('pool.remove') });
                     await reload();
                 }
@@ -2449,19 +2458,22 @@ window.__ModuleLoader__.load({
          * selection changes separate from the live catalog refresh.
          */
         const CONTEXT_OPTIONS = [
-            [32768, '32K'], [65536, '64K'], [131072, '128K'], [204800, '200K'],
+            [131072, '128K'], [204800, '200K'],
             [262144, '256K'], [524288, '512K'], [1048576, '1M'], [2097152, '2M'],
         ];
         function modelContextLimit(model) {
             const limit = model.defaults?.context ?? model.context;
             return Number.isSafeInteger(limit) && limit >= 1024 ? limit : null;
         }
+        function modelContextMinimum(model) {
+            return model.minContextWindow ?? 131072;
+        }
         /** The same context choice is displayed, saved, and sent for a test. */
         function normalizeModelOverride(model, draft) {
             const override = { ...model.overrides, ...draft };
             const limit = modelContextLimit(model);
             if (override.context !== null && override.context !== undefined &&
-                (!Number.isSafeInteger(override.context) || override.context < 1024 || limit === null || override.context > limit)) {
+                (!Number.isSafeInteger(override.context) || override.context < modelContextMinimum(model) || limit === null || override.context > limit)) {
                 override.context = null;
             }
             return override;
@@ -2704,7 +2716,8 @@ window.__ModuleLoader__.load({
                 }
             }, [onRefresh]);
             const source = catalogSourceLabel(models.source);
-            return h('div', { className: 'dca-page dca-model-page' }, h('div', { className: 'dca-pool-card-head' }, h('div', null, h('h2', { className: 'dca-title' }, t('models.title'), dirty ? h('span', { className: 'dca-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dca-pool-actions-group' }, models.source !== 'gateway' ? h('span', { className: 'dca-pool-tag' }, source) : null, h('button', { type: 'button', className: 'dca-btn', disabled: busy !== null || selectedCount === 0, title: t('models.testHint'), onClick: () => runTests(list.filter(model => isEnabled(model.id)), true) }, t('cap.batch')), h('button', { type: 'button', className: 'dca-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dca-catalog-meta' }, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), h('p', { className: 'dca-hint' }, t('models.saveHint')), batch ? h('div', { className: 'dca-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running }, h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`), batch.running ? h('button', { type: 'button', className: 'dca-btn', onClick: stopTests }, t('cap.stop')) : null) : null, h(CatalogChanges, { changes: models.changes }), h('div', { className: 'dca-toolbar' }, h('input', {
+            const testableModels = list.filter(model => isEnabled(model.id) && (modelContextLimit(model) === null || modelContextLimit(model) >= modelContextMinimum(model)));
+            return h('div', { className: 'dca-page dca-model-page' }, h('div', { className: 'dca-pool-card-head' }, h('div', null, h('h2', { className: 'dca-title' }, t('models.title'), dirty ? h('span', { className: 'dca-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dca-pool-actions-group' }, models.source !== 'gateway' ? h('span', { className: 'dca-pool-tag' }, source) : null, h('button', { type: 'button', className: 'dca-btn', disabled: busy !== null || testableModels.length === 0, title: t('models.testHint'), onClick: () => runTests(testableModels, true) }, t('cap.batch')), h('button', { type: 'button', className: 'dca-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dca-catalog-meta' }, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), h('p', { className: 'dca-hint' }, t('models.saveHint')), batch ? h('div', { className: 'dca-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running }, h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`), batch.running ? h('button', { type: 'button', className: 'dca-btn', onClick: stopTests }, t('cap.stop')) : null) : null, h(CatalogChanges, { changes: models.changes }), h('p', { className: 'dca-hint' }, t('models.contextHint')), h('div', { className: 'dca-toolbar' }, h('input', {
                 type: 'search', className: 'dca-input dca-search', value: query,
                 placeholder: t('models.search'), 'aria-label': t('models.search'),
                 onChange: (event) => setQuery(event.target.value),
@@ -2726,8 +2739,9 @@ window.__ModuleLoader__.load({
                         const savedTestResult = testResults[model.id];
                         const testResult = savedTestResult?.configurationKey === modelTestConfigurationKey(model, override) ? savedTestResult : null;
                         const contextLimit = modelContextLimit(model);
-                        const contextChoices = new Map(CONTEXT_OPTIONS.filter(([value]) => contextLimit !== null && value <= contextLimit));
-                        if (contextLimit !== null) {
+                        const contextSupported = contextLimit === null || contextLimit >= modelContextMinimum(model);
+                        const contextChoices = new Map(CONTEXT_OPTIONS.filter(([value]) => contextLimit !== null && value >= modelContextMinimum(model) && value <= contextLimit));
+                        if (contextLimit !== null && contextSupported) {
                             if (!contextChoices.has(contextLimit))
                                 contextChoices.set(contextLimit, formatTokens(contextLimit));
                             if (typeof override.context === 'number' && !contextChoices.has(override.context)) {
@@ -2784,15 +2798,15 @@ window.__ModuleLoader__.load({
                             className: 'dca-effort-select',
                             value: override.context ?? '',
                             'aria-label': `${t('models.contextLength')} — ${model.name}`,
-                            disabled: busy !== null,
+                            disabled: busy !== null || !contextSupported,
                             onChange: (event) => setOverride(model.id, { context: event.target.value === '' ? null : Number(event.target.value) }),
                         }, h('option', { value: '' }, contextLimit === null ? t('models.contextDefault') : `${t('models.contextDefault')}（${formatTokens(contextLimit)}）`), ...contextOptions.map(([value, label]) => h('option', { key: value, value }, label)))), h('button', {
                             type: 'button', className: 'dca-btn dca-model-test',
                             'aria-label': `${t('models.test')} — ${model.name}`,
-                            title: t('models.testHint'),
-                            disabled: busy !== null,
+                            title: t(contextSupported ? 'models.testHint' : 'models.contextUnsupported'),
+                            disabled: busy !== null || !contextSupported,
                             onClick: () => runTests([model]),
-                        }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')), busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dca-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null), busy === `test:${model.id}` ? h('p', { className: 'dca-model-feedback dca-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
+                        }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')), busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dca-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null), !contextSupported ? h('p', { className: 'dca-hint' }, t('models.contextUnsupported')) : null, busy === `test:${model.id}` ? h('p', { className: 'dca-model-feedback dca-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
                             className: `dca-model-feedback dca-msg-${testResult.ok ? 'ok' : 'error'}`,
                             role: testResult.ok ? 'status' : 'alert',
                         }, modelTestSummary(testResult)) : null);
@@ -3214,7 +3228,7 @@ window.__ModuleLoader__.load({
                 const timer = setInterval(() => void load(), 5 * 60 * 1000);
                 // Claiming a bonus on the settings page changes the balance; without
                 // this the figure here would stay wrong until the next poll.
-                const unsubscribe = onCreditsChanged(() => { void load(); });
+                const unsubscribe = onCreditsChanged(load);
                 return () => {
                     clearInterval(timer);
                     unsubscribe();
@@ -3290,6 +3304,7 @@ window.__ModuleLoader__.load({
                     setAccountInfo((previous) => previous ? { ...previous, credit: null, creditCheckedAt: null, creditStale: false, creditIdentity: null, accountId: account.id, source: undefined,
                         pool: previous.pool ? { ...previous.pool, accounts: previous.pool.accounts.map((entry) => ({ ...entry, active: entry.id === account.id })) } : null,
                     } : previous);
+                    creditsChanged(load);
                     await load();
                     setActionNotice({ kind: 'success', text: t('pool.switched').replace('{account}', account.label) });
                 }

@@ -246,7 +246,7 @@ test('history failures do not replace a successful credential selection and last
   assert.equal(f.pool.lastSwitch?.toId, 'b')
 })
 
-const model = { id: 'm1', name: 'Fake Model', context: 100_000, maxOutput: 4_096, supportsImages: false, strengths: [] }
+const model = { id: 'm1', name: 'Fake Model', context: 131_072, maxOutput: 4_096, supportsImages: false, strengths: [] }
 type StreamBehavior = (ak: string, request: any) => AsyncGenerator<any>
 function integration(f: ReturnType<typeof fixture>, behavior: StreamBehavior) {
   const calls: Array<{ ak: string; request: any }> = [], heartbeats: Array<{ ak: string; state: string }> = []

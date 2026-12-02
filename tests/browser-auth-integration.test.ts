@@ -45,7 +45,7 @@ const sample = {
   securityToken: 'TEST_INTEGRATION_TEMP_SECURITY_TOKEN', refreshToken: 'TEST_INTEGRATION_REFRESH_TOKEN',
 }
 const initialSample = { ...sample }
-const upstream = { model_id: 'browser-integration-model', model_name: 'Browser integration model', enable: true, context_window: 65536, max_tokens: 8192 }
+const upstream = { model_id: 'browser-integration-model', model_name: 'Browser integration model', enable: true, context_window: 131072, max_tokens: 8192 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 let tokenMode: 'success' | 'failure' = 'success'
 let catalogMode: 'success' | 'failure' = 'success'

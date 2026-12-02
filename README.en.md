@@ -120,7 +120,7 @@ Your account selection is retained after a restart. Automatic rotation is off by
 - **Configure each model**: Adjust image and thinking switches, default reasoning level, and context length. Save to apply the changes in Harness.
 - **Check offers and test models**: View model multipliers and promotion labels. Send a short request to check availability and latency, individually or for all enabled models.
 
-Context length cannot exceed the model catalog's limit, and capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
+Context choices start at 128K and stay within each model's catalog limit to support the Host's default compaction budget. Older 32K/64K selections revert to the model default while retaining other capability settings. Capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
 
 ![Model configuration: search, filters, capability switches, reasoning levels, context lengths, and model tests](docs/assets/market-models.png)
 

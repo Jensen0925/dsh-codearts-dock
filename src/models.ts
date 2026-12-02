@@ -67,15 +67,17 @@ export const FALLBACK_MODELS = [
   { id: 'speed', name: '智速模式', context: 1048576, maxOutput: 32768, ratio: '0.18x', supportsImages: false, strengths: [] },
 ]
 
-/**
- * Clamp an advertised output cap to what the Host should reserve.
- * @param {number|undefined} fromGateway advertised value.
- * @param {number|undefined} fallback value to use when the gateway omits one.
- * @returns {number} the reported cap.
- */
-function clampMaxOutput(fromGateway, fallback) {
-  const base = fromGateway && fromGateway > 0 ? fromGateway : (fallback ?? MAX_OUTPUT_CAP)
-  return Math.min(base, MAX_OUTPUT_CAP)
+/** Untrusted upstream and persisted budgets must be positive safe integers. */
+const positiveInteger = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
+
+/** Normalize discovery, cached metadata, and selected contexts through one budget. */
+export function normalizeModelBudget<T extends { context?: unknown; maxOutput?: unknown }>(model: T, fallback?: { context?: unknown; maxOutput?: unknown }): (T & { context: number; maxOutput: number }) | undefined {
+  // A context must leave space for at least one output token at the quarter cap.
+  const validContext = (value: unknown): value is number => positiveInteger(value) && value >= 4
+  const context = validContext(model.context) ? model.context : validContext(fallback?.context) ? fallback.context : undefined
+  if (context === undefined) return undefined
+  const output = positiveInteger(model.maxOutput) ? model.maxOutput : positiveInteger(fallback?.maxOutput) ? fallback.maxOutput : MAX_OUTPUT_CAP
+  return { ...model, context, maxOutput: Math.min(output, MAX_OUTPUT_CAP, Math.floor(context / 4)) }
 }
 
 /**
@@ -118,15 +120,15 @@ export async function discoverModels(client) {
     )
     const promoMap = promosByModel(promoCandidates)
     const models = list
-      .filter((model) => model?.model_id && model.enable !== false)
+      .filter((model) => typeof model?.model_id === 'string' && model.model_id.trim() !== '' && model.enable !== false)
       .map((model) => {
         const variant = variants[model.model_id]
         const fallback = FALLBACK_MODELS.find((entry) => entry.id === model.model_id)
-        return {
+        return normalizeModelBudget({
           id: model.model_id,
-          name: model.model_name || model.model_id,
-          context: model.context_window ?? fallback?.context ?? 0,
-          maxOutput: clampMaxOutput(model.max_tokens, fallback?.maxOutput),
+          name: typeof model.model_name === 'string' && model.model_name.trim() !== '' ? model.model_name : model.model_id,
+          context: model.context_window,
+          maxOutput: model.max_tokens,
           ratio: model.credit?.[0]?.ratio_display,
           supportsImages: model.supports_images === true,
           strengths: Array.isArray(variant?.strengths) ? variant.strengths : [],
@@ -136,8 +138,13 @@ export async function discoverModels(client) {
           promotion: model.promotion ?? model.promo ?? model.promotion_text ?? model.promo_text,
           limitedTimeHalfPrice: model.limited_time_half_price === true || model.limitedTimeHalfPrice === true,
           promoCandidates: promoMap.get(model.model_id) ?? [],
-        }
+        }, fallback)
       })
+      .filter((model): model is NonNullable<typeof model> => model !== undefined)
+
+    if (models.length === 0 && list.some((model) => model?.enable !== false)) {
+      return { models: FALLBACK_MODELS, source: 'fallback', error: '网关未返回具有有效上下文长度的可用模型' }
+    }
 
     return { models, source: 'gateway', capabilitiesComplete }
   } catch (error) {

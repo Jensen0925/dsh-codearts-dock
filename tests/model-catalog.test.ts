@@ -1,8 +1,11 @@
 /** Catalog refreshes retain a good baseline and report stable metadata changes. */
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'vitest'
 import { Catalog } from '../src/catalog.ts'
-import { diffModels, discoverModels } from '../src/models.ts'
+import { diffModels, discoverModels, FALLBACK_MODELS } from '../src/models.ts'
 import { THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 
 const base = { id: 'm1', name: 'Model 1', context: 65536, maxOutput: 32768, supportsImages: true, strengths: ['high'], defaultStrength: 'high' }
@@ -94,4 +97,88 @@ test('initial discovery sets no change baseline and a later refresh keeps saved 
   assert.deepEqual(catalog.enabledIds, ['m1'])
   assert.deepEqual(catalog.overrides, { m1: { context: 32768 } })
   assert.deepEqual(catalog.visible().map(model => model.id), ['m1'])
+})
+
+test('discovery recovers known contexts without trusting malformed numeric metadata', async () => {
+  const known = FALLBACK_MODELS[0]
+  for (const context of [undefined, null, 0, -1, 1, 1.5, '1048576', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const result = await discoverModels(client(undefined, [{ ...upstream, model_id: known.id, context_window: context as number, max_tokens: 65536 }]))
+    assert.equal(result.source, 'gateway')
+    assert.equal(result.models[0].context, known.context, String(context))
+    assert.equal(result.models[0].maxOutput, 32768)
+  }
+  for (const maxOutput of [undefined, null, 0, -1, 0.5, '8192', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const result = await discoverModels(client(undefined, [{ ...upstream, context_window: 1048576, max_tokens: maxOutput as number }]))
+    assert.equal(result.models[0].maxOutput, 32768, String(maxOutput))
+  }
+})
+
+test('valid small upstream contexts keep their real capacity and reserve conversation space by default', async () => {
+  const result = await discoverModels(client(undefined, [{ ...upstream, context_window: 32768, max_tokens: 65536 }]))
+  assert.equal(result.models[0].context, 32768, 'a real smaller window must not be replaced with a larger fallback')
+  assert.equal(result.models[0].maxOutput, 8192)
+  const catalog = new Catalog()
+  const raw = { ...base, context: 32768, maxOutput: 65536 }
+  assert.equal(catalog.effective(raw).maxOutput, 8192, 'default models use the same cap as overridden ones')
+  catalog.configure({ overrides: { m1: { context: 32768 } } })
+  assert.equal(catalog.effective(raw).maxOutput, 8192)
+  assert.equal(raw.maxOutput, 65536, 'normalization does not modify the upstream entry')
+})
+
+test('unknown models without a confirmed context cannot replace a usable live catalog', async () => {
+  const invalid = { ...upstream, model_id: 'unknown-context', context_window: 0 }
+  const mixed = await discoverModels(client(undefined, [upstream, invalid]))
+  assert.equal(mixed.source, 'gateway')
+  assert.deepEqual(mixed.models.map(model => model.id), ['m1'])
+  const catalog = new Catalog()
+  await catalog.refresh(client())
+  const previous = structuredClone(catalog.models())
+  const result = await catalog.refresh(client(undefined, [invalid]))
+  assert.equal(result.source, 'gateway', 'the previous good source remains active')
+  assert.ok(result.error)
+  assert.equal(result.changed, false)
+  assert.deepEqual(catalog.models(), previous)
+})
+
+test('an explicitly disabled upstream roster remains an authoritative empty catalog', async () => {
+  const disabled = { ...upstream, enable: false }
+  const result = await discoverModels(client(undefined, [disabled]))
+  assert.equal(result.source, 'gateway')
+  assert.deepEqual(result.models, [])
+  assert.equal(result.error, undefined)
+})
+
+test('cached catalogs reject incomplete entries and normalize legacy output reservations', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'codearts-catalog-budget-'))
+  const path = join(directory, 'catalog.json')
+  try {
+    const incomplete: unknown[] = [
+      { id: base.id },
+      { ...base, name: '' },
+      { ...base, context: undefined },
+      { ...base, context: '65536' },
+      { ...base, maxOutput: undefined },
+      { ...base, supportsImages: undefined },
+      { ...base, strengths: undefined },
+    ]
+    for (const entry of incomplete) {
+      writeFileSync(path, JSON.stringify({ models: [entry] }))
+      const catalog = new Catalog()
+      const previous = catalog.models()
+      assert.equal(catalog.loadPersisted(path), false, JSON.stringify(entry))
+      assert.equal(catalog.models(), previous)
+    }
+    const legacy = { ...base, context: 1048576, maxOutput: 65536, busyLevel: 'congested', promotion: { raw: 'retained' } }
+    writeFileSync(path, JSON.stringify({ models: [legacy] }))
+    const catalog = new Catalog()
+    assert.equal(catalog.loadPersisted(path), true)
+    assert.equal(catalog.find(base.id)?.maxOutput, 32768)
+    assert.equal(catalog.find(base.id)?.context, legacy.context)
+    assert.deepEqual(catalog.find(base.id)?.promotion, legacy.promotion)
+    assert.ok(!Object.hasOwn(catalog.find(base.id)!, 'busyLevel'))
+
+    writeFileSync(path, JSON.stringify({ models: [{ ...legacy, context: 32768 }] }))
+    assert.equal(catalog.loadPersisted(path), true)
+    assert.equal(catalog.find(base.id)?.maxOutput, 8192, 'cache restore applies the same quarter-window budget')
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

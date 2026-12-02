@@ -190,6 +190,29 @@ test('an in-flight IAM resolution observes a manual switch even without invalida
   assert.deepEqual(iamKeys, [a.ak, b.ak])
 })
 
+test('environment credentials added during IAM resolution take priority over the pending account and its cache', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  globalThis.fetch = async (_input, init) => {
+    const ak = accessKey(init)
+    iamKeys.push(ak)
+    await gate
+    return temporary(ak)
+  }
+  const credentials = provider()
+  const pending = credentials.resolve()
+  await new Promise(setImmediate)
+  process.env[ENV_AK] = 'ENV_ADDED_WHILE_PENDING'
+  process.env[ENV_SK] = 'env-added-secret'
+  process.env[ENV_TOKEN] = 'env-added-token'
+  release()
+  const resolved = await pending
+  assert.equal(resolved.source, 'env')
+  assert.equal(resolved.key.ak, 'ENV_ADDED_WHILE_PENDING')
+  assert.equal((await credentials.resolve()).key.ak, 'ENV_ADDED_WHILE_PENDING')
+  assert.deepEqual(iamKeys, [a.ak])
+})
+
 test('rotating a saved secret replaces its cached credential', async () => {
   const credentials = provider()
   await credentials.resolve()

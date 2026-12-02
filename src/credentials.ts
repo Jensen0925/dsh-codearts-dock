@@ -396,7 +396,7 @@ export class CredentialProvider {
       // A settings change or manual switch can happen while IAM is pending.
       // Let that newer selection win for both this caller and the cache.
       if (generation !== this.generation) return this.resolve()
-      if (!this.#candidateStillAllowed(candidate)) {
+      if (!this.#candidateStillAllowed(candidate, candidates)) {
         this.invalidate()
         return this.resolve()
       }
@@ -480,11 +480,18 @@ export class CredentialProvider {
     }
   }
 
-  /** Recheck the selected account and secrets after pending IAM requests. */
-  #candidateStillAllowed(candidate: CredentialCandidate): boolean {
-    return listCandidates().some((entry) => entry.source === candidate.source &&
-      entry.accountId === candidate.accountId && entry.key.ak === candidate.key.ak &&
-      entry.key.sk === candidate.key.sk && entry.key.securityToken === candidate.key.securityToken)
+  /** Recheck the chosen credentials and every higher-priority source after IAM. */
+  #candidateStillAllowed(candidate: CredentialCandidate, candidates: CredentialCandidate[]): boolean {
+    const current = listCandidates()
+    const index = candidates.indexOf(candidate)
+    // A new or rotated higher-priority source must get its own verification,
+    // even when the lower-priority account we just resolved still exists.
+    return candidates.slice(0, index + 1).every((expected, position) => {
+      const entry = current[position]
+      return entry && entry.source === expected.source && entry.accountId === expected.accountId &&
+        entry.key.ak === expected.key.ak && entry.key.sk === expected.key.sk &&
+        entry.key.securityToken === expected.key.securityToken && entry.key.expiresAt === expected.key.expiresAt
+    })
   }
 
   /** Stop the renewal timer; call when the plugin unloads. */

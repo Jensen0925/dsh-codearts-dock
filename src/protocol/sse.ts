@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { readProviderFailure } from '../provider-errors.js'
+
 /**
  * Server-sent-event parsing for the 码道 chat stream.
  *
@@ -17,6 +19,8 @@
  * @property {string} [finish] finish reason.
  * @property {{inputTokens: number, outputTokens: number, totalTokens: number}} [usage] usage.
  * @property {string} [error] upstream error text.
+ * @property {string} [errorCode] original upstream error code.
+ * @property {string} [errorType] original upstream error type.
  * @property {boolean} [done] the `[DONE]` sentinel was seen.
  */
 
@@ -67,9 +71,7 @@ export function parseStreamEvent(data) {
 
   // An upstream failure can arrive as a normal-looking frame.
   if (obj.error) {
-    const error = obj.error
-    out.error = typeof error === 'string' ? error : (error.message ?? JSON.stringify(error))
-    return out
+    return errorEvent(obj)
   }
 
   // ── OpenAI chat-completions chunk ────────────────────────────────────────
@@ -112,8 +114,7 @@ export function parseStreamEvent(data) {
     return out
   }
   if (type === 'error') {
-    out.error = obj.error ?? obj.message ?? 'upstream stream error'
-    return out
+    return errorEvent(obj)
   }
   if (type === 'message.part.updated') {
     const part = obj.part ?? obj.properties?.part ?? {}
@@ -123,6 +124,16 @@ export function parseStreamEvent(data) {
   }
 
   return out
+}
+
+/** Keep provider codes separate from the message used for diagnostics. */
+function errorEvent(value) {
+  const failure = readProviderFailure(value)
+  return {
+    error: failure.message || 'upstream stream error',
+    ...(failure.code === undefined ? {} : { errorCode: failure.code }),
+    ...(failure.type === undefined ? {} : { errorType: failure.type }),
+  }
 }
 
 /** Normalise a usage object, accepting both snake_case and camelCase. */

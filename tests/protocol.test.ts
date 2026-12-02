@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createHash, createHmac } from 'node:crypto'
+import { createECDH, createHash, createHmac } from 'node:crypto'
 import { canonicalUri, formatSdkDate, signRequest } from '../src/protocol/sign.ts'
 import { deriveSessionKey, deriveRequestEnvelope, openChunk } from '../src/protocol/crypto.ts'
 import { parseStreamEvent, splitSseEvents } from '../src/protocol/sse.ts'
@@ -20,6 +20,8 @@ type ParsedEvent = {
   finish?: string;
   usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
   error?: string;
+  errorCode?: string;
+  errorType?: string;
   done?: boolean;
 }
 
@@ -285,6 +287,57 @@ check('a gateway that never sends response headers times out as a retryable fail
   })
 })
 
+check('a stalled HTTP error response body times out as a retryable transport failure', async () => {
+  let transportSignal: AbortSignal | undefined
+  const client: any = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    streamIdleTimeoutMs: 10,
+    fetch: async (_url, options) => {
+      transportSignal = options!.signal as AbortSignal
+      return { ok: false, status: 400, text: () => new Promise(() => {}) } as Response
+    },
+  })
+  client.sessionKey = { keyId: 'test-key', key: Buffer.alloc(16), expiresAt: Date.now() + 3_600_000 }
+  await assert.rejects(async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [] })) {}
+  }, error => error instanceof GatewayError && /错误响应超时/.test(error.message) && error.code === 'REQUEST_FAILED' && error.retryable)
+  assert.equal(transportSignal?.aborted, true)
+})
+
+check('cancelling while an HTTP error response body stalls rejects promptly as an abort', async () => {
+  const controller = new AbortController()
+  let reading!: () => void
+  const started = new Promise<void>(resolve => { reading = resolve })
+  const client: any = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    fetch: async () => ({
+      ok: false, status: 400,
+      text: () => { reading(); return new Promise(() => {}) },
+    }) as Response,
+  })
+  client.sessionKey = { keyId: 'test-key', key: Buffer.alloc(16), expiresAt: Date.now() + 3_600_000 }
+  const pending = (async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [], signal: controller.signal })) {}
+  })()
+  await started
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+})
+
+check('an unreadable HTTP error response body preserves the received status', async () => {
+  const client: any = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    fetch: async () => ({
+      ok: false, status: 403,
+      text: async () => { throw new TypeError('socket reset') },
+    }) as unknown as Response,
+  })
+  client.sessionKey = { keyId: 'test-key', key: Buffer.alloc(16), expiresAt: Date.now() + 3_600_000 }
+  await assert.rejects(async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [] })) {}
+  }, error => error instanceof GatewayError && error.status === 403 && /HTTP 403/.test(error.message))
+})
+
 check('a complete final finish frame without a blank-line delimiter is still parsed', async () => {
   const received: ParsedEvent[] = []
   const payload = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
@@ -309,4 +362,211 @@ check('an abort while waiting for the next body chunk cancels promptly', async (
   })
   setTimeout(() => controller.abort(), 5)
   await assert.rejects(pending, { name: 'AbortError' })
+})
+
+check('a stalled key exchange times out, aborts transport, and allows a later negotiation', async () => {
+  const server = createECDH('prime256v1')
+  const serverPublicKey = server.generateKeys().toString('base64')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let requests = 0
+  const signals: AbortSignal[] = []
+  const client: any = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    streamIdleTimeoutMs: 10,
+    fetch: async (_url, options) => {
+      requests++
+      signals.push(options!.signal as AbortSignal)
+      if (requests === 1) {
+        await gate
+        return new Response(JSON.stringify({ serverPublicKey, keyId: 'late-key', expiresIn: 3600 }))
+      }
+      return new Promise(() => {})
+    },
+  })
+  const collect = async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [] })) {}
+  }
+  const isTimeout = (error: unknown) => error instanceof GatewayError && /协商超时/.test(error.message) && error.code === 'REQUEST_FAILED' && error.retryable
+  await assert.rejects(collect(), isTimeout)
+  assert.equal(client.negotiating, null)
+  assert.equal(signals[0]?.aborted, true)
+  await assert.rejects(collect(), isTimeout)
+  assert.equal(requests, 2, 'an expired negotiation cannot keep every later call pending')
+  release()
+  await new Promise(setImmediate)
+  assert.equal(client.sessionKey, null, 'a late result from a timed-out exchange cannot populate the key cache')
+})
+
+check('key-exchange transport aborts caused by timeout retain the retryable timeout error', async () => {
+  const client = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    streamIdleTimeoutMs: 10,
+    fetch: (_url, options) => new Promise((_resolve, reject) => {
+      options!.signal!.addEventListener('abort', () => {
+        reject(Object.assign(new Error('transport aborted'), { name: 'AbortError' }))
+      }, { once: true })
+    }),
+  })
+  await assert.rejects(async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [] })) {}
+  }, error => error instanceof GatewayError && error.code === 'REQUEST_FAILED' && error.retryable)
+})
+
+check('cancelling one stream during a shared key exchange does not cancel the other stream', async () => {
+  const controller = new AbortController()
+  const server = createECDH('prime256v1')
+  const serverPublicKey = server.generateKeys().toString('base64')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let exchanges = 0
+  let chats = 0
+  let exchangeSignal: AbortSignal | undefined
+  const client = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    fetch: async (url, options) => {
+      if (String(url).includes('key-exchange')) {
+        exchanges++
+        exchangeSignal = options!.signal as AbortSignal
+        await gate
+        return new Response(JSON.stringify({ serverPublicKey, keyId: 'shared-key', expiresIn: 3600 }))
+      }
+      chats++
+      return new Response('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+    },
+  })
+  const collect = async (signal?: AbortSignal) => {
+    const received: ParsedEvent[] = []
+    for await (const event of client.streamChat({ model: 'm', messages: [], signal })) received.push(event)
+    return received
+  }
+  const cancelled = collect(controller.signal)
+  const survivor = collect()
+  controller.abort()
+  try {
+    await assert.rejects(cancelled, { name: 'AbortError' })
+    assert.equal(exchangeSignal?.aborted, false, 'one caller cannot abort the shared transport')
+  } finally { release() }
+  const received = await survivor
+  assert.equal(received[0]?.finish, 'stop')
+  assert.equal(exchanges, 1)
+  assert.equal(chats, 1, 'only the surviving caller sends a model request')
+})
+
+check('a cancelled stream does not start a new key exchange', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  let requests = 0
+  const client = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    fetch: async () => { requests++; throw new Error('unexpected fetch') },
+  })
+  await assert.rejects(async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [], signal: controller.signal })) {}
+  }, { name: 'AbortError' })
+  assert.equal(requests, 0)
+})
+
+/** Exercise full HTTP/SSE handling without a key exchange or network request. */
+function errorResponseClient(body: string, status = 200) {
+  const client: any = new MadaoClient({
+    credentials: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' },
+    fetch: async () => new Response(body, { status }),
+  })
+  client.sessionKey = { keyId: 'test-key', key: Buffer.alloc(16), expiresAt: Date.now() + 3_600_000 }
+  return client as MadaoClient
+}
+
+async function rejectsGatewayRequest(client: MadaoClient, verify: (error: GatewayError) => void) {
+  await assert.rejects(async () => {
+    for await (const _event of client.streamChat({ model: 'm', messages: [] })) {}
+  }, error => {
+    assert.ok(error instanceof GatewayError)
+    verify(error)
+    return true
+  })
+}
+
+check('HTTP context errors use the Host recovery code and retain provider facts', async () => {
+  const body = JSON.stringify({ code: 400, message: 'Request failed', error: {
+    code: 'context_length_exceeded', type: 'invalid_request_error', message: 'Requested tokens exceed capacity',
+  } })
+  await rejectsGatewayRequest(errorResponseClient(body, 400), error => {
+    assert.equal(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.equal(error.providerCode, 'context_length_exceeded')
+    assert.equal(error.providerType, 'invalid_request_error')
+    assert.equal(error.status, 400)
+    assert.match(error.message, /Requested tokens exceed capacity/)
+    assert.match(error.message, /code context_length_exceeded, type invalid_request_error/)
+  })
+})
+
+check('long plaintext HTTP error JSON is parsed before diagnostics are shortened', async () => {
+  const body = JSON.stringify({ trace: 'x'.repeat(600), error: {
+    message: 'Input does not fit', code: 'context_length_exceeded', type: 'invalid_request_error',
+  } })
+  assert.ok(body.indexOf('context_length_exceeded') > 300)
+  await rejectsGatewayRequest(errorResponseClient(body, 400), error => {
+    assert.equal(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.equal(error.providerCode, 'context_length_exceeded')
+    assert.equal(error.providerType, 'invalid_request_error')
+    assert.match(error.message, /Input does not fit$/)
+    assert.doesNotMatch(error.message, /trace|xxx/)
+  })
+})
+
+check('context wording beyond the diagnostic limit still classifies the complete HTTP error', async () => {
+  const message = 'More diagnostics. '.repeat(30) + 'The maximum context length is 128000 tokens.'
+  await rejectsGatewayRequest(errorResponseClient(JSON.stringify({ message }), 400), error => {
+    assert.equal(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.equal(error.message, `码道网关返回 HTTP 400：${message.slice(0, 300)}`)
+  })
+})
+
+check('SSE context codes and types survive parsing and trigger Host recovery', async () => {
+  const cases = [
+    { error: { code: 'CONTEXT_WINDOW_EXCEEDED', type: 'invalid_request_error', message: 'Too much input' } },
+    { error: { type: 'context_length_exceeded', message: 'Too much input' } },
+    { type: 'error', code: 'context_length_exceeded', message: 'Too much input' },
+  ]
+  for (const frame of cases) {
+    const nested = 'error' in frame ? frame.error : frame
+    assert.ok(nested)
+    const parsed = parse(JSON.stringify(frame))
+    assert.equal(parsed.error, 'Too much input')
+    assert.equal(parsed.errorCode, 'code' in nested ? nested.code : undefined)
+    assert.equal(parsed.errorType, nested.type === 'error' ? undefined : nested.type)
+    for (const delimiter of ['\n\n', '']) {
+      await rejectsGatewayRequest(errorResponseClient(`data: ${JSON.stringify(frame)}${delimiter}`), error => {
+        assert.equal(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+        assert.equal(error.providerCode, parsed.errorCode)
+        assert.equal(error.providerType, parsed.errorType)
+        assert.match(error.message, /Too much input/)
+      })
+    }
+  }
+})
+
+check('SSE explicit context wording also uses the Host recovery code', async () => {
+  const body = 'data: {"error":{"message":"This model maximum context length is 128000 tokens."}}\n\n'
+  await rejectsGatewayRequest(errorResponseClient(body), error => {
+    assert.equal(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.match(error.message, /maximum context length/)
+  })
+})
+
+check('generic request-size and unknown errors are not classified as model context overflow', async () => {
+  const cases = [
+    { status: 413, body: 'Request Entity Too Large', code: undefined },
+    { status: 400, body: JSON.stringify({ code: 'INVALID_REQUEST', message: 'Unknown model' }), code: 'INVALID_REQUEST' },
+    { status: 400, body: JSON.stringify({ message: 'Request exceeds the allowed byte limit' }), code: undefined },
+    { status: 200, body: 'data: {"error":{"code":"BAD_SCHEMA","message":"Tool parameters invalid"}}\n\n', code: 'BAD_SCHEMA' },
+  ]
+  for (const item of cases) {
+    await rejectsGatewayRequest(errorResponseClient(item.body, item.status), error => {
+      assert.equal(error.code, item.code)
+      assert.notEqual(error.code, 'CONTEXT_WINDOW_EXCEEDED')
+      if (item.status !== 200) assert.equal(error.status, item.status)
+    })
+  }
 })

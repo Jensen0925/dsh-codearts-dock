@@ -19,6 +19,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { CredentialProvider, CredentialError } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
+import { MIN_CONTEXT_WINDOW } from './context-budget.js'
 import { MadaoClient, GatewayError, MODELS_PATH } from './gateway.js'
 import { BrowserAuthorization, ProbeError } from './browser-auth.js'
 import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.js'
@@ -72,7 +73,7 @@ import {
 } from './checkin.js'
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
-import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection } from './preferences.js'
+import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection, normalizeSavedModelOverrides } from './preferences.js'
 import { registerFeatureRoutes, applyPreferences, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
 import { accountHealth } from './health.js'
 import { ACTIVITY_LIMIT, createActivityStore } from './activity.js'
@@ -189,6 +190,7 @@ export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
   // Restore before timers and adapters start; preferences never include credentials.
   try { Object.assign(settings, validatePreferences(readPreferences())) } catch {}
+  settings.modelOverrides = normalizeSavedModelOverrides(settings.modelOverrides)
   const restoredPool = reconcileAccountPool(settings)
   if (restoredPool) {
     Object.assign(settings, restoredPool)
@@ -310,7 +312,7 @@ export function apply(ctx, config = {}) {
       () =>
         ctx.llm.registerModelDiscovery(settingsNs, async () => {
           if (catalog.source !== 'gateway') return []
-          return catalog.models().map((model) => ({
+          return catalog.models().filter(model => model.context >= MIN_CONTEXT_WINDOW).map((model) => ({
             id: model.id,
             name: model.ratio ? `${model.name} · ${model.ratio}` : model.name,
             contextWindow: model.context,
@@ -718,7 +720,7 @@ async function buildModels(deps) {
   // Effective models, not the raw roster: `defaultStrength` here is what the
   // ADAPTER will use, so a page that reported the upstream value would show one
   // thing and send another.
-  const all = deps.catalog.models().map((model) => deps.catalog.effective(model))
+  const all = deps.catalog.models().map((model) => deps.catalog.effective(model)).filter(Boolean)
   const overrides = deps.settings.modelOverrides ?? {}
   const selectionIsDefault = deps.settings.enabledModelIds === null
   return {
@@ -737,6 +739,7 @@ async function buildModels(deps) {
       name: model.name,
       context: model.context,
       maxOutput: model.maxOutput,
+      minContextWindow: MIN_CONTEXT_WINDOW,
       defaults: {
         context: deps.catalog.find(model.id)?.context,
       },
@@ -1128,6 +1131,7 @@ async function handleModelTest(req, deps) {
   const body = await readJsonBody(req)
   const model = typeof body.modelId === 'string' ? deps.catalog.find(body.modelId) : undefined
   if (!model) throw new HttpError(400, '请选择目录中的模型进行测试')
+  if (model.context < MIN_CONTEXT_WINDOW) throw new InputError('该模型的上下文不足 128K，无法满足当前宿主默认压缩预算，请选择更大上下文的模型')
   if (body.overrides !== undefined && (body.overrides === null || typeof body.overrides !== 'object' || Array.isArray(body.overrides))) {
     throw new InputError('模型覆盖配置格式不正确')
   }
@@ -1338,7 +1342,7 @@ async function handleTest(deps) {
 async function handleRefresh(deps) {
   const result = await deps.refresh()
   return {
-    ok: result.source === 'gateway',
+    ok: result.source === 'gateway' && !result.error,
     source: result.source,
     models: deps.catalog.models().length,
     error: result.error ?? null,

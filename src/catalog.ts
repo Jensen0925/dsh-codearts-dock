@@ -10,9 +10,10 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { discoverModels, FALLBACK_MODELS, diffModels } from './models.js'
+import { discoverModels, FALLBACK_MODELS, diffModels, normalizeModelBudget } from './models.js'
 import { errorMessage } from './errors.js'
 import { InputError } from './preferences.js'
+import { MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
 
 type ModelInfo = {
   id: string
@@ -40,6 +41,9 @@ const contextLimit = (model) => Number.isSafeInteger(model?.context) && model.co
 export function validateContextOverrides(catalog, overrides: Record<string, ModelOverride>) {
   for (const [id, override] of Object.entries(overrides)) {
     if (override.context === undefined) continue
+    if (!Number.isSafeInteger(override.context) || override.context < MIN_CONTEXT_WINDOW || override.context > MAX_CONTEXT_WINDOW) {
+      throw new InputError('上下文长度至少需要 128K，以满足宿主默认压缩预算')
+    }
     const model = catalog.find(id)
     const limit = contextLimit(model)
     if (limit !== undefined && override.context > limit) throw new InputError(`${model.name}：上下文长度不能超过模型上限 ${limit}`)
@@ -89,9 +93,15 @@ export class Catalog {
       // Only accept a shape the rest of the plugin can actually use: a partial
       // file must not replace a working catalog with something unreadable.
       if (models.length === 0) return false
-      if (!models.every((model) => typeof model?.id === 'string' && model.id !== '')) return false
+      if (!models.every((model) => typeof model?.id === 'string' && model.id.trim() !== ''
+        && typeof model.name === 'string' && model.name.trim() !== ''
+        && Object.hasOwn(model, 'context') && Object.hasOwn(model, 'maxOutput')
+        && typeof model.supportsImages === 'boolean'
+        && Array.isArray(model.strengths) && model.strengths.every((value) => typeof value === 'string'))) return false
       // Older catalog files may contain the removed model congestion field.
-      this.current = models.map(({ busyLevel: _busyLevel, ...model }) => model)
+      const normalized = models.map(({ busyLevel: _busyLevel, ...model }) => normalizeModelBudget(model, FALLBACK_MODELS.find((entry) => entry.id === model.id)))
+      if (normalized.some((model) => model === undefined)) return false
+      this.current = normalized as ModelInfo[]
       this.source = 'cache'
       this.refreshedAt = typeof saved.refreshedAt === 'number' ? saved.refreshedAt : undefined
       this.#notify()
@@ -167,19 +177,17 @@ export class Catalog {
   /** One model after capability and context overrides have been applied. */
   effective(model) {
     if (!model) return model
-    const override = this.overrides?.[model.id]
-    if (!override) return model
+    const override = this.overrides?.[model.id] ?? {}
     const requestedContext = override.context
-    const hasContextOverride = typeof requestedContext === 'number' && Number.isInteger(requestedContext) && requestedContext >= 1024 && requestedContext <= 2097152
+    const hasContextOverride = typeof requestedContext === 'number' && Number.isInteger(requestedContext) && requestedContext >= MIN_CONTEXT_WINDOW && requestedContext <= MAX_CONTEXT_WINDOW
     const limit = contextLimit(model)
     const context = hasContextOverride
       ? (limit === undefined ? requestedContext : Math.min(requestedContext, limit))
       : model.context
+    const normalized = normalizeModelBudget({ ...model, context })
+    if (!normalized) return undefined
     return {
-      ...model,
-      context,
-      // Reserve conversation space when a smaller context is selected.
-      maxOutput: hasContextOverride ? Math.min(model.maxOutput, Math.floor(context / 4)) : model.maxOutput,
+      ...normalized,
       supportsImages: typeof override.images === 'boolean' ? override.images : model.supportsImages,
       allowOff: typeof override.allowOff === 'boolean' ? override.allowOff : model.allowOff,
       // Only honour a level the model actually offers: a stale or hand-edited

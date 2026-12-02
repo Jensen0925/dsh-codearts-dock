@@ -562,7 +562,7 @@ export function parseImport(text: string) {
   const header = lines[0].toLowerCase()
   if (header.includes('access key') || header.includes('secret') || header.includes('ak')) {
     const cells = splitLine(lines[0]).map((cell) => cell.toLowerCase())
-    const akAt = cells.findIndex((cell) => cell.includes('access key') || cell === 'ak')
+    const akAt = cells.findIndex((cell) => cell === 'ak' || cell.includes('access key') && !cell.includes('secret'))
     const skAt = cells.findIndex((cell) => cell.includes('secret') || cell === 'sk')
     if (akAt >= 0 && skAt >= 0) {
       akIndex = akAt

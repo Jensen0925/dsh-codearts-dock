@@ -17,6 +17,7 @@ const { readPreferences } = await import('../src/preferences.ts')
 const plugin = await import('../src/index.ts')
 const upstream = { model_id: 'test-model', model_name: 'Test Model', context_window: 1048576, max_tokens: 65536, enable: true }
 let mode = 'success'
+let catalogFailure = false
 let streamUsage: { inputTokens: number; outputTokens: number; totalTokens: number } | undefined
 const gatewayGetPaths: string[] = []
 const catalogPostPaths: string[] = []
@@ -29,6 +30,7 @@ vi.spyOn(CredentialProvider.prototype, 'resolve').mockImplementation(async () =>
 })
 vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async (path) => {
   gatewayGetPaths.push(path)
+  if (catalogFailure && path.includes('/model/builtin')) throw new Error('目录暂时不可用')
   return path.includes('/model/builtin') ? { builtinModels: [upstream] } : {}
 })
 vi.spyOn(MadaoClient.prototype, 'postJson').mockImplementation(async (path) => {
@@ -91,18 +93,54 @@ test('catalog refresh skips model congestion probes and omits their response fie
   assert.deepEqual([...new Set(catalogPostPaths)], [THINKING_VARIANTS_PATH])
 })
 
+test('a failed catalog reload reports failure while preserving the last live models', async () => {
+  assert.equal((await request('/refresh')).body.ok, true)
+  const before = (await request('/models')).body
+  catalogFailure = true
+  try {
+    const result = await request('/refresh')
+    assert.equal(result.body.ok, false)
+    assert.equal(result.body.source, 'gateway')
+    assert.match(result.body.error, /目录暂时不可用/)
+    const after = (await request('/models')).body
+    assert.deepEqual(after.models, before.models)
+    assert.equal(after.refreshedAt, before.refreshedAt)
+  } finally {
+    catalogFailure = false
+    await request('/refresh')
+  }
+})
+
 test('draft model tests use the requested values without saving or enabling a model', async () => {
   const before = readPreferences()
-  const result = await request('/models/test', { modelId: 'test-model', overrides: { context: 32768 } })
+  const result = await request('/models/test', { modelId: 'test-model', overrides: { context: 131072 } })
   assert.equal(result.body.ok, true)
   assert.ok(result.body.elapsedMs >= 0)
   assert.equal(result.body.credit, null)
   assert.equal(sent.at(-1)?.model, 'test-model')
-  assert.equal(sent.at(-1)?.maxTokens, 8192, 'a 32K context leaves room for the prompt')
+  assert.equal(sent.at(-1)?.maxTokens, 32768, 'a 128K context supports the Host compaction reserve')
   assert.equal(sent.at(-1)?.reasoningEffort, 'high', 'missing upstream defaults use the first supported reasoning level')
   assert.match(testSessions.at(-1)!, /^codearts-test-/)
   assert.deepEqual(readPreferences(), before)
   assert.deepEqual(heartbeats.slice(-2), ['busy', 'idle'])
+})
+
+test('small contexts are rejected consistently before saving or making model test requests', async () => {
+  const before = readPreferences()
+  const requestCount = sent.length
+  for (const context of [32768, 65536, 104025, 131071]) {
+    for (const [path, body] of [
+      ['/models/select', { enabledIds: null, overrides: { 'test-model': { context } } }],
+      ['/preferences/save', { modelOverrides: { 'test-model': { context } } }],
+      ['/models/test', { modelId: 'test-model', overrides: { context } }],
+    ] as const) {
+      const result = await request(path, body)
+      assert.equal(result.status, 400, `${path}: ${context}`)
+      assert.match(result.body.error, /128K/)
+    }
+  }
+  assert.equal(sent.length, requestCount)
+  assert.deepEqual(readPreferences(), before)
 })
 
 test.each([

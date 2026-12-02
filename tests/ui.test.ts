@@ -1038,7 +1038,7 @@ test('activity loads on demand, filters, retries without losing history, and con
   assert.equal(button('清空记录').props.disabled, true)
 })
 
-const modelContextFixture = (context?: number, contextLimit = 131072) => ({
+const modelContextFixture = (context?: number, contextLimit = 524288) => ({
   ...initialModels,
   models: initialModels.models.map((model) => ({
     ...model,
@@ -1049,7 +1049,7 @@ const modelContextFixture = (context?: number, contextLimit = 131072) => ({
   })),
 })
 
-async function modelContextHarness(context?: number, contextLimit = 131072) {
+async function modelContextHarness(context?: number, contextLimit = 524288) {
   const app = harness()
   await app.settle('/models', modelContextFixture(context, contextLimit))
   app.one((node) => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
@@ -1075,24 +1075,24 @@ test('model context choices preserve existing values, save selections, and resto
   const { app, select, button, change, save } = await modelContextHarness(202752, 524288)
   assert.equal(Number(select().props.value), 202752, 'a saved non-preset context remains selectable')
   const choices = app.findAll((node) => node.type === 'option', select()).map((node) => String(node.props.value))
-  for (const value of ['', '32768', '65536', '131072', '204800', '262144', '524288', '202752']) {
+  for (const value of ['', '131072', '204800', '262144', '524288', '202752']) {
     assert.ok(choices.includes(value), `context choice ${value || 'default'} is available`)
   }
-  change('32768')
+  change('131072')
   assert.equal(app.writes.length, 0, 'selecting a context only changes the local draft')
   assert.equal(button('保存模型配置').props.disabled, false)
-  await save(32768)
+  await save(131072)
   assert.deepEqual(latest(app.writes), {
     path: '/models/select',
     body: { enabledIds: null, overrides: {
-      reasoner: { images: true, allowOff: false, defaultStrength: 'max', context: 32768 },
+      reasoner: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 },
       coder: {},
     } },
   })
   assert.equal(button('保存模型配置').props.disabled, true, 'a successful reload clears the saved draft')
   const reloadedChoices = app.findAll((node) => node.type === 'option', select()).map((node) => String(node.props.value))
   assert.ok(reloadedChoices.includes('524288'), 'saving a lower context retains the upstream limit for subsequent choices')
-  assert.ok(reloadedChoices.includes('262144'), 'the saved 32K context does not hide larger valid choices')
+  assert.ok(reloadedChoices.includes('262144'), 'the saved 128K context does not hide larger valid choices')
 
   change('')
   assert.equal(select().props.value, '')
@@ -1107,7 +1107,7 @@ test('model context choices preserve existing values, save selections, and resto
 
 test('model tests use an unsaved context, expose progress and outcomes, and preserve the draft', async () => {
   const { app, select, button, testButton, change } = await modelContextHarness()
-  change('65536')
+  change('131072')
   // A model may be tested before it is offered in the conversation picker.
   app.one((node) => node.type === 'input' && node.props['aria-label'] === 'Reasoner').props.onChange({ target: { checked: false } })
   app.render()
@@ -1121,7 +1121,7 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   assert.equal(testButton().props.disabled, true, 'the in-flight test cannot be submitted twice')
   assert.deepEqual(latest(app.writes), {
     path: '/models/test',
-    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 } },
+    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 } },
   })
   finishTest({ ok: true, elapsedMs: 124 })
   await testing
@@ -1129,7 +1129,7 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   assert.match(app.text(app.render()), /✓ 可用（0\.12s）/)
   assert.equal(app.findAll((node) => node.props['data-capability-key'] || node.props.className?.startsWith('dca-test')).length, 0, 'capability details are not rendered')
   assert.doesNotMatch(app.text(app.render()), /逐项测试模型能力|文本回复|图片理解|工具结果回传|重新测试/)
-  assert.equal(Number(select().props.value), 65536)
+  assert.equal(Number(select().props.value), 131072)
   assert.equal(button('保存模型配置').props.disabled, false, 'testing leaves the local changes unsaved')
   assert.ok(!app.writes.some((entry) => entry.path === '/models/select'), 'testing never saves model settings')
   assert.ok(!app.pending.some((entry) => entry.path === '/models'), 'testing does not reload and replace the draft')
@@ -1139,7 +1139,7 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   app.render()
   assert.match(app.text(app.render()), /✗ 不可用（0\.06s）.*MODEL_UNAVAILABLE/)
   assert.doesNotMatch(app.text(app.render()), /项通过|测试成功/)
-  assert.equal(Number(select().props.value), 65536, 'a rejected test preserves the selected context')
+  assert.equal(Number(select().props.value), 131072, 'a rejected test preserves the selected context')
   assert.equal(testButton().props.disabled, false, 'a failed test can be retried')
 })
 
@@ -1147,10 +1147,10 @@ test('model context options respect each upstream limit and include its exact va
   const app = harness()
   const limits = [202752, 524288, 1048576, 2097152]
   const expected = [
-    ['', '32768', '65536', '131072', '202752'],
-    ['', '32768', '65536', '131072', '204800', '262144', '524288'],
-    ['', '32768', '65536', '131072', '204800', '262144', '524288', '1048576'],
-    ['', '32768', '65536', '131072', '204800', '262144', '524288', '1048576', '2097152'],
+    ['', '131072', '202752'],
+    ['', '131072', '204800', '262144', '524288'],
+    ['', '131072', '204800', '262144', '524288', '1048576'],
+    ['', '131072', '204800', '262144', '524288', '1048576', '2097152'],
   ]
   await app.settle('/models', { ...initialModels, models: limits.map((limit) => ({
     id: `limit-${limit}`, name: `Limit ${limit}`, strengths: [], supportsImages: false,
@@ -1163,6 +1163,31 @@ test('model context options respect each upstream limit and include its exact va
     const choices = app.findAll((node) => node.type === 'option', select).map((node) => String(node.props.value))
     assert.deepEqual(choices, expected[index], `only supported choices are offered for the ${limit}-token model`)
   })
+})
+
+test('legacy small context selections restore the default and never reappear in choices or requests', async () => {
+  for (const context of [32768, 65536]) {
+    const { app, select, button, testButton } = await modelContextHarness(context)
+    assert.equal(select().props.value, '')
+    const choices = app.findAll(node => node.type === 'option', select()).map(node => Number(node.props.value))
+    assert.ok(!choices.includes(32768) && !choices.includes(65536))
+    app.postResponses.set('/models/test', { ok: true, elapsedMs: 10 })
+    await testButton().props.onClick()
+    assert.equal(latest(app.writes).body.overrides.context, null)
+    const saving = button('保存模型配置').props.onClick()
+    await new Promise(setImmediate)
+    await app.settle('/models', modelContextFixture())
+    await saving
+    assert.equal(latest(app.writes).body.overrides.reasoner.context, null)
+    assert.equal(latest(app.writes).body.overrides.reasoner.images, true)
+  }
+})
+
+test('models whose real context is too small explain why availability tests are disabled', async () => {
+  const { app, select, testButton } = await modelContextHarness(undefined, 65536)
+  assert.equal(select().props.disabled, true)
+  assert.equal(testButton().props.disabled, true)
+  assert.match(app.text(app.render()), /该模型上下文不足 128K/)
 })
 
 test('outdated context overrides above the upstream limit render as default and are cleared in requests', async () => {
@@ -1510,7 +1535,7 @@ test('availability tests send one plain request regardless of model capability s
 
 test('stopping an availability test aborts its request and ignores a late response', async () => {
   const { app, button, testButton, change, select } = await modelContextHarness()
-  change('65536')
+  change('131072')
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finish = resolve }))
   const testing = testButton().props.onClick()
@@ -1528,7 +1553,7 @@ test('stopping an availability test aborts its request and ignores a late respon
   app.render()
   assert.equal(app.findAll(node => node.props['aria-busy'] === true).length, 0)
   assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-model-feedback')).length, 0)
-  assert.equal(Number(select().props.value), 65536)
+  assert.equal(Number(select().props.value), 131072)
   assert.equal(button('保存模型配置').props.disabled, false)
 })
 
@@ -1561,11 +1586,11 @@ test('stopping a running model cancels it and lets another model be tested', asy
 
 test('catalog differences render inline while refresh preserves model selection and configuration drafts', async () => {
   const { app, button, change, select } = await modelContextHarness()
-  change('65536')
+  change('131072')
   const enabled = (name: string) => app.one((node) => node.type === 'input' && node.props['aria-label'] === name)
   enabled('Coder').props.onChange({ target: { checked: false } })
   app.render()
-  const newcomer = { id: 'new-model', name: 'New Model', strengths: [], supportsImages: false, overrides: null, ratio: '1x', context: 65536 }
+  const newcomer = { id: 'new-model', name: 'New Model', strengths: [], supportsImages: false, overrides: null, ratio: '1x', context: 131072 }
   const refreshed = {
     ...modelContextFixture(), source: 'gateway', enabledIds: ['reasoner', 'coder'],
     models: [...modelContextFixture().models.map((model) => model.id === 'reasoner' ? { ...model, ratio: '0.5x' } : model), newcomer],
@@ -1584,7 +1609,7 @@ test('catalog differences render inline while refresh preserves model selection 
   assert.equal(enabled('Reasoner').props.checked, true)
   assert.equal(enabled('Coder').props.checked, false)
   assert.equal(enabled('New Model').props.checked, false, 'a newly discovered model does not join an existing draft')
-  assert.equal(Number(select().props.value), 65536)
+  assert.equal(Number(select().props.value), 131072)
   assert.equal(button('保存模型配置').props.disabled, false)
   assert.equal(app.writes.length, 0, 'refresh never saves or discards the draft')
 })
@@ -1848,7 +1873,7 @@ test('updating browser account credentials opens browser authorization instead o
 
 test('a catalog capability change invalidates an in-flight test and ignores its former results', async () => {
   const { app, button, testButton, change, select } = await modelContextHarness()
-  change('65536')
+  change('131072')
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finish = resolve }))
   const testing = testButton().props.onClick()
@@ -1871,13 +1896,13 @@ test('a catalog capability change invalidates an in-flight test and ignores its 
   app.render()
   assert.equal(app.findAll((node) => node.props.className?.startsWith('dca-model-feedback')).length, 0, 'late results do not attach to the updated capability declaration')
   assert.doesNotMatch(app.text(app.render()), /项通过/)
-  assert.equal(Number(select().props.value), 65536, 'capability refresh preserves the unsaved context')
+  assert.equal(Number(select().props.value), 131072, 'capability refresh preserves the unsaved context')
   assert.equal(button('保存模型配置').props.disabled, false)
 })
 
 test('completed availability results follow the tested configuration and ignore transient catalog signals', async () => {
   const { app, button, testButton, change, select } = await modelContextHarness()
-  change('65536')
+  change('131072')
   app.postResponses.set('/models/test', (body) => ({ ok: true, elapsedMs: 20 }))
   await testButton().props.onClick()
   app.render()
@@ -1901,7 +1926,7 @@ test('completed availability results follow the tested configuration and ignore 
   app.render(); app.render()
   assert.equal(summaries().length, 0, 'a changed output capability removes the former completed summary')
   assert.doesNotMatch(app.text(app.render()), /项通过/)
-  assert.equal(Number(select().props.value), 65536)
+  assert.equal(Number(select().props.value), 131072)
   assert.equal(button('保存模型配置').props.disabled, false)
 })
 
@@ -1935,7 +1960,7 @@ test('enabled model tests run sequentially with draft snapshots and ignore searc
   app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
   app.render()
   const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
-  app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.onChange({ target: { value: '65536' } })
+  app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.onChange({ target: { value: '131072' } })
   app.render()
   app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: 'Reasoner' } })
   app.render()
@@ -1948,7 +1973,7 @@ test('enabled model tests run sequentially with draft snapshots and ignore searc
   app.render()
   const testWrites = () => app.writes.filter(write => write.path === '/models/test')
   assert.deepEqual(testWrites().map(write => write.body.modelId), ['reasoner'], 'only one model is in flight')
-  assert.equal(testWrites()[0].body.overrides.context, 65536, 'batch uses the current unsaved draft')
+  assert.equal(testWrites()[0].body.overrides.context, 131072, 'batch uses the current unsaved draft')
   assert.equal(button('测试启用模型').props.disabled, true)
   assert.equal(app.one(node => node.type === 'button' && node.props['aria-label'] === '测试模型 — Reasoner').props.disabled, true)
   assert.match(app.text(app.render()), /已测试 0\/2/)
@@ -1993,7 +2018,7 @@ test.each(['stop', 'draft', 'selection', 'catalog', 'unmount'])('enabled model t
   app.render()
   const request = latest(app.posted)
   if (cancel === 'stop') app.findAll(node => node.type === 'button' && app.text(node) === '停止测试')[0].props.onClick()
-  if (cancel === 'draft') change('65536')
+  if (cancel === 'draft') change('131072')
   if (cancel === 'selection') app.one(node => node.type === 'input' && node.props['aria-label'] === 'Coder').props.onChange({ target: { checked: false } })
   if (cancel === 'catalog') {
     app.intervals[0]()
@@ -2023,7 +2048,7 @@ test.each([
   const { app, button, testButton, change } = await modelContextHarness()
   const tab = id => app.one(node => node.props.role === 'tab' && node.props.id.endsWith(`-tab-${id}`))
 
-  change('65536')
+  change('131072')
   app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: 'Reasoner' } })
   app.render()
 
@@ -2034,7 +2059,7 @@ test.each([
   const request = latest(app.posted)
   assert.deepEqual(JSON.parse(request.options.body!), {
     modelId: 'reasoner',
-    overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 65536 },
+    overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 },
   }, 'the active request uses the current draft')
 
   tab('account').props.onClick()
@@ -2054,7 +2079,7 @@ test.each([
   tab('models').props.onClick()
   app.render()
   assert.equal(app.one(node => node.type === 'input' && node.props.type === 'search').props.value, 'Reasoner', 'search survives tab navigation')
-  assert.equal(app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.value, 65536, 'the unsaved draft survives tab navigation')
+  assert.equal(app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.value, 131072, 'the unsaved draft survives tab navigation')
   app.postResponses.set('/models/test', { ok: true, elapsedMs: 10 })
   await testButton().props.onClick()
   app.render()
@@ -2123,4 +2148,76 @@ test.each([0, 0.125, null, undefined, -1, '0'])('availability summaries show onl
   assert.equal(app.writes.length, 1)
   const page = app.one(node => node.props.className === 'dca-page dca-model-page')
   assert.doesNotMatch(app.text(page), /上游网关/)
+})
+
+async function startAccountMutation(app: ReturnType<typeof harness>, action: string, response: unknown) {
+  const button = (name: string) => app.one(node => node.type === 'button' && app.text(node) === name)
+  if (action === 'add') {
+    app.one(node => node.type === 'input' && node.props['aria-label'] === 'Access Key ID').props.onChange({ target: { value: 'OFFLINE_NEW_AK' } })
+    app.one(node => node.type === 'input' && node.props['aria-label'] === 'Secret Access Key').props.onChange({ target: { value: 'OFFLINE_NEW_SK' } })
+    app.render()
+    app.postResponses.set('/accounts/add', response)
+    app.one(node => node.type === 'form' && node.props.className === 'dca-form').props.onSubmit({ preventDefault() {} })
+  } else if (action === 'import') {
+    app.postResponses.set('/accounts/preview', { ok: true, total: 1, accounts: [{ index: 0, akMasked: 'OFF…AK' }] })
+    app.one(node => node.type === 'input' && node.props.type === 'file').props.onChange({ target: { value: 'accounts.csv', files: [{ text: async () => 'OFFLINE_NEW_AK,OFFLINE_NEW_SK' }] } })
+    await new Promise(setImmediate); app.render()
+    app.postResponses.set('/accounts/import', response)
+    button('导入 1 个').props.onClick()
+  } else {
+    app.postResponses.set('/accounts/remove', response)
+    const row = app.one(node => node.props.key === 'primary' && node.props.className?.startsWith('dca-pool-row'))
+    app.one(node => node.type === 'button' && app.text(node) === '移除', row).props.onClick()
+  }
+  await new Promise(setImmediate)
+}
+
+test.each(['add', 'import', 'remove'])('%s announces changed accounts before the settings reload, even when that reload fails', async (action) => {
+  const { app } = await routingHarness()
+  let reads = 0
+  app.exposed.module.__credits.onCreditsChanged(() => { reads += 1 })
+  await startAccountMutation(app, action, { ok: true, added: 1, updated: 0, skipped: 0 })
+  assert.equal(reads, 1, 'existing composer readers must refresh as soon as the account mutation succeeds')
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+  for (const path of ['/account', '/accounts', '/models', '/status']) await app.fail(path)
+  assert.equal(reads, 1, 'failed settings reads neither suppress nor repeat the account-change notification')
+  app.unmount()
+})
+
+test.each(['add', 'import', 'remove'])('a rejected %s keeps composer readers unchanged and exposes the failure', async (action) => {
+  const { app } = await routingHarness()
+  let reads = 0
+  app.exposed.module.__credits.onCreditsChanged(() => { reads += 1 })
+  await startAccountMutation(app, action, { ok: false, error: 'ACCOUNT_MUTATION_REJECTED' })
+  app.render()
+  assert.equal(reads, 0)
+  assert.equal(app.pending.length, 0, 'failed writes start no account reload')
+  assert.match(app.text(app.render()), /ACCOUNT_MUTATION_REJECTED/)
+  app.unmount()
+})
+
+test('a composer account switch notifies other readers once without duplicating its own reads', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts' } }) })
+  await app.settle('/account', { ok: true, accountId: 'primary', creditIdentity: 'primary-key', credit: { remain: 20 } })
+  await app.settle('/accounts', { ok: true, accounts: [
+    { id: 'primary', label: 'Primary', active: true },
+    { id: 'backup', label: 'Backup', active: false },
+  ] })
+  app.one(node => node.props['aria-haspopup'] === 'dialog').props.onClick(); app.render()
+  let otherReads = 0
+  app.exposed.module.__credits.onCreditsChanged(() => { otherReads += 1 })
+  app.postResponses.set('/accounts/activate', { ok: false, error: 'switch rejected' })
+  app.one(node => node.props['aria-label'] === '切换到 Backup').props.onClick()
+  await new Promise(setImmediate); app.render()
+  assert.equal(otherReads, 0, 'a rejected switch changes no account')
+  assert.equal(app.pending.length, 0)
+  app.postResponses.set('/accounts/activate', { ok: true })
+  app.one(node => node.props['aria-label'] === '切换到 Backup').props.onClick()
+  await new Promise(setImmediate); app.render()
+  assert.equal(otherReads, 1)
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts'], 'the switching composer keeps only its own awaited refresh')
+  await app.fail('/account'); await app.fail('/accounts')
+  assert.equal(otherReads, 1, 'another reader is notified even if this composer cannot reload')
+  assert.doesNotMatch(app.text(app.one(node => node.props['aria-haspopup'] === 'dialog')), /20/)
+  app.unmount()
 })

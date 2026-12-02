@@ -165,6 +165,14 @@ await check('a Huawei credentials.csv is parsed by header name', () => {
   assert.equal(parsed[0].label, 'hw001')
 })
 
+await check('reordered Huawei CSV columns keep the access key separate from the secret access key', () => {
+  const { accounts: parsed } = accounts.parseImport('Secret Access Key,User Name,Access Key Id\nskReordered,hw003,AKREORDERED')
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].ak, 'AKREORDERED')
+  assert.equal(parsed[0].sk, 'skReordered')
+  assert.equal(parsed[0].label, 'hw003')
+})
+
 await check('AK,SK lines parse, including a trailing label', () => {
   const { accounts: parsed } = accounts.parseImport('AKLINE1,skLine1\nAKLINE2,skLine2,工作')
   assert.equal(parsed.length, 2)

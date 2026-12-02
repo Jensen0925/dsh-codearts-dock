@@ -20,6 +20,20 @@
 import { GatewayError, MadaoClient } from './gateway.js'
 import { parseIdentity } from './account.js'
 import { resolveModelPromo } from './promo.js'
+import { MIN_CONTEXT_WINDOW } from './context-budget.js'
+
+/** Unknown windows remain routable; known small windows cannot support Host compaction. */
+const supportsHostContext = (model) => !model || !(model.context > 0) || model.context >= MIN_CONTEXT_WINDOW
+
+function assertHostContext(model) {
+  if (supportsHostContext(model)) return
+  const message = `${model.name}：当前宿主默认压缩预算至少需要 128K 上下文（${MIN_CONTEXT_WINDOW} tokens），当前仅为 ${model.context}。请恢复默认上下文或选择更大窗口模型。`
+  const code = 'INVALID_MODEL_CONTEXT'
+  // Host normalization accepts an adapter-owned data snapshot for thrown failures.
+  throw Object.assign(new GatewayError(message, { status: 422, code }), {
+    failure: Object.freeze({ message, code, status: 422 }),
+  })
+}
 
 /**
  * @typedef {object} AdapterDeps
@@ -183,7 +197,10 @@ class CodeArtsAdapter extends LlmAdapter {
     // after the last refresh.
     const catalog = this.deps.catalog
     const models = typeof catalog.visible === 'function' ? catalog.visible() : catalog.models()
-    return models.map((model) => this.#modelInfo(provider, this.#effective(model)))
+    return models.map((model) => this.#effective(model))
+      .filter(Boolean)
+      .filter(supportsHostContext)
+      .map((model) => this.#modelInfo(provider, model))
   }
 
   /** Resolve one model's exact metadata. */
@@ -191,15 +208,19 @@ class CodeArtsAdapter extends LlmAdapter {
     if (provider !== PROVIDER_ID) {
       throw new GatewayError(`码道适配器不服务于 provider "${provider}"`)
     }
-    const model = this.#effective(this.deps.catalog.find(modelId))
+    const canonicalId = this.#canonicalId(modelId)
+    const model = this.#effective(this.deps.catalog.find(canonicalId))
     if (!model) {
       // The Host accepts unlisted model ids for routing, but there is nothing
       // to declare about one, so answer with the bare identity rather than
       // inventing capabilities.
       return { provider, id: modelId, name: modelId }
     }
+    assertHostContext(model)
     return {
       ...this.#modelInfo(provider, model),
+      // The Host validates the requested route identity, including aliases.
+      id: modelId,
       context: model.context > 0 ? { contextWindow: model.context } : undefined,
       defaultMaxTokens: model.maxOutput,
       ...(this.#reasoningInfo(model) ? { reasoning: this.#reasoningInfo(model) } : {}),
@@ -226,6 +247,8 @@ class CodeArtsAdapter extends LlmAdapter {
    * @returns {AsyncGenerator<any>} Host stream chunks.
    */
   async *stream(options) {
+    options.signal?.throwIfAborted()
+    assertHostContext(this.#effective(this.deps.catalog.find(this.#canonicalId(options.model))))
     const binding = this.deps.accountPool?.bind(options.signal)
     let resolved
     try {
@@ -269,7 +292,9 @@ class CodeArtsAdapter extends LlmAdapter {
   }
 
   async *#streamAttempt(options, client, onFailure) {
-    const model = this.#effective(this.deps.catalog.find(options.model))
+    const modelId = this.#canonicalId(options.model)
+    const model = this.#effective(this.deps.catalog.find(modelId))
+    assertHostContext(model)
 
     /** @type {number} */ let nextIndex = 0
     /** Open text block index, or undefined when none is open. */
@@ -328,10 +353,7 @@ class CodeArtsAdapter extends LlmAdapter {
         // Never the display string: the gateway answers a `name · ratio` value
         // with HTTP 200 and an empty body, which surfaces only as "returned a
         // completed response with no content".
-        model:
-          typeof this.deps.catalog?.resolveId === 'function'
-            ? this.deps.catalog.resolveId(options.model)
-            : options.model,
+        model: modelId,
         messages,
         maxTokens: options.maxTokens ?? model?.maxOutput,
         temperature: options.temperature,
@@ -366,6 +388,7 @@ class CodeArtsAdapter extends LlmAdapter {
         if (event.text) {
           if (textIndex === undefined) {
             textIndex = nextIndex++
+            textContent = ''
             yield { type: 'block-start', index: textIndex, blockType: 'text' }
           }
           textContent += event.text
@@ -396,16 +419,17 @@ class CodeArtsAdapter extends LlmAdapter {
             }
 
             const id = toolIds.get(callIndex) ?? `tool-${callIndex}`
-            const name = delta.function?.name
+            const nameDelta = delta.function?.name
             const argumentsDelta = delta.function?.arguments ?? ''
-            if (name) toolNames.set(callIndex, name)
+            if (nameDelta) toolNames.set(callIndex, (toolNames.get(callIndex) ?? '') + nameDelta)
             if (argumentsDelta) toolArgs.set(callIndex, (toolArgs.get(callIndex) ?? '') + argumentsDelta)
-            if (name || argumentsDelta) {
+            if (nameDelta || argumentsDelta) {
               yield {
                 type: 'tool-call-delta',
                 index: blockIndex,
                 id,
-                ...(name ? { name } : {}),
+                // Host name fields replace the partial name, unlike upstream deltas.
+                ...(nameDelta ? { name: toolNames.get(callIndex) } : {}),
                 argumentsDelta,
               }
             }
@@ -516,6 +540,12 @@ class CodeArtsAdapter extends LlmAdapter {
   #effective(model) {
     const catalog = this.deps.catalog
     return typeof catalog?.effective === 'function' ? catalog.effective(model) : model
+  }
+
+  /** Resolve aliases before either capability lookup or provider dispatch. */
+  #canonicalId(modelId) {
+    const catalog = this.deps.catalog
+    return typeof catalog?.resolveId === 'function' ? catalog.resolveId(modelId) : modelId
   }
 
   /** Convert one catalog entry into Host model metadata. */

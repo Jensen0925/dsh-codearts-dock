@@ -40,7 +40,7 @@ type GatewayMessage = {
 
 type StreamChunk =
   | { type: 'block-start'; blockType: string }
-  | { type: 'block-end'; index: number }
+  | { type: 'block-end'; index: number; block: { type: string; text?: string; name?: string; arguments?: string } }
   | { type: 'reasoning-delta'; text: string }
   | { type: 'text-delta'; text: string }
   | { type: 'tool-call-delta'; id: string; name: string; argumentsDelta: string }
@@ -54,7 +54,7 @@ function fakeCatalog(models: CatalogModel[]) {
 }
 
 const models: CatalogModel[] = [
-  { id:'m1', name:'Model One', context:100000, maxOutput:8192, ratio:'0.1x', supportsImages:true, strengths:[] },
+  { id:'m1', name:'Model One', context:131072, maxOutput:8192, ratio:'0.1x', supportsImages:true, strengths:[] },
   { id:'m2', name:'Model Two', context:200000, maxOutput:8192, ratio:'0.2x', supportsImages:false, strengths:['high','max'], defaultStrength:'high' },
 ];
 
@@ -237,6 +237,37 @@ await check('tool-call deltas accumulate into one block and finish as tool-calls
   assert.equal(deltas[0]?.name, 'get_weather');
   assert.equal(deltas[1]?.argumentsDelta, '{"city":"BJ"}');
   assert.equal(finishChunk(out).reason.kind, 'tool-calls');
+});
+
+await check('fragmented tool names accumulate for Host deltas and authoritative final blocks', async () => {
+  const { adapter } = adapterWith([
+    { toolCalls: [{ index: 0, id: 'call_1', function: { name: 'get_', arguments: '{"city":' } }] },
+    { toolCalls: [{ index: 1, id: 'call_2', function: { name: 'read_', arguments: '{}' } }] },
+    { toolCalls: [{ index: 0, function: { name: 'weather', arguments: '"BJ"}' } }] },
+    { toolCalls: [{ index: 1, function: { name: 'file' } }] },
+    { finish: 'tool_calls' },
+  ]);
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+  const deltas = out.filter((c): c is Extract<StreamChunk, { type: 'tool-call-delta' }> => c.type === 'tool-call-delta');
+  assert.deepEqual(deltas.map(c => c.name), ['get_', 'read_', 'get_weather', 'read_file']);
+  const ends = out.filter((c): c is Extract<StreamChunk, { type: 'block-end' }> => c.type === 'block-end');
+  assert.deepEqual(ends.map(c => [c.block.name, c.block.arguments]), [
+    ['get_weather', '{"city":"BJ"}'], ['read_file', '{}'],
+  ]);
+});
+
+await check('text resumed after a tool call closes with only the new block content', async () => {
+  const { adapter } = adapterWith([
+    { text: 'before' },
+    { toolCalls: [{ index: 0, id: 'call_1', function: { name: 'tool', arguments: '{}' } }] },
+    { text: 'after' },
+    { text: ' tool' },
+    { finish: 'tool_calls' },
+  ]);
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+  const ends = out.filter((c): c is Extract<StreamChunk, { type: 'block-end' }> => c.type === 'block-end' && c.block.type === 'text');
+  assert.deepEqual(ends.map(c => c.block.text), ['before', 'after tool']);
+  assert.equal(ends.map(c => c.block.text).join(''), textDeltas(out).map(c => c.text).join(''));
 });
 
 await check('developer messages become system, and tool results become tool messages', async () => {
@@ -526,6 +557,92 @@ await check('a display name is resolved to the gateway model id', async () => {
   assert.equal(cat.resolveId('  GLM-5.2  '), 'GLM-5.2');
   // An unknown value passes through unchanged rather than vanishing.
   assert.equal(cat.resolveId('not-a-model'), 'not-a-model');
+});
+
+await check('model aliases retain effective budgets and capabilities through adapter dispatch', async () => {
+  const catalog = fakeCatalog([{
+    id: 'GLM-5.2', name: 'GLM-5.2', context: 202752, maxOutput: 32768,
+    ratio: '0.7x', supportsImages: true, strengths: ['high', 'max'], defaultStrength: 'high',
+  }]);
+  catalog.configure({ overrides: {
+    'GLM-5.2': { context: 131072, images: false, allowOff: false, defaultStrength: 'max' },
+  } });
+  const sent: Array<{ model: string; maxTokens?: number; reasoningEffort?: string }> = [];
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: { ak: 'TEST_AK', sk: 'TEST_SK', securityToken: 'TEST_TOKEN' } }) },
+    catalog,
+    createClient: () => ({
+      heartbeat: async () => true,
+      streamChat: async function* (request) { sent.push(request); yield { text: 'OK' }; yield { finish: 'stop' }; },
+    }),
+  });
+  for (const alias of ['GLM-5.2', 'GLM-5.2 · 0.7x', 'glm-5.2', '  GLM-5.2  ']) {
+    const prepared = await adapter.prepareCall(PROVIDER_ID, alias);
+    const model = prepared.model;
+    assert.equal(model.id, alias, 'Host metadata preserves the exact requested route identity');
+    assert.ok('context' in model && 'defaultMaxTokens' in model && 'inputModalities' in model && 'reasoning' in model && model.reasoning);
+    assert.deepEqual(model.context, { contextWindow: 131072 }, alias);
+    assert.equal(model.defaultMaxTokens, 32768, alias);
+    assert.deepEqual(model.inputModalities, ['text'], alias);
+    assert.equal(model.reasoning.defaultEffort, 'max', alias);
+    assert.deepEqual(model.reasoning.efforts.map(effort => effort.id), ['high', 'max'], alias);
+    const out = await collect(adapter, {
+      provider: PROVIDER_ID, model: alias, messages: [], reasoningEffort: model.reasoning.defaultEffort,
+    });
+    assert.equal(finishChunk(out).reason.kind, 'stop', alias);
+    assert.equal(last(sent).model, 'GLM-5.2', alias);
+    assert.equal(last(sent).maxTokens, model.defaultMaxTokens, alias);
+    assert.equal(last(sent).reasoningEffort, 'max', alias);
+  }
+});
+
+await check('known small-window models stay out of the picker and reject aliases before provider I/O', async () => {
+  const catalog = fakeCatalog([
+    { ...models[0], id: 'small-32k', name: 'Small 32K', context: 32768 },
+    { ...models[0], id: 'small-64k', name: 'Small 64K', context: 65536 },
+    { ...models[0], id: 'usable', name: 'Usable', context: 131072 },
+  ]);
+  let credentialReads = 0;
+  let clientCreations = 0;
+  const adapter = createCodeArtsAdapter({
+    catalog,
+    credentials: { resolve: async () => {
+      credentialReads++;
+      return { key: { ak: 'TEST_AK', sk: 'TEST_SK', securityToken: 'TEST_TOKEN' } };
+    } },
+    createClient: () => { clientCreations++; throw new Error('small windows must reject before client creation'); },
+  });
+  assert.deepEqual((await adapter.listModels(PROVIDER_ID)).map(model => model.id), ['usable']);
+  const contextFailure = (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /128K/);
+    assert.ok('code' in error && 'status' in error);
+    assert.equal(error.code, 'INVALID_MODEL_CONTEXT');
+    assert.equal(error.status, 422);
+    const descriptor = Object.getOwnPropertyDescriptor(error, 'failure');
+    assert.ok(descriptor && 'value' in descriptor, 'Host normalization needs an own data-backed failure');
+    assert.deepEqual(descriptor.value, { message: error.message, code: error.code, status: error.status });
+    return true;
+  };
+  for (const alias of ['small-32k', 'Small 32K · 0.1x', 'SMALL-64K', '  small-64k  ']) {
+    await assert.rejects(adapter.resolveModel(PROVIDER_ID, alias), contextFailure);
+    await assert.rejects(collect(adapter, { provider: PROVIDER_ID, model: alias, messages: [] }), contextFailure);
+  }
+  assert.equal(credentialReads, 0);
+  assert.equal(clientCreations, 0);
+  assert.equal(catalog.find('small-32k')?.context, 32768, 'the upstream model window remains truthful');
+});
+
+await check('unknown model ids keep bare metadata and pass through dispatch', async () => {
+  const { adapter, sent } = adapterWith([{ text: 'OK' }, { finish: 'stop' }]);
+  assert.deepEqual(await adapter.resolveModel(PROVIDER_ID, 'not-a-model'), {
+    provider: PROVIDER_ID, id: 'not-a-model', name: 'not-a-model',
+  });
+  await collect(adapter, { provider: PROVIDER_ID, model: 'not-a-model', messages: [] });
+  const request = last(sent);
+  assert.ok(request && typeof request === 'object' && 'model' in request && 'maxTokens' in request);
+  assert.equal(request.model, 'not-a-model');
+  assert.equal(request.maxTokens, undefined);
 });
 
 await check('a reasoning-only reply explains itself instead of coming back empty', async () => {

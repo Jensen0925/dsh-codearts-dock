@@ -94,7 +94,7 @@ let creditRemain = 50
 let iamReads = 0
 let benefitReads = 0
 let rejectedAk = ''
-let catalogModels: Array<{ model_id: string; model_name: string }> = []
+let catalogModels: Array<{ model_id: string; model_name: string; context_window: number; max_tokens: number }> = []
 const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), { status })
 globalThis.fetch = async (input, init) => {
   const url = String(input)
@@ -452,7 +452,7 @@ await check('catalog activity records transitions and actual changes without rep
   await request('/refresh')
   await request('/refresh')
   assert.deepEqual((await request('/activities')).body.records, [], 'the existing failure has already been recorded')
-  catalogModels = [{ model_id: 'PRIVATE_CATALOG_ID', model_name: 'PRIVATE_CATALOG_NAME' }]
+  catalogModels = [{ model_id: 'PRIVATE_CATALOG_ID', model_name: 'PRIVATE_CATALOG_NAME', context_window: 131072, max_tokens: 32768 }]
   await request('/refresh')
   await request('/refresh')
   let records = (await request('/activities')).body.records

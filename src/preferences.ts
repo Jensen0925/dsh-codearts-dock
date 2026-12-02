@@ -5,6 +5,7 @@ import { mkdir, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { CONFIG_DIR, configCandidates } from './paths.js'
+import { isSupportedContext, MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
 
 export class InputError extends Error {}
 export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] })
@@ -31,7 +32,7 @@ export function validateSelection(value) {
       entry.defaultStrength = patch.defaultStrength
     }
     if ('context' in patch && patch.context !== null) {
-      if (!Number.isInteger(patch.context) || patch.context < 1024 || patch.context > 2097152) fail('上下文长度必须为 1024 到 2097152 之间的整数')
+      if (!isSupportedContext(patch.context)) fail(`上下文长度必须为 ${MIN_CONTEXT_WINDOW} 到 ${MAX_CONTEXT_WINDOW} 之间的整数（宿主默认压缩至少需要 128K）`)
       entry.context = patch.context
     }
     if (Object.keys(entry).length) modelOverrides[id] = entry
@@ -71,13 +72,24 @@ export function validatePreferences(input) {
   return out
 }
 export const PREFERENCES_PATH = join(CONFIG_DIR, 'preferences.json')
+
+/** Drop obsolete context selections without discarding unrelated saved settings. */
+export function normalizeSavedModelOverrides(overrides) {
+  if (!plain(overrides)) return overrides
+  return Object.fromEntries(Object.entries(overrides).map(([id, patch]) => {
+    if (!plain(patch) || !('context' in patch) || patch.context === null || isSupportedContext(patch.context)) return [id, patch]
+    const { context: _context, ...rest } = patch
+    return [id, rest]
+  }))
+}
+
 export function readPreferences() {
   // Newest location first: a user upgrading from the pre-1.2 name keeps the
   // model selection they already had.
   for (const path of configCandidates('preferences.json')) {
     try {
       const value = JSON.parse(readFileSync(path, 'utf8'))
-      return plain(value) ? value : {}
+      return plain(value) ? { ...value, ...('modelOverrides' in value ? { modelOverrides: normalizeSavedModelOverrides(value.modelOverrides) } : {}) } : {}
     } catch {
       // Absent or corrupt: try the older name, then fall back to defaults.
     }
@@ -107,7 +119,7 @@ export function portablePreferences(settings) {
     dailyCheckinEnabled: settings.dailyCheckinEnabled === true,
     accountAutoSwitchEnabled: settings.accountAutoSwitchEnabled === true,
     accountPoolIds: settings.accountPoolIds ?? [],
-    enabledModelIds: settings.enabledModelIds ?? null, modelOverrides: settings.modelOverrides ?? {},
+    enabledModelIds: settings.enabledModelIds ?? null, modelOverrides: normalizeSavedModelOverrides(settings.modelOverrides ?? {}),
     refreshIntervalMs: Math.max(60000, Math.min(86400000, Number(settings.refreshIntervalMs) || 300000)),
   })
 }
