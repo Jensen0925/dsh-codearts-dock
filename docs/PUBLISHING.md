@@ -108,6 +108,8 @@ npm trust github dsh-codearts-dock --file release.yml --allow-publish --dry-run 
 
 5. 核实 npm 上的具体版本和索引里的安装目标，并按需提交社区目录收录申请。
 
+重绘市场展示图可运行 `node scripts/capture-market.mjs`。该脚本需要可选开发工具 `@playwright/test`、`esbuild`、`react` 和 `react-dom`，以及本机 Chrome；可用 `DCA_MARKET_RUNTIME` 指向已安装这些工具的项目目录，或用 `CHROME_PATH` 指定浏览器。它仅启动本机内存演示服务，使用当前 `client.js` 组件生成四张 1600 × 1000 展示图，不读取真实凭证或调用模型。修改客户端后请先运行 `pnpm run build:client`；生成后仍需人工检查画面与脱敏。
+
 `main` 分支的每次推送都会跑 `.github/workflows/ci.yml`（冻结依赖安装、类型检查、离线测试、入口与隐私检查、发布元数据和打包清单），它不发布任何东西。
 
 1.1.0 及更早版本的包名是 `dsh-connect-codearts`，配置目录与内部标识也是这个名字。从 1.2.0 起统一为 `dsh-codearts-dock`：配置目录、loader 行 id、HTTP 路由前缀和客户端槽位 id 全部改名，读取侧保留对旧目录与旧设置命名空间的兼容，升级不丢账号和偏好。模型 provider 仍为 `codearts`。不要同时启用新旧两个包——两者会注册同一个 provider 路由。

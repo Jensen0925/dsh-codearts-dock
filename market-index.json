@@ -26,8 +26,8 @@
         "en": "CodeArts Dock"
       },
       "description": {
-        "zh": "为 DeepSeek Harness 接入华为云码道模型的非官方插件，提供多账号、积分概览、模型配置与活动记录。",
-        "en": "Unofficial CodeArts model connector with accounts, credits, model configuration and local activity history."
+        "zh": "把华为云码道模型带进 DeepSeek Harness。浏览器登录，无需单独部署代理；账号、模型与积分一处管理，支持流式回复、可见思考与工具调用。第三方非官方插件。",
+        "en": "Bring Huawei Cloud CodeArts models into DeepSeek Harness. Browser sign-in, no extra proxy. Accounts, models, and credits in one place, with streaming replies, visible reasoning, and tool calls. Unofficial third-party plugin."
       },
       "author": "Jensen0925",
       "homepage": "https://github.com/Jensen0925/dsh-codearts-dock",

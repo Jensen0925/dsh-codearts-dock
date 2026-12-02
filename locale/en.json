@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "CodeArts Dock",
-    "description": "Unofficial Huawei Cloud CodeArts model connector for DeepSeek Harness. Multi-account management, credit overview, health checks, model configuration and local activity history. Requires your own authorized account; upstream charges may apply.",
+    "description": "Bring Huawei Cloud CodeArts models into DeepSeek Harness. Browser sign-in, no extra proxy. Accounts, models, and credits in one place, with streaming replies, visible reasoning, and tool calls. Unofficial third-party plugin. Requires your own authorized account; upstream charges may apply.",
     "detail": "docs/DETAIL.md"
   }
 }

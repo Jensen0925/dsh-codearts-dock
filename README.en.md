@@ -4,7 +4,7 @@
 
 <h1 align="center">CodeArts Dock · 码道驿站</h1>
 
-<p align="center"><strong>Use Huawei Cloud CodeArts models in DeepSeek Harness.</strong><br />Manage accounts, credits, and model settings in one place.</p>
+<p align="center"><strong>Bring Huawei Cloud CodeArts models into DeepSeek Harness.</strong><br />Browser sign-in, no extra proxy. Accounts, models, and credits in one place.</p>
 
 > An unofficial third-party plugin with no affiliation with Huawei, DeepSeek, or the operators of DeepSeek Harness. You must provide your own valid account and service permissions. Model calls may consume credits or incur charges; this plugin does not bypass billing. See the [disclaimer](DISCLAIMER.md) (Chinese).
 
@@ -20,7 +20,17 @@
 
 [Quick start](#quick-start) · [Features](#features) · [FAQ](#faq) · [User guide (中文)](docs/USAGE.md) · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/Jensen0925/dsh-codearts-dock/issues)
 
-`dsh-codearts-dock` adds CodeArts to the Harness model picker without an extra local proxy process. It supports streaming replies, reasoning output, tool calls, and image input on models that support it. View credits and switch accounts directly from a conversation.
+`dsh-codearts-dock` supports streaming replies, visible reasoning, tool calls, and image input on models that support it. Choose a model and continue your familiar workflow in Harness.
+
+- **Stay in your conversation**: Check each account's credits and switch accounts beside the composer, without a trip to settings.
+- **Choose with more confidence**: Filter by capability, compare credit multipliers and promotion labels, and test models individually or in a batch.
+- **Keep accounts together**: Import accounts, check their status, and spot expiring credits in one place.
+
+Available capabilities depend on the selected model.
+
+<p align="center">
+  <img src="docs/assets/market-overview.png" width="960" alt="CodeArts Dock overview: manage CodeArts accounts, credits, and models in DeepSeek Harness" />
+</p>
 
 <p align="center">
   <img src="docs/assets/dsh-codearts-dock-model-picker.png" width="640" alt="CodeArts model picker, promotion labels, and credit indicator in a Harness conversation" />
@@ -92,17 +102,19 @@ To shorten the model list or adjust parameters, open **Settings → CodeArts →
 
 ## Features
 
-### Manage accounts and keep track of credits
+### See your credits and switch accounts while chatting
 
 - **Manage accounts in one place**: Add, rename, import, and export accounts. View balances, expiring credits, and health status in the same list.
 - **View balances while chatting**: Click the credit indicator beside the composer to see each account's balance and update time, or manually switch the active account.
 - **Check accounts together**: Check all added accounts for invalid credentials or insufficient permissions, insufficient credits, rate limits, and network errors.
 
+![Conversation credits: account balances, expiring credits, and quick account switching beside the composer](docs/assets/market-credits.png)
+
 Your account selection is retained after a restart. Automatic rotation is off by default; when you enable the account pool and select members, only insufficient-credit or account-level rate-limit failures before any reply can switch to another pool member. Partial replies are never replayed, and environment credentials still take priority.
 
-![Accounts: automatic switching, pool membership, balances, and check-in status](docs/assets/dsh-codearts-dock-account-pool.png)
+![Account management: automatic switching, pool membership, balances, and check-in status](docs/assets/market-accounts.png)
 
-### Find a model and adjust its settings
+### Find the right model and make it work your way
 
 - **Find models quickly**: Search by name or ID, filter by enabled status or image/reasoning support, and sort by credit multiplier.
 - **Configure each model**: Adjust image and thinking switches, default reasoning level, and context length. Save to apply the changes in Harness.
@@ -110,9 +122,9 @@ Your account selection is retained after a restart. Automatic rotation is off by
 
 Context length cannot exceed the model catalog's limit, and capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
 
-![Models: search, filters, capability switches, reasoning levels, context lengths, and model tests](docs/assets/dsh-codearts-dock-model-settings.png)
+![Model configuration: search, filters, capability switches, reasoning levels, context lengths, and model tests](docs/assets/market-models.png)
 
-### Check-ins, activity, and diagnostics
+### Spend less time on check-ins and troubleshooting
 
 | Feature | How it works |
 | --- | --- |
@@ -121,7 +133,7 @@ Context length cannot exceed the model catalog's limit, and capability switches 
 | Local activity history | Keeps the latest 200 account, configuration, check-in, and error events. Supports filtering and clearing, and survives restarts. |
 | Connection diagnostics | Checks connection status and copies a report containing selected diagnostic fields to help investigate issues. |
 
-See the [user guide](docs/USAGE.md) (Chinese) for check-in rules, credential priority, draft settings, and other details. The Accounts and Models screenshots use demonstration data from the interactive prototype; models, balances, multipliers, and campaigns depend on the current version and upstream data.
+See the [user guide](docs/USAGE.md) (Chinese) for check-in rules, credential priority, draft settings, and other details. The overview, account management, model configuration, and conversation credit images use actual UI components from the current source with demonstration data and contain no real account credentials. The composer shown in the credit image is a development mockup. Models, balances, multipliers, and test results are illustrative; actual availability, billing, and campaigns depend on the installed version and upstream data.
 
 ## FAQ
 

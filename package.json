@@ -2,7 +2,7 @@
   "name": "dsh-codearts-dock",
   "version": "1.8.0",
   "displayName": "CodeArts Dock · 码道驿站",
-  "description": "为 DeepSeek Harness 接入华为云码道模型的非官方插件，提供多账号、积分概览、模型配置与活动记录。",
+  "description": "把华为云码道模型带进 DeepSeek Harness。浏览器登录，无需单独部署代理；账号、模型与积分一处管理，支持流式回复、可见思考与工具调用。第三方非官方插件。",
   "type": "module",
   "packageManager": "pnpm@10.0.0",
   "engines": {

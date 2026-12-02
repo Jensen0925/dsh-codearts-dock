@@ -84,7 +84,7 @@ const index = {
   plugins: [{
     name: pkg.name,
     title: { zh: pkg.displayName, en: 'CodeArts Dock' },
-    description: { zh: pkg.description, en: 'Unofficial CodeArts model connector with accounts, credits, model configuration and local activity history.' },
+    description: { zh: pkg.description, en: 'Bring Huawei Cloud CodeArts models into DeepSeek Harness. Browser sign-in, no extra proxy. Accounts, models, and credits in one place, with streaming replies, visible reasoning, and tool calls. Unofficial third-party plugin.' },
     author: 'Jensen0925',
     homepage: ROOT,
     repository: { url: ROOT },

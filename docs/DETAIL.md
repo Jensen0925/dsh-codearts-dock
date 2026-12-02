@@ -1,25 +1,34 @@
 # CodeArts Dock
 
-Connect Huawei Cloud CodeArts models to DeepSeek Harness and manage accounts, credits and model preferences.
+**Bring Huawei Cloud CodeArts models into DeepSeek Harness.**
+
+Browser sign-in, no extra proxy. Accounts, models, and credits in one place, with streaming replies, visible reasoning, and tool calls.
 
 An unofficial third-party plugin, unaffiliated with Huawei and DeepSeek / Harness operators. You need your own authorized account. Model requests may consume credits or incur charges.
 
-## Features
+## Why CodeArts Dock
 
-- Native adapter for streaming text, reasoning, tool calls and model-supported image input.
-- Multiple accounts, import/export, a dialog for renaming accounts, manual switching and actionable health checks for all added accounts.
-- Optional account-pool switching, disabled by default; only insufficient-credit or account-level rate-limit failures before any reply can select a checked backup account.
-- Local activity history for account changes, settings, check-ins and connection status, with filters and clearing.
-- Composer credit chip and multi-account balance overview, retaining clearly marked last results when refreshes fail.
-- Model search, capability filters, multiplier sorting and configuration drafts, with context lengths bounded by each model's catalog limit. Test availability and latency with one short text request using the current draft, individually or sequentially for all enabled models. Tests consume a small amount of credits and do not save the draft.
-- Recognized upstream promotion labels in model settings and the picker, following the campaign information and declared schedules.
-- Optional automatic daily check-in, disabled by default, for all added accounts while the plugin is running. Other rewards still require a manual action.
-- Manual bulk claim: eligible campaigns are discovered live from the upstream welfare list (daily check-in, Skill contest gifts and any future ones), then claimed for all added accounts. Only campaigns marked claimable upstream and not auto-granted are attempted; certification and other eligibility requirements are determined upstream.
-- Temporary check-in failures retry with a cooldown and a three-attempt daily cap; the account row shows attempts, the next retry time, and the stop reason.
+- **Connect without an extra proxy**: Add an account through browser authorization or AK/SK, then use CodeArts from the Harness model picker. Supports streaming replies, reasoning output, tool calls, and image input on models that support it.
+- **See your credits and switch accounts while chatting**: View account balances, expiring credits, and update times beside the composer. If a refresh fails, the previous results stay visible and are clearly marked.
+- **Choose a model with more context**: Search, filter by capability, sort by credit multiplier, and review upstream promotion labels. Adjust reasoning levels, image support, and context lengths within each model's limits, with drafts retained while you work.
+- **Try a configuration before saving it**: Test availability and latency using the current draft, individually or sequentially for all enabled models. Tests send real short text requests, may consume a small amount of credits, and do not automatically save the draft.
+- **Manage accounts in one place**: Add, rename, import, export, and check account health together. Use local activity history and connection diagnostics to investigate issues, with filters, refresh, and clearing.
 
-## Get started
+## Optional help with everyday maintenance
 
-Install and enable the bundle, open Settings → CodeArts → Accounts, add an account with browser authorization or AK/SK, select and save the models you need, then choose a CodeArts model in a conversation.
+- **Backup account switching**: Off by default. Once enabled with selected pool members, retries on a backup only for insufficient credits or account-level rate limits before any reply begins. Environment credentials take priority, and partial replies are never replayed.
+- **Automatic daily check-in**: Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running. Other rewards still require a manual action. Temporary failures retry with a cooldown and a three-attempt daily cap per account; account rows show attempts, the next retry time, and the stop reason.
+- **Manual bulk claims**: Attempts check-in rewards and other benefits for all added accounts, limited to campaigns marked claimable upstream and not auto-granted. Eligibility and claim results are determined by the upstream service.
+
+Model capabilities, catalog entries, offers, and credit information depend on the upstream service. Promotion labels follow upstream campaign information and validity periods; they do not indicate live availability. The plugin does not probe or display model congestion status.
+
+## Get started in three steps
+
+You need DeepSeek Harness with third-party bundle support and an account with the CodeArts service enabled and permission to make model calls.
+
+1. **Install**: Install and enable `dsh-codearts-dock` through the Harness plugin manager.
+2. **Add an account**: Open Settings → CodeArts → Accounts and use browser authorization or AK/SK.
+3. **Start chatting**: Choose a model from the **码道 CodeArts** group in the conversation model picker. To shorten the list or tune parameters, edit and save them in Settings → CodeArts → Models.
 
 ## Data and costs
 
