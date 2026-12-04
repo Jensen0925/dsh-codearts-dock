@@ -46,6 +46,12 @@ export class StsError extends Error {
  * @returns {Promise<TemporaryCredential>} the temporary triple.
  */
 export async function getSts(ak, sk, durationSeconds = 3600, fetchImpl = globalThis.fetch) {
+  if (typeof ak !== 'string' || typeof sk !== 'string' || !ak.trim() || !sk.trim()) {
+    throw new StsError('Access Key ID 和 Secret Access Key 都要填。')
+  }
+  if (!Number.isInteger(durationSeconds) || durationSeconds <= 0 || durationSeconds > 86400) {
+    throw new StsError('STS 有效期必须是 1 到 86400 秒之间的整数。')
+  }
   const body = JSON.stringify({
     auth: {
       identity: {
@@ -71,6 +77,8 @@ export async function getSts(ak, sk, durationSeconds = 3600, fetchImpl = globalT
       method: 'POST',
       headers,
       body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
     })
   } catch (error) {
     throw new StsError(`无法连接华为云 IAM（${IAM_HOST}）：${errorMessage(error)}`)
@@ -89,15 +97,19 @@ export async function getSts(ak, sk, durationSeconds = 3600, fetchImpl = globalT
   }
 
   const credential = payload?.credential
-  if (!credential?.access || !credential?.secret || !credential?.securitytoken) {
-    throw new StsError(`IAM 响应缺少 credential 字段：${text.slice(0, 500)}`)
+  if (![credential?.access, credential?.secret, credential?.securitytoken].every(value => typeof value === 'string' && value.trim())) {
+    // A partial credential response may already contain secret fields.
+    throw new StsError('IAM 响应缺少有效的 credential 字段。')
+  }
+  if (typeof credential.expires_at !== 'string' || !Number.isFinite(Date.parse(credential.expires_at)) || Date.parse(credential.expires_at) <= Date.now()) {
+    throw new StsError('IAM 返回的临时凭证有效期无效或已过期。')
   }
 
   return {
     ak: credential.access,
     sk: credential.secret,
     securityToken: credential.securitytoken,
-    expiresAt: credential.expires_at ?? '',
+    expiresAt: credential.expires_at,
   }
 }
 

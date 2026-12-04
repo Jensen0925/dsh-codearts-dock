@@ -126,7 +126,7 @@ function isRewardGone(item) {
 function isExpired(item, now) {
   if (!item?.expireAt) return false
   const at = Date.parse(item.expireAt)
-  return Number.isFinite(at) && at < now.getTime()
+  return !Number.isFinite(at) || at <= now.getTime()
 }
 
 /**
@@ -269,7 +269,7 @@ export function attemptedToday(state, accountId, campaignId, now = new Date()) {
  * @returns {boolean} whether claiming it is allowed.
  */
 export function isManuallyClaimable(item) {
-  return item?.claimable === true && item?.triggerMode !== 'AUTO_GRANT'
+  return item?.claimable === true && item?.triggerMode === 'MANUAL_CLAIM'
 }
 
 /**

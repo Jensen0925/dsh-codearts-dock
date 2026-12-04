@@ -31,7 +31,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { signRequest } from './protocol/sign.js'
 import { completeKeyExchange, createEcdhPair, deriveRequestEnvelope, openChunk } from './protocol/crypto.js'
-import { parseStreamEvent, splitSseEvents } from './protocol/sse.js'
+import { parseStreamEvent, SseDecoder } from './protocol/sse.js'
 import { providerFailureCode, providerFailureSummary, readProviderFailure } from './provider-errors.js'
 
 /** The gateway root used when configuration names none. */
@@ -56,6 +56,8 @@ export const HEARTBEAT_PATH = '/snap-manager/v1/chat-session/heartbeat'
 const REFRESH_MARGIN_MS = 300_000
 /** Fail a provider stream after five minutes without response progress. */
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
+/** Bound catalog, balance and other plain reads, including their response body. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 
 /**
  * Headers every request to this gateway must carry. Each one is required:
@@ -117,6 +119,7 @@ export class MadaoClient {
    * @param {string} [options.language] language header value.
    * @param {string} [options.sessionId] fixed `user-session-id`.
    * @param {number} [options.streamIdleTimeoutMs] per-wait timeout while opening or reading a chat stream.
+   * @param {number} [options.requestTimeoutMs] whole-operation deadline for plain JSON requests.
    */
   constructor(options) {
     this.gateway = (options.gateway ?? DEFAULT_GATEWAY).replace(/\/+$/, '')
@@ -125,8 +128,12 @@ export class MadaoClient {
     this.identity = { ...DEFAULT_IDENTITY, ...options.identity }
     this.language = options.language ?? 'zh-cn'
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
-    if (!Number.isFinite(this.streamIdleTimeoutMs) || this.streamIdleTimeoutMs <= 0) {
-      throw new RangeError('streamIdleTimeoutMs must be a positive finite number')
+    if (!Number.isFinite(this.streamIdleTimeoutMs) || this.streamIdleTimeoutMs <= 0 || this.streamIdleTimeoutMs > 2_147_483_647) {
+      throw new RangeError('streamIdleTimeoutMs must be positive and at most 2147483647 milliseconds')
+    }
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    if (!Number.isFinite(this.requestTimeoutMs) || this.requestTimeoutMs <= 0 || this.requestTimeoutMs > 2_147_483_647) {
+      throw new RangeError('requestTimeoutMs must be positive and at most 2147483647 milliseconds')
     }
     this.sessionKey = null
     this.negotiating = null
@@ -266,8 +273,8 @@ export class MadaoClient {
    * @param {string} pathname request path, including any query string.
    * @returns {Promise<any>} the parsed body.
    */
-  async getJson(pathname) {
-    return this.#requestJson('GET', pathname)
+  async getJson(pathname, options = {}) {
+    return this.#requestJson('GET', pathname, undefined, options)
   }
 
   /**
@@ -282,6 +289,7 @@ export class MadaoClient {
 
   /** Shared implementation for the unsealed JSON endpoints. */
   async #requestJson(method, pathname, body, { signal } = {}) {
+    if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' })
     // Sign the path and carry the query separately: the signature covers the
     // canonical path only.
     const [pathOnly, query] = pathname.split('?')
@@ -297,26 +305,41 @@ export class MadaoClient {
       credentials: this.credentials,
     })
 
-    const response = await this.fetch(url, {
-      method,
-      headers: {
-        ...headers,
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        'User-Agent': this.identity.userAgent,
-        ...this.#identityHeaders(),
-      },
-      ...(body === undefined ? {} : { body: text }),
-      ...(signal ? { signal } : {}),
+    const controller = new AbortController()
+    const onAbort = () => controller.abort(Object.assign(new Error('已取消'), { name: 'AbortError' }))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const timer = setTimeout(() => controller.abort(new GatewayError('等待码道网关 JSON 响应超时', { code: 'REQUEST_FAILED', retryable: true })), this.requestTimeoutMs)
+    let onCancelled
+    const cancelled = new Promise((_resolve, reject) => {
+      onCancelled = () => reject(controller.signal.reason)
+      controller.signal.addEventListener('abort', onCancelled, { once: true })
     })
-
-    const replyText = await response.text()
-    if (!response.ok) {
-      throw httpFailure(response.status, replyText, response.status === 429 || response.status >= 500)
-    }
     try {
-      return JSON.parse(replyText)
-    } catch {
-      throw new GatewayError(`non-JSON reply from ${pathOnly}: ${replyText.slice(0, 200)}`)
+      const response = await Promise.race([this.fetch(url, {
+        method,
+        headers: {
+          ...headers,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          'User-Agent': this.identity.userAgent,
+          ...this.#identityHeaders(),
+        },
+        ...(body === undefined ? {} : { body: text }),
+        signal: controller.signal,
+      }), cancelled])
+
+      const replyText = await Promise.race([response.text(), cancelled])
+      if (!response.ok) {
+        throw httpFailure(response.status, replyText, response.status === 429 || response.status >= 500)
+      }
+      try {
+        return JSON.parse(replyText)
+      } catch {
+        throw new GatewayError(`non-JSON reply from ${pathOnly}: ${replyText.slice(0, 200)}`)
+      }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      controller.signal.removeEventListener('abort', onCancelled)
     }
   }
 
@@ -333,7 +356,6 @@ export class MadaoClient {
    */
   async heartbeat(status) {
     try {
-      const path = `${HEARTBEAT_PATH}?status=${status}`
       const url = new URL(this.gateway + HEARTBEAT_PATH)
       url.search = `?status=${status}`
       const headers = signRequest({
@@ -506,7 +528,7 @@ export class MadaoClient {
     }
 
     const decoder = new TextDecoder()
-    let buffer = ''
+    const frames = new SseDecoder()
     let index = 0
     let sawFinish = false
 
@@ -537,15 +559,14 @@ export class MadaoClient {
             retryable: true,
           })
         }
+        // Only scan newly decoded bytes. At EOF, flush UTF-8 state and accept
+        // a final payload even when the gateway omitted its blank delimiter.
+        const blocks = frames.push(item.done ? decoder.decode() : decoder.decode(item.value, { stream: true }))
         if (item.done) {
           bodyComplete = true
-          break
+          const tail = frames.finish()
+          if (tail.trim()) blocks.push(tail)
         }
-
-        const bytes = item.value
-        buffer += decoder.decode(bytes, { stream: true })
-        const { blocks, rest } = splitSseEvents(buffer)
-        buffer = rest
 
         for (const block of blocks) {
           // Decrypt first, then parse: a sealed block carries no `data:` prefix
@@ -562,32 +583,13 @@ export class MadaoClient {
             if (event.done) return
           }
         }
+        if (item.done) break
       }
     } finally {
-      if (!bodyComplete) await reader.cancel().catch(() => {})
+      // Some transports never settle cancel(). Cleanup must release this
+      // generator promptly even when the transport ignores cancellation.
+      if (!bodyComplete) void reader.cancel().catch(() => {})
       reader.releaseLock()
-    }
-
-    // Flush TextDecoder's pending bytes at EOF. In particular, never silently
-    // discard the final half of a multibyte character split across transport
-    // chunks; the completion check below will reject an incomplete response.
-    buffer += decoder.decode()
-
-    // Some gateways omit `[DONE]` after a final finish frame, so process any
-    // complete payload left in the decoder buffer before deciding whether the
-    // response was truncated.
-    if (buffer.trim() !== '') {
-      const plaintext = sealed ? openChunk(buffer.trim(), session.key, session.keyId, index) : buffer.trim()
-      if (plaintext) {
-        for (const event of parseFrames(plaintext)) {
-          if (event.error) {
-            throw streamFailure(event)
-          }
-          if (event.finish) sawFinish = true
-          yield event
-          if (event.done) return
-        }
-      }
     }
 
     // A clean HTTP EOF is not necessarily a completed model response. Without
@@ -610,20 +612,27 @@ export class MadaoClient {
 /**
  * Split one decrypted block into SSE payloads.
  *
- * A decrypted block is `data:{...}` with no trailing newline, so it may hold
- * one payload and may also be a multi-line body. Every `data:` line is
- * treated as its own payload.
+ * Standard SSE joins data lines with newlines. Older gateway frames also
+ * combine independent JSON payloads in one block; retain that fallback.
  */
 function parseFrames(plaintext) {
   const trimmed = plaintext.trim()
   if (trimmed === '') return []
-  const lines = trimmed.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+  const lines = trimmed.split(/\r\n|[\r\n]/).filter((line) => line.startsWith('data:'))
   if (lines.length === 0) {
     // Not SSE-framed: a bare JSON object or the [DONE] sentinel.
     const event = parseStreamEvent(trimmed)
     return Object.keys(event).length > 0 ? [event] : []
   }
-  return lines.map((line) => parseStreamEvent(line.slice(5).replace(/^ /, '')))
+  const payloads = lines.map((line) => line.slice(5).replace(/^ /, ''))
+  if (payloads.length === 1) return [parseStreamEvent(payloads[0])]
+  const joined = payloads.join('\n')
+  try {
+    if (joined !== '[DONE]') JSON.parse(joined)
+    return [parseStreamEvent(joined)]
+  } catch {
+    return payloads.map(parseStreamEvent)
+  }
 }
 
 /**

@@ -36,16 +36,83 @@ import { readProviderFailure } from '../provider-errors.js'
  * @returns {{blocks: string[], rest: string}} complete blocks and the trailing partial.
  */
 export function splitSseEvents(buffer) {
-  const blocks = []
-  let rest = buffer
-  for (;;) {
-    const match = /\r?\n\r?\n/.exec(rest)
-    if (!match) break
-    const raw = rest.slice(0, match.index)
-    rest = rest.slice(match.index + match[0].length)
-    if (raw.trim() !== '') blocks.push(raw.trim())
+  const decoder = new SseDecoder(Infinity)
+  return { blocks: decoder.push(buffer), rest: decoder.finish() }
+}
+
+/**
+ * Incremental framing searches each incoming chunk once. In particular, a
+ * large frame arriving in tiny transport chunks is not concatenated and
+ * searched from the beginning after every read. CRLF counts as one newline
+ * even when the pair straddles chunks; bare CR is a valid SSE newline too.
+ */
+export class SseDecoder {
+  fragments = []
+  lineLength = 0
+  skipLf = false
+  dropLf = false
+  frameLength = 0
+
+  constructor(maxFrameLength = 16 * 1024 * 1024) {
+    this.maxFrameLength = maxFrameLength
   }
-  return { blocks, rest }
+
+  push(text) {
+    const blocks = []
+    let start = 0, cursor = 0
+    if (this.skipLf && text.length > 0) {
+      this.skipLf = false
+      if (text.charCodeAt(0) === 10) {
+        cursor = 1
+        if (this.dropLf) start = 1
+        else if (++this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
+      }
+    }
+    // Let the native regexp engine skip ordinary payload text. Only newline
+    // boundaries need JS state handling, independent of the frame's length.
+    const newlines = /\r\n|\r|\n/g
+    newlines.lastIndex = cursor
+    let match
+    while ((match = newlines.exec(text)) !== null) {
+      const length = match.index - cursor
+      this.lineLength += length
+      this.frameLength += length
+      if (this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
+      const blank = this.lineLength === 0
+      this.lineLength = 0
+      this.skipLf = match[0] === '\r' && newlines.lastIndex === text.length
+      this.dropLf = blank
+      if (blank) {
+        this.fragments.push(text.slice(start, match.index))
+        const block = this.fragments.join('').trim()
+        this.fragments = []
+        this.frameLength = 0
+        if (block) blocks.push(block)
+        start = newlines.lastIndex
+      } else {
+        this.frameLength += match[0].length
+        if (this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
+      }
+      cursor = newlines.lastIndex
+    }
+    const remaining = text.length - cursor
+    this.lineLength += remaining
+    this.frameLength += remaining
+    if (this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
+    if (start < text.length) this.fragments.push(text.slice(start))
+    return blocks
+  }
+
+  /** Return an unterminated final frame and reset this decoder for reuse. */
+  finish() {
+    const rest = this.fragments.join('')
+    this.fragments = []
+    this.lineLength = 0
+    this.skipLf = false
+    this.dropLf = false
+    this.frameLength = 0
+    return rest
+  }
 }
 
 /**
@@ -94,22 +161,25 @@ export function parseStreamEvent(data) {
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
       out.toolCalls = delta.tool_calls
     }
-    if (choice.finish_reason) out.finish = String(choice.finish_reason)
+    if (typeof choice.finish_reason === 'string' && choice.finish_reason !== '') out.finish = choice.finish_reason
     return out
   }
 
   // ── ai-sdk event shapes ──────────────────────────────────────────────────
   const type = typeof obj.type === 'string' ? obj.type : ''
   if (type === 'text-delta' || type === 'text_delta') {
-    out.text = obj.delta ?? obj.textDelta ?? obj.text ?? ''
+    const text = obj.delta ?? obj.textDelta ?? obj.text
+    if (typeof text === 'string') out.text = text
     return out
   }
   if (type === 'reasoning' || type === 'reasoning-delta') {
-    out.reasoning = obj.delta ?? obj.textDelta ?? obj.text ?? ''
+    const reasoning = obj.delta ?? obj.textDelta ?? obj.text
+    if (typeof reasoning === 'string') out.reasoning = reasoning
     return out
   }
   if (type === 'finish' || type === 'finish-step') {
-    out.finish = obj.finishReason ?? obj.finish_reason ?? 'stop'
+    const finish = obj.finishReason ?? obj.finish_reason ?? 'stop'
+    if (typeof finish === 'string' && finish !== '') out.finish = finish
     if (obj.usage) out.usage = readUsage(obj.usage)
     return out
   }
@@ -138,9 +208,10 @@ function errorEvent(value) {
 
 /** Normalise a usage object, accepting both snake_case and camelCase. */
 function readUsage(usage) {
+  const count = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
   return {
-    inputTokens: usage.prompt_tokens ?? usage.promptTokens ?? usage.inputTokens ?? 0,
-    outputTokens: usage.completion_tokens ?? usage.completionTokens ?? usage.outputTokens ?? 0,
-    totalTokens: usage.total_tokens ?? usage.totalTokens ?? 0,
+    inputTokens: count(usage.prompt_tokens ?? usage.promptTokens ?? usage.inputTokens),
+    outputTokens: count(usage.completion_tokens ?? usage.completionTokens ?? usage.outputTokens),
+    totalTokens: count(usage.total_tokens ?? usage.totalTokens),
   }
 }

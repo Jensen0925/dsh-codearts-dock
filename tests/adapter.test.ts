@@ -45,7 +45,7 @@ type StreamChunk =
   | { type: 'text-delta'; text: string }
   | { type: 'tool-call-delta'; id: string; name: string; argumentsDelta: string }
   | { type: 'usage'; usage: { inputTokens: number; outputTokens: number; totalTokens: number } }
-  | { type: 'finish'; reason: { kind: string; failure?: { message: string } } };
+  | { type: 'finish'; reason: { kind: string; failure?: { message: string; code?: string } } };
 
 function fakeCatalog(models: CatalogModel[]) {
   const c = new Catalog();
@@ -440,7 +440,7 @@ await check('successful streams and user cancellations never notify request fail
       }),
     });
     const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [], signal: controller.signal });
-    assert.equal(finishChunk(out).reason.kind, mode === 'success' ? 'stop' : mode === 'aborted-signal-failure' ? 'error' : 'aborted');
+    assert.equal(finishChunk(out).reason.kind, mode === 'success' ? 'stop' : 'aborted');
     assert.deepEqual(heartbeats, ['busy', 'idle']);
   }
   const cancelledCredential = createCodeArtsAdapter({
@@ -663,4 +663,77 @@ await check('a normal reply is left alone by the reasoning-only guard', async ()
   const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
   const text = textDeltas(out).map((chunk) => chunk.text).join('');
   assert.equal(text, '正常回复');
+});
+
+await check('plain-string assistant history remains a valid chat message', async () => {
+  const { adapter, sent } = adapterWith([{ text: 'ok' }, { finish: 'stop' }]);
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [{ role: 'assistant', content: 'previous answer' }, { role: 'user', content: 'continue' }] });
+  assert.equal(finishChunk(out).reason.kind, 'stop');
+  assert.deepEqual(messagesFrom(sent[0]), [{ role: 'assistant', content: 'previous answer' }, { role: 'user', content: 'continue' }]);
+});
+
+await check('client cache follows secret-key rotation and a changed gateway', async () => {
+  const key = { ak: 'offline-ak', sk: 'offline-sk-1', securityToken: 'offline-token' };
+  let gateway = 'https://first.example.test';
+  const created: string[] = [];
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key }) }, catalog: fakeCatalog(models), gateway: () => gateway,
+    createClient: current => {
+      created.push(current.sk);
+      return { heartbeat: async () => true, streamChat: async function* () { yield { finish: 'stop' }; } };
+    },
+  });
+  const options = { provider: PROVIDER_ID, model: 'm1', messages: [] };
+  await collect(adapter, options);
+  await collect(adapter, options);
+  assert.deepEqual(created, ['offline-sk-1'], 'unchanged credentials reuse the negotiated client');
+  key.sk = 'offline-sk-2';
+  await collect(adapter, options);
+  gateway = 'https://second.example.test';
+  await collect(adapter, options);
+  assert.deepEqual(created, ['offline-sk-1', 'offline-sk-2', 'offline-sk-2']);
+});
+
+await check('unreadable image attachments leave an explicit note in the user message', async () => {
+  let request: any;
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' } }) },
+    catalog: fakeCatalog(models), attachments: { readImageRequest: async () => { throw new Error('offline missing attachment'); } },
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* (value) { request = value; yield { finish: 'stop' }; } }),
+  });
+  await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe this:' }, { type: 'image', attachment: { mediaType: 'image/png' } }] }] });
+  assert.match(request.messages[0].content, /Describe this:.*图片.*无法读取/);
+});
+
+await check('cancelling while reading an image never sends a model request', async () => {
+  const controller = new AbortController();
+  let requested = false;
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' } }) }, catalog: fakeCatalog(models),
+    attachments: { readImageRequest: async () => { controller.abort(new Error('offline custom reason')); throw new Error('image read interrupted'); } },
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* () { requested = true; yield { finish: 'stop' }; } }),
+  });
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', signal: controller.signal, messages: [{ role: 'user', content: [{ type: 'image', attachment: { mediaType: 'image/png' } }] }] });
+  assert.equal(requested, false);
+  assert.equal(finishChunk(out).reason.kind, 'aborted');
+});
+
+await check('empty tool-call arrays do not invent a tool-call finish', async () => {
+  const { adapter } = adapterWith([{ text: 'done' }, { toolCalls: [] }, { finish: 'stop' }]);
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+  assert.equal(finishChunk(out).reason.kind, 'stop');
+});
+
+await check('deterministic HTTP rejections are excluded from the provider retry policy', async () => {
+  const { GatewayError } = await import('../src/gateway.ts');
+  for (const status of [400, 401, 402, 403, 404, 413, 422, 429, 500, 503]) {
+    const adapter = createCodeArtsAdapter({
+      credentials: { resolve: async () => ({ key: { ak: 'A', sk: 'S', securityToken: 'T' } }) }, catalog: fakeCatalog(models),
+      createClient: () => ({ heartbeat: async () => true, streamChat: async function* () { throw new GatewayError('offline HTTP rejection', { status, retryable: status === 429 || status >= 500 }); } }),
+    });
+    const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+    const failure = finishChunk(out).reason.failure;
+    assert.ok(typeof failure?.code === 'string');
+    assert.equal(adapter.providerRetryPolicy().retryableCodes.includes(failure.code), status === 429 || status >= 500, String(status));
+  }
 });

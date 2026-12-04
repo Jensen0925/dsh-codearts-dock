@@ -20,16 +20,16 @@ async function identify(input: AccountInput, options: LookupOptions, stored = fa
   if (input.authType === 'browser') {
     if (options.readOnly) {
       // Refresh-token exchange rotates upstream state even when nothing is saved locally.
-      if (!input.expiresAt || Date.parse(input.expiresAt) <= Date.now()) throw verificationError()
-    } else if (stored) entry = await resolveBrowserAccount(input as StoredAccount, { signal, fetch: fetcher })
-    else if (!input.expiresAt || Date.parse(input.expiresAt) <= Date.now() + 300_000) {
+      if (!input.expiresAt || !Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now()) throw verificationError()
+    } else if (stored) entry = await resolveBrowserAccount(input as StoredAccount, { signal, fetch: options.fetch })
+    else if (!input.expiresAt || !Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now() + 300_000) {
       if (input.browserAuth?.authorizationMethod === 'code' && input.browserAuth.refreshToken && input.browserAuth.privateKeyPem) {
         const grant: BrowserGrant = { ak: input.ak, sk: input.sk, securityToken: input.securityToken!, expiration: input.expiresAt!, ...input.browserAuth }
         const renewed = await refreshBrowserGrant(grant, { fetch: fetcher, signal })
         entry = { ...input, ak: renewed.ak, sk: renewed.sk, securityToken: renewed.securityToken, expiresAt: renewed.expiration,
           browserAuth: { clientId: renewed.clientId, authorizationMethod: renewed.authorizationMethod,
             refreshToken: renewed.refreshToken, privateKeyPem: renewed.privateKeyPem } }
-      } else if (!input.expiresAt || Date.parse(input.expiresAt) <= Date.now()) throw verificationError()
+      } else if (!input.expiresAt || !Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now()) throw verificationError()
     }
     if (!entry.securityToken) throw verificationError()
     triple = { ak: entry.ak, sk: entry.sk, securityToken: entry.securityToken }

@@ -182,3 +182,20 @@ test('cached catalogs reject incomplete entries and normalize legacy output rese
     assert.equal(catalog.find(base.id)?.maxOutput, 8192, 'cache restore applies the same quarter-window budget')
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
+
+test('malformed neighbors cannot discard a valid model and duplicate IDs stay unique', async () => {
+  const calls: unknown[] = []
+  const result = await discoverModels({
+    async getJson() { return { builtinModels: [null, { model_id: 42 }, upstream, { ...upstream, model_name: 'latest name' }] } },
+    async postJson(_path: string, body: unknown) { calls.push(body); return { variants: {} } },
+  })
+  assert.equal(result.source, 'gateway')
+  assert.deepEqual(result.models.map(model => [model.id, model.name]), [['m1', 'latest name']])
+  assert.deepEqual(calls, [{ model_names: ['m1'] }])
+})
+
+test('thinking metadata is normalized before it reaches consumers', async () => {
+  const result = await discoverModels(client({ variants: { m1: { strengths: ['high', null, 2, '', 'high', 'max', '<script>'], default_strength: 'unavailable' } } }))
+  assert.deepEqual(result.models[0].strengths, ['high', 'max'])
+  assert.equal(result.models[0].defaultStrength, undefined)
+})

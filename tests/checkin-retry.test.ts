@@ -202,6 +202,37 @@ test('expired campaigns are excluded consistently from the read-only status and 
   assert.equal(calls.posts.length, 0)
 })
 
+test.each([undefined, null, 'AUTO_GRANT', 'UNKNOWN'])('undeclared manual mode %s never reaches a claim POST', async mode => {
+  const { client, calls } = fake({ items: [benefit(34, { extra: { triggerMode: mode } })] })
+  assert.equal((await checkin.readCheckin(client, { accountId: 'mode', now: clock })).claimable, false)
+  await checkin.claimDaily(client, { accountId: 'mode', now: clock })
+  assert.equal((await claimBenefit(client, 34)).ok, false)
+  assert.equal(calls.posts.length, 0)
+})
+
+test.each(['exact', 'invalid'])('campaigns with %s expiry are excluded by both the status and direct claim guard', async kind => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(clock)
+  const { client, calls } = fake({ items: [benefit(34, { expireAt: kind === 'exact' ? clock.toISOString() : 'invalid-date' })] })
+  assert.equal((await checkin.readCheckin(client, { accountId: 'expiry', now: clock })).claimable, false)
+  await checkin.claimDaily(client, { accountId: 'expiry', now: clock })
+  assert.equal((await claimBenefit(client, 34)).ok, false)
+  assert.equal(calls.posts.length, 0)
+})
+
+test('a malformed welfare response preserves pending claims and schedules a bounded read retry', async () => {
+  const { client, calls } = fake({ outcomes: [network()] })
+  await checkin.claimDaily(client, { accountId: 'malformed', now: clock })
+  const attempt = stored('malformed')
+  client.getJson = async () => ({ data: { items: {} } }) as any
+  const result = await checkin.claimDaily(client, { accountId: 'malformed', now: later(60_000) })
+  assert.equal(result.readFailure, true)
+  assert.equal(result.retryState, 'cooling')
+  assert.equal(result.nextRetryAt, later(120_000).getTime())
+  assert.deepEqual(stored('malformed'), attempt, 'a corrupt list cannot retire a valid pending claim')
+  assert.equal(calls.posts.length, 1)
+})
+
 test('the daily summary reports a remaining failure instead of an already-claimed campaign', async () => {
   const { client } = fake({ items: [benefit(34), benefit(40)], outcomes: [{ code: 'ALREADY_CLAIMED', message: '已经领取' }, network()] })
   await checkin.claimDaily(client, { accountId: 'mixed', now: clock })

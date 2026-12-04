@@ -1,0 +1,581 @@
+{
+  "generatedAt": "2026-12-04T06:29:11.856Z",
+  "node": "v26.13.1",
+  "platform": "darwin",
+  "arch": "arm64",
+  "nativeSm4Gcm": true,
+  "baseline": "0d3acfb026b3e6817e9dd79435c2a2b6a983dfe2",
+  "minimumWarmupRuns": 2,
+  "warmupMilliseconds": 50,
+  "targetSampleMilliseconds": 30,
+  "statistic": "median",
+  "scope": "synthetic CPU-only protocol work; excludes network, model inference and user credentials",
+  "crypto": [
+    {
+      "bytes": 128,
+      "samples": 7,
+      "paths": [
+        {
+          "path": "baseline",
+          "encryptMs": 0.11379618473895571,
+          "decryptMs": 0.08523899147727286,
+          "encryptMeasurement": {
+            "medianMs": 0.11379618473895571,
+            "iterationsPerSample": 249,
+            "warmupRuns": 414,
+            "sampleMs": [
+              0.1138785140562249,
+              0.11483132530120489,
+              0.11508584337349385,
+              0.11347489959839353,
+              0.11379618473895571,
+              0.10323042168674709,
+              0.08507563453815258
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.08523899147727286,
+            "iterationsPerSample": 352,
+            "warmupRuns": 586,
+            "sampleMs": [
+              0.08538659943181819,
+              0.08520857102272733,
+              0.08473994034090912,
+              0.08640103977272708,
+              0.08507504829545454,
+              0.11533605397727277,
+              0.08523899147727286
+            ]
+          },
+          "encryptSpeedup": 1,
+          "decryptSpeedup": 1
+        },
+        {
+          "path": "selected",
+          "encryptMs": 0.003899118634259254,
+          "decryptMs": 0.0037183019706801402,
+          "encryptMeasurement": {
+            "medianMs": 0.003899118634259254,
+            "iterationsPerSample": 6912,
+            "warmupRuns": 11520,
+            "sampleMs": [
+              0.0047025944733796255,
+              0.004021128761574073,
+              0.0037854335937500087,
+              0.0038599356192129683,
+              0.004350091724537046,
+              0.003899118634259254,
+              0.0036629654224537133
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.0037183019706801402,
+            "iterationsPerSample": 8322,
+            "warmupRuns": 13869,
+            "sampleMs": [
+              0.003945946527277097,
+              0.003560141792838253,
+              0.0033591434751261712,
+              0.0037793097813025845,
+              0.0037183019706801402,
+              0.0034506378274453044,
+              0.003793213770728194
+            ]
+          },
+          "encryptSpeedup": 29.18510448466374,
+          "decryptSpeedup": 22.924171342028256
+        },
+        {
+          "path": "Electron fallback",
+          "encryptMs": 0.010811545795170694,
+          "decryptMs": 0.011216889714073485,
+          "encryptMeasurement": {
+            "medianMs": 0.010811545795170694,
+            "iterationsPerSample": 2402,
+            "warmupRuns": 4003,
+            "sampleMs": [
+              0.011351512489592019,
+              0.011662139467110757,
+              0.01074436261448792,
+              0.010811545795170694,
+              0.01125072855953379,
+              0.010710987510408049,
+              0.010486712739383886
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.011216889714073485,
+            "iterationsPerSample": 2693,
+            "warmupRuns": 4488,
+            "sampleMs": [
+              0.011889311919792015,
+              0.010516973264017883,
+              0.010738163757890863,
+              0.011310728555514252,
+              0.011439534348310416,
+              0.01089006981062008,
+              0.011216889714073485
+            ]
+          },
+          "encryptSpeedup": 10.525431505806157,
+          "decryptSpeedup": 7.5991646213946575
+        }
+      ]
+    },
+    {
+      "bytes": 4096,
+      "samples": 7,
+      "paths": [
+        {
+          "path": "baseline",
+          "encryptMs": 1.8266445882352935,
+          "decryptMs": 1.8336029411764632,
+          "encryptMeasurement": {
+            "medianMs": 1.8266445882352935,
+            "iterationsPerSample": 17,
+            "warmupRuns": 28,
+            "sampleMs": [
+              1.767475529411767,
+              1.7643382352941097,
+              1.7654804117647098,
+              1.8266445882352935,
+              1.9754387647058806,
+              1.9504779411764797,
+              1.898696058823522
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 1.8336029411764632,
+            "iterationsPerSample": 17,
+            "warmupRuns": 29,
+            "sampleMs": [
+              1.7728725294117633,
+              1.7774485294117794,
+              1.977416647058817,
+              1.909362764705881,
+              1.855840705882335,
+              1.8336029411764632,
+              1.7921397058823512
+            ]
+          },
+          "encryptSpeedup": 1,
+          "decryptSpeedup": 1
+        },
+        {
+          "path": "selected",
+          "encryptMs": 0.031238989637305814,
+          "decryptMs": 0.03065519514767903,
+          "encryptMeasurement": {
+            "medianMs": 0.031238989637305814,
+            "iterationsPerSample": 965,
+            "warmupRuns": 1608,
+            "sampleMs": [
+              0.029647495336787545,
+              0.03047206424870463,
+              0.02958769430051783,
+              0.031238989637305814,
+              0.03161990569948159,
+              0.03125751295336752,
+              0.031559196891191556
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.03065519514767903,
+            "iterationsPerSample": 948,
+            "warmupRuns": 1580,
+            "sampleMs": [
+              0.032108297468354446,
+              0.03065519514767903,
+              0.03084410232067516,
+              0.030745078059071757,
+              0.030342123417721602,
+              0.029767668776371523,
+              0.030235319620253075
+            ]
+          },
+          "encryptSpeedup": 58.47322879014954,
+          "decryptSpeedup": 59.81377487056347
+        },
+        {
+          "path": "Electron fallback",
+          "encryptMs": 0.05834257289527786,
+          "decryptMs": 0.058295010288066273,
+          "encryptMeasurement": {
+            "medianMs": 0.05834257289527786,
+            "iterationsPerSample": 487,
+            "warmupRuns": 811,
+            "sampleMs": [
+              0.05917719096509268,
+              0.05834257289527786,
+              0.060228525667351755,
+              0.05784488295687896,
+              0.05772270636550258,
+              0.05890657084188912,
+              0.05752678028747453
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.058295010288066273,
+            "iterationsPerSample": 486,
+            "warmupRuns": 809,
+            "sampleMs": [
+              0.05783436213991785,
+              0.05944032921810777,
+              0.058295010288066273,
+              0.05943810082304488,
+              0.057306327160494004,
+              0.05738700411522658,
+              0.05856190123456796
+            ]
+          },
+          "encryptSpeedup": 31.308948124623054,
+          "decryptSpeedup": 31.453857407618038
+        }
+      ]
+    },
+    {
+      "bytes": 65536,
+      "samples": 7,
+      "paths": [
+        {
+          "path": "baseline",
+          "encryptMs": 27.764374999999973,
+          "decryptMs": 27.95572949999996,
+          "encryptMeasurement": {
+            "medianMs": 27.764374999999973,
+            "iterationsPerSample": 2,
+            "warmupRuns": 2,
+            "sampleMs": [
+              27.904166499999974,
+              27.901562499999955,
+              27.882771000000048,
+              27.679750000000013,
+              27.628396000000066,
+              27.6542915,
+              27.764374999999973
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 27.95572949999996,
+            "iterationsPerSample": 2,
+            "warmupRuns": 2,
+            "sampleMs": [
+              27.681562500000155,
+              28.478437499999927,
+              27.95572949999996,
+              29.018604500000038,
+              28.170062500000085,
+              27.717145999999957,
+              27.664541499999814
+            ]
+          },
+          "encryptSpeedup": 1,
+          "decryptSpeedup": 1
+        },
+        {
+          "path": "selected",
+          "encryptMs": 0.4482512537313379,
+          "decryptMs": 0.4479315428571421,
+          "encryptMeasurement": {
+            "medianMs": 0.4482512537313379,
+            "iterationsPerSample": 67,
+            "warmupRuns": 112,
+            "sampleMs": [
+              0.44927488059702636,
+              0.44887313432835396,
+              0.4482512537313379,
+              0.44316105970149544,
+              0.4446094626865664,
+              0.4562120746268735,
+              0.4217555970149282
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.4479315428571421,
+            "iterationsPerSample": 70,
+            "warmupRuns": 117,
+            "sampleMs": [
+              0.42722560000000676,
+              0.5845803571428665,
+              0.4479315428571421,
+              0.4412714285714303,
+              0.4501571428571359,
+              0.4486166714285771,
+              0.4441934571428646
+            ]
+          },
+          "encryptSpeedup": 61.93931365251846,
+          "decryptSpeedup": 62.4107186595605
+        },
+        {
+          "path": "Electron fallback",
+          "encryptMs": 0.7974583243243172,
+          "decryptMs": 0.7956886052631585,
+          "encryptMeasurement": {
+            "medianMs": 0.7974583243243172,
+            "iterationsPerSample": 37,
+            "warmupRuns": 62,
+            "sampleMs": [
+              0.9063243243243149,
+              0.7925168918918889,
+              0.796832189189199,
+              0.7974583243243172,
+              0.7966520270270308,
+              0.8027567567567628,
+              0.8103727297297204
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 0.7956886052631585,
+            "iterationsPerSample": 38,
+            "warmupRuns": 64,
+            "sampleMs": [
+              0.7927916842105142,
+              0.7940307105263137,
+              0.7956886052631585,
+              0.8016633947368303,
+              0.7968103157894755,
+              0.7917554736842296,
+              0.7963037368420995
+            ]
+          },
+          "encryptSpeedup": 34.816082738273,
+          "decryptSpeedup": 35.13400759428262
+        }
+      ]
+    },
+    {
+      "bytes": 1048576,
+      "samples": 7,
+      "paths": [
+        {
+          "path": "baseline",
+          "encryptMs": 442.6917919999996,
+          "decryptMs": 443.33941699999923,
+          "encryptMeasurement": {
+            "medianMs": 442.6917919999996,
+            "iterationsPerSample": 1,
+            "warmupRuns": 2,
+            "sampleMs": [
+              442.48920799999996,
+              446.39758399999937,
+              442.2822500000002,
+              442.6917919999996,
+              441.8244159999995,
+              442.8679169999996,
+              442.73975000000064
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 443.33941699999923,
+            "iterationsPerSample": 1,
+            "warmupRuns": 2,
+            "sampleMs": [
+              441.8184170000004,
+              445.6856250000001,
+              443.33941699999923,
+              447.9482909999988,
+              442.83908300000076,
+              443.53141700000015,
+              442.9475000000002
+            ]
+          },
+          "encryptSpeedup": 1,
+          "decryptSpeedup": 1
+        },
+        {
+          "path": "selected",
+          "encryptMs": 6.762249999999767,
+          "decryptMs": 6.889716600000247,
+          "encryptMeasurement": {
+            "medianMs": 6.762249999999767,
+            "iterationsPerSample": 5,
+            "warmupRuns": 8,
+            "sampleMs": [
+              7.039683399999921,
+              7.060933400000067,
+              6.598008399999889,
+              6.738833399999931,
+              6.759191600000122,
+              6.762249999999767,
+              6.770899999999893
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 6.889716600000247,
+            "iterationsPerSample": 5,
+            "warmupRuns": 8,
+            "sampleMs": [
+              6.816483399999925,
+              6.872266600000148,
+              6.896441599999889,
+              6.889716600000247,
+              6.94238320000004,
+              7.098433399999704,
+              6.7203666000001245
+            ]
+          },
+          "encryptSpeedup": 65.46516203926427,
+          "decryptSpeedup": 64.34799030775567
+        },
+        {
+          "path": "Electron fallback",
+          "encryptMs": 12.611444666667012,
+          "decryptMs": 12.633513999999801,
+          "encryptMeasurement": {
+            "medianMs": 12.611444666667012,
+            "iterationsPerSample": 3,
+            "warmupRuns": 4,
+            "sampleMs": [
+              12.611444666667012,
+              12.605958333332941,
+              12.619833333333494,
+              12.761125000000296,
+              12.693583333333057,
+              12.592319333333458,
+              12.569694666666692
+            ]
+          },
+          "decryptMeasurement": {
+            "medianMs": 12.633513999999801,
+            "iterationsPerSample": 3,
+            "warmupRuns": 4,
+            "sampleMs": [
+              12.627791666666477,
+              12.616416666666433,
+              12.647485999999844,
+              12.633513999999801,
+              12.755819666666866,
+              12.59266666666675,
+              12.699222000000495
+            ]
+          },
+          "encryptSpeedup": 35.10238546818248,
+          "decryptSpeedup": 35.09232799362127
+        }
+      ]
+    }
+  ],
+  "sse": [
+    {
+      "payloadCharacters": 4096,
+      "frameCharacters": 4106,
+      "chunkCharacters": 64,
+      "chunks": 65,
+      "samples": 3,
+      "baselineMs": 0.04219980916030403,
+      "incrementalMs": 0.0028873564144400767,
+      "speedup": 14.615379296181391,
+      "baselineMeasurement": {
+        "medianMs": 0.04219980916030403,
+        "iterationsPerSample": 655,
+        "warmupRuns": 1091,
+        "sampleMs": [
+          0.042293003053435606,
+          0.04219980916030403,
+          0.04217404580152641
+        ]
+      },
+      "incrementalMeasurement": {
+        "medianMs": 0.0028873564144400767,
+        "iterationsPerSample": 9806,
+        "warmupRuns": 16343,
+        "sampleMs": [
+          0.0028873564144400767,
+          0.0028893619212726424,
+          0.002881522333265419
+        ]
+      }
+    },
+    {
+      "payloadCharacters": 65536,
+      "frameCharacters": 65546,
+      "chunkCharacters": 64,
+      "chunks": 1025,
+      "samples": 3,
+      "baselineMs": 9.035041749999891,
+      "incrementalMs": 0.0437417789317517,
+      "speedup": 206.55405359934846,
+      "baselineMeasurement": {
+        "medianMs": 9.035041749999891,
+        "iterationsPerSample": 4,
+        "warmupRuns": 6,
+        "sampleMs": [
+          9.035041749999891,
+          9.031093749999854,
+          9.042895999999928
+        ]
+      },
+      "incrementalMeasurement": {
+        "medianMs": 0.0437417789317517,
+        "iterationsPerSample": 674,
+        "warmupRuns": 1122,
+        "sampleMs": [
+          0.04329240801187077,
+          0.0437417789317517,
+          0.043882913946588234
+        ]
+      }
+    },
+    {
+      "payloadCharacters": 1048576,
+      "frameCharacters": 1048586,
+      "chunkCharacters": 4096,
+      "chunks": 257,
+      "samples": 3,
+      "baselineMs": 41.631084000000556,
+      "incrementalMs": 0.14514072549019486,
+      "speedup": 286.83254723577215,
+      "baselineMeasurement": {
+        "medianMs": 41.631084000000556,
+        "iterationsPerSample": 1,
+        "warmupRuns": 2,
+        "sampleMs": [
+          42.979041999999026,
+          41.631084000000556,
+          41.36233299999731
+        ]
+      },
+      "incrementalMeasurement": {
+        "medianMs": 0.14514072549019486,
+        "iterationsPerSample": 204,
+        "warmupRuns": 340,
+        "sampleMs": [
+          0.14514072549019486,
+          0.14444934313725719,
+          0.14820955882352757
+        ]
+      }
+    },
+    {
+      "payloadCharacters": 1048576,
+      "frameCharacters": 1048586,
+      "chunkCharacters": 64,
+      "chunks": 16385,
+      "samples": 3,
+      "baselineMs": 2871.1810000000005,
+      "incrementalMs": 0.6838343749999695,
+      "speedup": 4198.649709588128,
+      "baselineMeasurement": {
+        "medianMs": 2871.1810000000005,
+        "iterationsPerSample": 1,
+        "warmupRuns": 2,
+        "sampleMs": [
+          2823.8536249999997,
+          2871.1810000000005,
+          2884.1384169999983
+        ]
+      },
+      "incrementalMeasurement": {
+        "medianMs": 0.6838343749999695,
+        "iterationsPerSample": 40,
+        "warmupRuns": 67,
+        "sampleMs": [
+          0.7007854249999582,
+          0.6838343749999695,
+          0.6808979000000364
+        ]
+      }
+    }
+  ]
+}

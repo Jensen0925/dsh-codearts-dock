@@ -20,7 +20,7 @@
  * the settings page never returns a full key to the browser — only a mask.
  */
 
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import type { BrowserGrant } from './browser-auth.js'
@@ -175,13 +175,13 @@ export function normaliseStore(parsed) {
  * @returns {Account|null} the account, or null when it carries no usable pair.
  */
 function accountFrom(raw): StoredAccount | null {
-  if (raw === null || typeof raw !== 'object') return null
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const ak = raw.ak ?? raw.accessKeyId ?? raw.access_key_id ?? raw['Access Key Id']
   const sk = raw.sk ?? raw.secretAccessKey ?? raw.secret_access_key ?? raw['Secret Access Key']
-  if (!ak || !sk) return null
-  const trimmedAk = String(ak).trim()
-  const trimmedSk = String(sk).trim()
-  if (trimmedAk === '' || trimmedSk === '') return null
+  if (typeof ak !== 'string' || typeof sk !== 'string') return null
+  const trimmedAk = ak.trim()
+  const trimmedSk = sk.trim()
+  if (!trimmedAk || !trimmedSk || /[\u0000-\u001f\u007f]/.test(trimmedAk + trimmedSk)) return null
   const id = validLocalId(raw.id) ?? accountIdOf(trimmedAk)
   let browser: Partial<StoredAccount> = {}
   // Never turn an incomplete temporary credential into a permanent AK/SK pair.
@@ -285,6 +285,8 @@ function mutateAccounts<T>(operation: () => Promise<T>): Promise<T> {
 export const addAccount = (input: AccountInput) => mutateAccounts(() => addAccountUnlocked(input))
 export const addAccounts = (entries: AccountInput[]) => mutateAccounts(() => addAccountsUnlocked(entries))
 export const removeAccount = (id: string) => mutateAccounts(() => removeAccountUnlocked(id))
+/** An empty current document prevents read-only legacy files from restoring cleared accounts. */
+export const clearAccounts = () => mutateAccounts(() => writeStore(emptyStore()))
 export const setActiveAccount = (id: string) => mutateAccounts(() => setActiveAccountUnlocked(id))
 export const renameAccount = (id: string, label: string) => mutateAccounts(() => renameAccountUnlocked(id, label))
 export const rememberAccountName = (id: string, accountName: string) =>
@@ -542,12 +544,14 @@ export function parseImport(text: string) {
     try {
       const parsed = JSON.parse(raw)
       const store = normaliseStore(parsed)
+      const entries = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.accounts) ? parsed.accounts : [parsed]
       return {
         accounts: store.accounts,
-        skipped: 0,
+        skipped: entries.length - store.accounts.length,
       }
     } catch {
-      // Fall through to the line formats.
+      // Broken JSON must not become a fabricated AK/SK pair through line parsing.
+      return { accounts: [], skipped: 1 }
     }
   }
 
@@ -620,7 +624,7 @@ function splitLine(line: string): string[] {
       }
     }
     cells.push(current)
-    return cells
+    return quoted ? [] : cells
   }
   return text.split(/\s+/)
 }

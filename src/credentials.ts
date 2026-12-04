@@ -14,12 +14,12 @@
  * otherwise leave the user stuck on a source that can never work.
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getSts, StsError } from './sts.js'
-import { activeAccount, defaultLabel, locateStore } from './accounts.js'
+import { getSts } from './sts.js'
+import { activeAccount, clearAccounts, defaultLabel, locateStore, normaliseStore } from './accounts.js'
 import { resolveBrowserAccount } from './browser-credentials.js'
 import {
   CONFIG_DIR,
@@ -99,6 +99,9 @@ export function readSavedCredentials(path = CREDENTIAL_PATH) {
     if (!existsSync(candidate)) continue
     try {
       const parsed = JSON.parse(readFileSync(candidate, 'utf8'))
+      if (Array.isArray(parsed) || Array.isArray(parsed?.accounts)) {
+        return normaliseKey(activeAccount(normaliseStore(parsed)))
+      }
       const key = normaliseKey(parsed)
       if (key) return key
     } catch {
@@ -126,7 +129,7 @@ function normaliseKey(parsed: any): StoredKey | null {
 }
 
 /** Which sources exist, most durable first. */
-export function listCandidates(): CredentialCandidate[] {
+export function listCandidates(stopAfter?: CredentialCandidate['source']): CredentialCandidate[] {
   const candidates: CredentialCandidate[] = []
 
   const envAk = process.env[ENV_AK]?.trim()
@@ -139,6 +142,7 @@ export function listCandidates(): CredentialCandidate[] {
       label: `环境变量 ${ENV_AK} / ${ENV_SK}`,
     })
   }
+  if (stopAfter === 'env') return candidates
 
   // Only the account explicitly selected by the user serves requests.
   // The path comes from the store itself rather than from CREDENTIAL_PATH: on a
@@ -156,6 +160,7 @@ export function listCandidates(): CredentialCandidate[] {
       ...(active.authType === 'browser' ? { browser: true } : {}),
     })
   }
+  if (stopAfter === 'file') return candidates
 
   const borrowed = readCodeArtsSignIn()
   if (borrowed) {
@@ -298,11 +303,11 @@ export async function saveCredentials(ak: string, sk: string): Promise<StoredKey
 
 /**
  * Remove the saved credentials.
- * @returns {Promise<void>} resolves when the file is gone.
+ * Keep an empty current store so read-only legacy sources cannot restore it.
+ * @returns {Promise<void>} resolves when the empty store is durable.
  */
 export async function clearCredentials() {
-  const { rm } = await import('node:fs/promises')
-  await rm(CREDENTIAL_PATH, { force: true })
+  await clearAccounts()
 }
 
 /** Mask a key for display: enough to recognise, not enough to reuse. */
@@ -356,12 +361,11 @@ export class CredentialProvider {
   }
 
   async #resolveCandidates(generation: number): Promise<ResolvedCredential> {
-    const candidates = listCandidates()
-    // Includes credential values so rotating a secret cannot reuse its old STS.
-    const signature = JSON.stringify(candidates)
-    if (this.candidateSignature === signature && this.cached && this.#isFresh()) return this.cached
+    // A lower-priority desktop database cannot supersede a live env/file key.
+    // Recheck only the selected source and everything above it on cache hits.
+    if (this.cached && this.#isFresh() && this.candidateSignature === JSON.stringify(listCandidates(this.resolvedFrom?.source))) return this.cached
     this.cached = null
-    return this.#resolveUncached(candidates, generation)
+    return this.#resolveUncached(listCandidates(), generation)
   }
 
   /** Whether the cached triple is still usable with margin. */
@@ -402,7 +406,7 @@ export class CredentialProvider {
       }
       this.cached = resolved
       this.resolvedFrom = candidate
-      this.candidateSignature = JSON.stringify(listCandidates())
+      this.candidateSignature = JSON.stringify(listCandidates(candidate.source))
       this.lastError = null
       this.#scheduleRenewal()
       return resolved
@@ -482,7 +486,7 @@ export class CredentialProvider {
 
   /** Recheck the chosen credentials and every higher-priority source after IAM. */
   #candidateStillAllowed(candidate: CredentialCandidate, candidates: CredentialCandidate[]): boolean {
-    const current = listCandidates()
+    const current = listCandidates(candidate.source)
     const index = candidates.indexOf(candidate)
     // A new or rotated higher-priority source must get its own verification,
     // even when the lower-priority account we just resolved still exists.

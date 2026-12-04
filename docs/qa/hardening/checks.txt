@@ -1,0 +1,1168 @@
+$ pnpm run typecheck
+exit=0; durationMs=2501.1
+
+> dsh-codearts-dock@1.8.3 typecheck <checkout>
+> tsc --noEmit && tsc --noEmit -p tsconfig.tests.json && tsc --noEmit -p tsconfig.client.json
+
+
+$ pnpm test
+exit=0; durationMs=43418.6
+
+> dsh-codearts-dock@1.8.3 test <checkout>
+> pnpm run build:client && pnpm run check:legal && node --import tsx/esm scripts/test.ts
+
+
+> dsh-codearts-dock@1.8.3 build:client <checkout>
+> node scripts/build-client.mjs
+
+
+> dsh-codearts-dock@1.8.3 check:legal <checkout>
+> bash scripts/check-legal.sh
+
+=== 发布文档与安全说明检查 ===
+✓ LICENSE 存在且为 MIT
+✓ DISCLAIMER.md 存在
+✓ DISCLAIMER 声明无关联
+✓ DISCLAIMER 声明商标描述性使用
+✓ DISCLAIMER 声明无担保
+✓ SECURITY.md 存在
+✓ README 顶部有非官方声明
+✓ README 声明与华为无关联
+✓ README 链到免责声明
+✓ README 链到安全说明
+✓ THIRD_PARTY_NOTICES 存在
+✓ README 无逆向措辞
+✓ README 声明不绕过计费
+✓ 凭据借用声明仅本机本人
+✓ 凭证文件权限 0600
+✓ 无第三方遥测域名
+✓ package.json 有 license 字段
+✓ package.json 无死链接
+✓ README 使用公开发行名称
+✓ 无旧版仅限自用的发行声明
+✓ 新文档已列入 files
+✓ .gitignore 排除凭证文件
+
+全部通过。
+
+ RUN  v4.1.11 <checkout>
+
+···············································
+
+ Test Files  1 passed (1)
+      Tests  47 passed (47)
+   Start at  14:27:46
+   Duration  158ms (transform 54ms, setup 0ms, import 78ms, tests 6ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  14:27:46
+   Duration  162ms (transform 65ms, setup 0ms, import 85ms, tests 9ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  14:27:46
+   Duration  183ms (transform 73ms, setup 0ms, import 99ms, tests 16ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·········································
+
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+   Start at  14:27:47
+   Duration  211ms (transform 74ms, setup 0ms, import 104ms, tests 37ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  14:27:47
+   Duration  173ms (transform 18ms, setup 0ms, import 27ms, tests 73ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····································
+
+ Test Files  1 passed (1)
+      Tests  37 passed (37)
+   Start at  14:27:47
+   Duration  174ms (transform 70ms, setup 0ms, import 94ms, tests 8ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  14:27:48
+   Duration  345ms (transform 61ms, setup 0ms, import 137ms, tests 137ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+································
+
+ Test Files  1 passed (1)
+      Tests  32 passed (32)
+   Start at  14:27:48
+   Duration  1.02s (transform 157ms, setup 0ms, import 210ms, tests 737ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  14:27:49
+   Duration  179ms (transform 46ms, setup 0ms, import 68ms, tests 40ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··········
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  14:27:50
+   Duration  360ms (transform 46ms, setup 0ms, import 68ms, tests 218ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+························
+
+ Test Files  1 passed (1)
+      Tests  24 passed (24)
+   Start at  14:27:50
+   Duration  250ms (transform 85ms, setup 0ms, import 116ms, tests 61ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······································
+
+ Test Files  1 passed (1)
+      Tests  39 passed (39)
+   Start at  14:27:51
+   Duration  183ms (transform 55ms, setup 0ms, import 71ms, tests 42ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  14:27:51
+   Duration  438ms (transform 124ms, setup 0ms, import 168ms, tests 199ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  14:27:52
+   Duration  102ms (transform 20ms, setup 0ms, import 29ms, tests 3ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+············
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  14:27:52
+   Duration  203ms (transform 71ms, setup 0ms, import 103ms, tests 27ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···························
+
+ Test Files  1 passed (1)
+      Tests  27 passed (27)
+   Start at  14:27:52
+   Duration  338ms (transform 131ms, setup 0ms, import 179ms, tests 87ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·········
+
+ Test Files  1 passed (1)
+      Tests  9 passed (9)
+   Start at  14:27:53
+   Duration  144ms (transform 33ms, setup 0ms, import 45ms, tests 28ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  14:27:53
+   Duration  103ms (transform 17ms, setup 0ms, import 23ms, tests 11ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  14:27:53
+   Duration  117ms (transform 17ms, setup 0ms, import 24ms, tests 21ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  14:27:54
+   Duration  140ms (transform 13ms, setup 0ms, import 19ms, tests 45ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+············
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  14:27:54
+   Duration  109ms (transform 21ms, setup 0ms, import 29ms, tests 7ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  14:27:54
+   Duration  146ms (transform 54ms, setup 0ms, import 70ms, tests 5ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  14:27:55
+   Duration  151ms (transform 56ms, setup 0ms, import 78ms, tests 3ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  14:27:55
+   Duration  260ms (transform 120ms, setup 0ms, import 167ms, tests 23ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··········
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  14:27:55
+   Duration  159ms (transform 52ms, setup 0ms, import 68ms, tests 19ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+········································
+
+ Test Files  1 passed (1)
+      Tests  40 passed (40)
+   Start at  14:27:56
+   Duration  230ms (transform 39ms, setup 0ms, import 53ms, tests 105ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·················
+
+ Test Files  1 passed (1)
+      Tests  17 passed (17)
+   Start at  14:27:56
+   Duration  127ms (transform 16ms, setup 0ms, import 23ms, tests 32ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  14:27:56
+   Duration  244ms (transform 121ms, setup 0ms, import 164ms, tests 8ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  14:27:57
+   Duration  252ms (transform 123ms, setup 0ms, import 170ms, tests 10ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  14:27:57
+   Duration  107ms (transform 18ms, setup 0ms, import 27ms, tests 10ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  14:27:58
+   Duration  185ms (transform 18ms, setup 0ms, import 25ms, tests 87ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  14:27:58
+   Duration  110ms (transform 18ms, setup 0ms, import 26ms, tests 13ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+················································································
+
+ Test Files  1 passed (1)
+      Tests  80 passed (80)
+   Start at  14:27:58
+   Duration  385ms (transform 55ms, setup 0ms, import 67ms, tests 246ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  14:27:59
+   Duration  149ms (transform 57ms, setup 0ms, import 73ms, tests 5ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  14:27:59
+   Duration  93ms (transform 14ms, setup 0ms, import 20ms, tests 1ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··············································
+
+ Test Files  1 passed (1)
+      Tests  46 passed (46)
+   Start at  14:27:59
+   Duration  107ms (transform 16ms, setup 0ms, import 23ms, tests 11ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···············································
+
+ Test Files  1 passed (1)
+      Tests  47 passed (47)
+   Start at  06:28:00
+   Duration  157ms (transform 54ms, setup 0ms, import 77ms, tests 6ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  06:28:00
+   Duration  168ms (transform 67ms, setup 0ms, import 88ms, tests 9ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  06:28:00
+   Duration  181ms (transform 68ms, setup 0ms, import 93ms, tests 15ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·········································
+
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+   Start at  06:28:01
+   Duration  213ms (transform 74ms, setup 0ms, import 103ms, tests 38ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  06:28:01
+   Duration  169ms (transform 18ms, setup 0ms, import 27ms, tests 69ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····································
+
+ Test Files  1 passed (1)
+      Tests  37 passed (37)
+   Start at  06:28:01
+   Duration  175ms (transform 69ms, setup 0ms, import 94ms, tests 8ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  06:28:02
+   Duration  315ms (transform 52ms, setup 0ms, import 136ms, tests 104ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+································
+
+ Test Files  1 passed (1)
+      Tests  32 passed (32)
+   Start at  06:28:02
+   Duration  1.02s (transform 157ms, setup 0ms, import 210ms, tests 740ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  06:28:03
+   Duration  187ms (transform 48ms, setup 0ms, import 72ms, tests 42ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··········
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  06:28:04
+   Duration  362ms (transform 47ms, setup 0ms, import 70ms, tests 219ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+························
+
+ Test Files  1 passed (1)
+      Tests  24 passed (24)
+   Start at  06:28:04
+   Duration  245ms (transform 86ms, setup 0ms, import 116ms, tests 58ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······································
+
+ Test Files  1 passed (1)
+      Tests  39 passed (39)
+   Start at  06:28:05
+   Duration  180ms (transform 52ms, setup 0ms, import 69ms, tests 40ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  06:28:05
+   Duration  435ms (transform 125ms, setup 0ms, import 168ms, tests 197ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  06:28:06
+   Duration  99ms (transform 18ms, setup 0ms, import 26ms, tests 3ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+············
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  06:28:06
+   Duration  202ms (transform 71ms, setup 0ms, import 102ms, tests 28ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···························
+
+ Test Files  1 passed (1)
+      Tests  27 passed (27)
+   Start at  06:28:06
+   Duration  365ms (transform 132ms, setup 0ms, import 178ms, tests 117ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·········
+
+ Test Files  1 passed (1)
+      Tests  9 passed (9)
+   Start at  06:28:07
+   Duration  144ms (transform 33ms, setup 0ms, import 46ms, tests 29ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  06:28:07
+   Duration  107ms (transform 18ms, setup 0ms, import 24ms, tests 12ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  06:28:07
+   Duration  110ms (transform 17ms, setup 0ms, import 24ms, tests 15ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  06:28:08
+   Duration  131ms (transform 13ms, setup 0ms, import 19ms, tests 43ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+············
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  06:28:08
+   Duration  105ms (transform 19ms, setup 0ms, import 28ms, tests 7ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  06:28:08
+   Duration  149ms (transform 56ms, setup 0ms, import 73ms, tests 5ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  06:28:09
+   Duration  161ms (transform 57ms, setup 0ms, import 80ms, tests 3ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  06:28:09
+   Duration  280ms (transform 127ms, setup 0ms, import 177ms, tests 26ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··········
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  06:28:09
+   Duration  163ms (transform 52ms, setup 0ms, import 68ms, tests 19ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+········································
+
+ Test Files  1 passed (1)
+      Tests  40 passed (40)
+   Start at  06:28:10
+   Duration  237ms (transform 40ms, setup 0ms, import 53ms, tests 110ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·················
+
+ Test Files  1 passed (1)
+      Tests  17 passed (17)
+   Start at  06:28:10
+   Duration  137ms (transform 16ms, setup 0ms, import 22ms, tests 33ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  06:28:10
+   Duration  254ms (transform 125ms, setup 0ms, import 170ms, tests 9ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  06:28:11
+   Duration  266ms (transform 131ms, setup 0ms, import 181ms, tests 11ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  06:28:11
+   Duration  107ms (transform 19ms, setup 0ms, import 28ms, tests 9ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  06:28:12
+   Duration  183ms (transform 18ms, setup 0ms, import 25ms, tests 88ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  06:28:12
+   Duration  110ms (transform 18ms, setup 0ms, import 26ms, tests 13ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+················································································
+
+ Test Files  1 passed (1)
+      Tests  80 passed (80)
+   Start at  06:28:12
+   Duration  407ms (transform 58ms, setup 0ms, import 71ms, tests 261ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  06:28:13
+   Duration  153ms (transform 59ms, setup 0ms, import 75ms, tests 5ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  06:28:13
+   Duration  91ms (transform 13ms, setup 0ms, import 19ms, tests 2ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··············································
+
+ Test Files  1 passed (1)
+      Tests  46 passed (46)
+   Start at  06:28:13
+   Duration  108ms (transform 17ms, setup 0ms, import 23ms, tests 11ms, environment 0ms)
+
+timezone UTC: every suite passed
+
+ RUN  v4.1.11 <checkout>
+
+···············································
+
+ Test Files  1 passed (1)
+      Tests  47 passed (47)
+   Start at  20:28:14
+   Duration  159ms (transform 55ms, setup 0ms, import 78ms, tests 6ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  20:28:14
+   Duration  169ms (transform 69ms, setup 0ms, import 90ms, tests 8ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  20:28:14
+   Duration  178ms (transform 68ms, setup 0ms, import 93ms, tests 15ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·········································
+
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+   Start at  20:28:15
+   Duration  212ms (transform 72ms, setup 0ms, import 102ms, tests 38ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  20:28:15
+   Duration  169ms (transform 18ms, setup 0ms, import 27ms, tests 70ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····································
+
+ Test Files  1 passed (1)
+      Tests  37 passed (37)
+   Start at  20:28:16
+   Duration  173ms (transform 69ms, setup 0ms, import 93ms, tests 8ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  20:28:16
+   Duration  306ms (transform 51ms, setup 0ms, import 132ms, tests 102ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+································
+
+ Test Files  1 passed (1)
+      Tests  32 passed (32)
+   Start at  20:28:16
+   Duration  1.03s (transform 165ms, setup 0ms, import 218ms, tests 741ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  20:28:18
+   Duration  185ms (transform 48ms, setup 0ms, import 71ms, tests 40ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··········
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  20:28:18
+   Duration  356ms (transform 45ms, setup 0ms, import 67ms, tests 217ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+························
+
+ Test Files  1 passed (1)
+      Tests  24 passed (24)
+   Start at  20:28:18
+   Duration  250ms (transform 89ms, setup 0ms, import 118ms, tests 59ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······································
+
+ Test Files  1 passed (1)
+      Tests  39 passed (39)
+   Start at  20:28:19
+   Duration  181ms (transform 53ms, setup 0ms, import 70ms, tests 40ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  20:28:19
+   Duration  438ms (transform 122ms, setup 0ms, import 165ms, tests 202ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  20:28:20
+   Duration  100ms (transform 18ms, setup 0ms, import 27ms, tests 3ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+············
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  20:28:20
+   Duration  203ms (transform 72ms, setup 0ms, import 105ms, tests 28ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···························
+
+ Test Files  1 passed (1)
+      Tests  27 passed (27)
+   Start at  20:28:20
+   Duration  343ms (transform 130ms, setup 0ms, import 177ms, tests 90ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·········
+
+ Test Files  1 passed (1)
+      Tests  9 passed (9)
+   Start at  20:28:21
+   Duration  149ms (transform 34ms, setup 0ms, import 46ms, tests 29ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  20:28:21
+   Duration  109ms (transform 18ms, setup 0ms, import 25ms, tests 11ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  20:28:22
+   Duration  113ms (transform 18ms, setup 0ms, import 25ms, tests 15ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  20:28:22
+   Duration  129ms (transform 13ms, setup 0ms, import 18ms, tests 38ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+············
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  20:28:22
+   Duration  108ms (transform 21ms, setup 0ms, import 30ms, tests 7ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  20:28:22
+   Duration  143ms (transform 50ms, setup 0ms, import 66ms, tests 5ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  20:28:23
+   Duration  152ms (transform 56ms, setup 0ms, import 79ms, tests 3ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  20:28:23
+   Duration  266ms (transform 122ms, setup 0ms, import 170ms, tests 24ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··········
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  20:28:24
+   Duration  158ms (transform 50ms, setup 0ms, import 65ms, tests 19ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+········································
+
+ Test Files  1 passed (1)
+      Tests  40 passed (40)
+   Start at  20:28:24
+   Duration  229ms (transform 40ms, setup 0ms, import 52ms, tests 103ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·················
+
+ Test Files  1 passed (1)
+      Tests  17 passed (17)
+   Start at  20:28:24
+   Duration  127ms (transform 16ms, setup 0ms, import 23ms, tests 32ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·············
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  20:28:25
+   Duration  245ms (transform 123ms, setup 0ms, import 166ms, tests 8ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  20:28:25
+   Duration  260ms (transform 126ms, setup 0ms, import 176ms, tests 11ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+····
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  20:28:25
+   Duration  109ms (transform 19ms, setup 0ms, import 28ms, tests 9ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·····
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  20:28:26
+   Duration  190ms (transform 19ms, setup 0ms, import 25ms, tests 93ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  20:28:26
+   Duration  110ms (transform 17ms, setup 0ms, import 26ms, tests 13ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+················································································
+
+ Test Files  1 passed (1)
+      Tests  80 passed (80)
+   Start at  20:28:26
+   Duration  394ms (transform 56ms, setup 0ms, import 68ms, tests 252ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+·······
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  20:28:27
+   Duration  147ms (transform 55ms, setup 0ms, import 71ms, tests 5ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+···
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  20:28:27
+   Duration  92ms (transform 14ms, setup 0ms, import 21ms, tests 2ms, environment 0ms)
+
+
+ RUN  v4.1.11 <checkout>
+
+··············································
+
+ Test Files  1 passed (1)
+      Tests  46 passed (46)
+   Start at  20:28:28
+   Duration  109ms (transform 17ms, setup 0ms, import 24ms, tests 11ms, environment 0ms)
+
+timezone Pacific/Kiritimati: every suite passed
+
+$ pnpm run test:compare --output=docs/qa/hardening/regressions.json
+exit=0; durationMs=7193.4
+
+> dsh-codearts-dock@1.8.3 test:compare <checkout>
+> node scripts/compare-revisions.mjs "--output=docs/qa/hardening/regressions.json"
+
+original: 31 files; 553 passed; 0 failed; 0 skipped
+before: 8 files; 86 passed; 36 failed; 0 skipped
+after: 8 files; 122 passed; 0 failed; 0 skipped
+Verified 36 failures against baseline 0d3acfb026b3e6817e9dd79435c2a2b6a983dfe2; the same test set now passes.
+
+$ pnpm run check:release
+exit=0; durationMs=2051.4
+
+> dsh-codearts-dock@1.8.3 check:release <checkout>
+> pnpm run build && node scripts/check-release.mjs && pnpm run verify:entry
+
+
+> dsh-codearts-dock@1.8.3 build <checkout>
+> tsc -p tsconfig.build.json && pnpm run build:client
+
+
+> dsh-codearts-dock@1.8.3 build:client <checkout>
+> node scripts/build-client.mjs
+
+release: package metadata, bundle, locale, index and documentation links passed
+
+> dsh-codearts-dock@1.8.3 verify:entry <checkout>
+> node scripts/verify-entry.mjs
+
+entry: dist/index.js exists and imports successfully
+
+$ pnpm run check:package
+exit=0; durationMs=690.9
+
+> dsh-codearts-dock@1.8.3 check:package <checkout>
+> node scripts/check-package.mjs
+
+package: source/docs/tests and package archive passed privacy scan

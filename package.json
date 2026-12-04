@@ -77,6 +77,8 @@
   "scripts": {
     "test": "pnpm run build:client && pnpm run check:legal && node --import tsx/esm scripts/test.ts",
     "test:live": "node --import tsx/esm tests/live-probe.ts",
+    "test:compare": "node scripts/compare-revisions.mjs",
+    "bench:protocol": "node --import tsx/esm scripts/benchmark-protocol.ts",
     "check:legal": "bash scripts/check-legal.sh",
     "check:release": "pnpm run build && node scripts/check-release.mjs && pnpm run verify:entry",
     "check:package": "node scripts/check-package.mjs",

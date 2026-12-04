@@ -1,0 +1,114 @@
+{
+  "date": "2026-12-04",
+  "baseline": "0d3acfb026b3e6817e9dd79435c2a2b6a983dfe2",
+  "node": "v26.13.1",
+  "platform": "darwin",
+  "arch": "arm64",
+  "scope": "Offline synthetic tests; no real user credentials, live model requests or Electron UI process",
+  "tests": [
+    {
+      "timezone": "Asia/Shanghai",
+      "files": 36,
+      "passed": 598,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "timezone": "UTC",
+      "files": 36,
+      "passed": 598,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "timezone": "Pacific/Kiritimati",
+      "files": 36,
+      "passed": 598,
+      "failed": 0,
+      "skipped": 0
+    }
+  ],
+  "totalTestExecutions": 1794,
+  "comparison": {
+    "baselineTestsPassed": 553,
+    "beforeFailures": 36,
+    "afterPassed": 122,
+    "afterFailures": 0
+  },
+  "source": {
+    "basis": "All src/**/*.ts physical lines, including comments and whitespace; excludes tests, generated client.js and docs",
+    "filesBefore": 30,
+    "filesAfter": 31,
+    "linesBefore": 12948,
+    "linesAfter": 12948,
+    "sm4LinesBefore": 264,
+    "sm4LinesAfter": 142
+  },
+  "checks": [
+    {
+      "name": "typecheck",
+      "command": "pnpm run typecheck",
+      "exitCode": 0,
+      "durationMs": 2501.084458
+    },
+    {
+      "name": "tests",
+      "command": "pnpm test",
+      "exitCode": 0,
+      "durationMs": 43418.559917
+    },
+    {
+      "name": "comparison",
+      "command": "pnpm run test:compare --output=docs/qa/hardening/regressions.json",
+      "exitCode": 0,
+      "durationMs": 7193.438374999998
+    },
+    {
+      "name": "release",
+      "command": "pnpm run check:release",
+      "exitCode": 0,
+      "durationMs": 2051.419750000001
+    },
+    {
+      "name": "package",
+      "command": "pnpm run check:package",
+      "exitCode": 0,
+      "durationMs": 690.8616249999977
+    }
+  ],
+  "sha256": {
+    "src/account-identity.ts": "c1a38907407fc4a2a798b923683eaf77dbf790c7f41e6f0ea0c890f4aee946f6",
+    "src/account.ts": "9b9cc2e95179d7e760aa8bdf826785f61e6f1b54ab8555992ea9cee84dbe5590",
+    "src/accounts.ts": "5402720b7d8f90e1b38d11e404173770117005bcb941eca773edb8636a7c1447",
+    "src/activity.ts": "181ca35a2e191185d94e1ebf9fff72c75836ce88748aaf524a27031bac46756c",
+    "src/adapter.ts": "269a8cf41a60353996d439a4afe4d086e9438c561a4b9d5c324b473e4c468b40",
+    "src/browser-auth.ts": "8579a454674a9181d8e6942c42b38ba7677a0868ddd1a10b582a7fa1eeea567c",
+    "src/browser-credentials.ts": "d61c6aac1503d4cdb65f2d391bd3f045798873a64cd3bfff7a12c344c97decef",
+    "src/catalog.ts": "4fe65c64f2be6ae581098a85793ee773750fad2bbb4e90db75b8f8dfd5899e2f",
+    "src/checkin.ts": "a006d84ab04362a2957c99dc6845111ce433e5e019f9ae06e4caa0c33c104351",
+    "src/client.ts": "ad7077cd32e1ba6d073e3e2eb172bc0dcd0ec730ba2ce522c43c38e0fe27caa7",
+    "src/context-budget.ts": "8896bddfff8910787f3f31444b55702cd1d1bf0d2b36cc3b9df27ccc2566dc1e",
+    "src/credentials.ts": "42fd7bcd629cf35da9c966c7b569cc1e9c49c34239feb7b19dd35fa335110b50",
+    "src/errors.ts": "b2e0c5a8e19dc74a6180c29342d9719854fa76a966c461e447b54f56451300a1",
+    "src/features.ts": "5e1b0231d67dbcbfc35fe2d9bc8f4d19fbb888a5eba43ac5afc1c27067072137",
+    "src/gateway.ts": "1e53b4fa141ac983d7db4bf8e9fb0b7220f42a408435e8f68a768a9fb6fbac27",
+    "src/health.ts": "970a301b08b7db9b90069261b7876a6d3b608b9d32fcd8a32fb53b79183fac05",
+    "src/index.ts": "a569a2c35f6bfe0d02a97b066bcacddf25a3f19bb0316fa698250f7d5293b86c",
+    "src/isolated-browser.ts": "1f244e8cffb9c727e36e874dfe93d19ffff7950145c6735e5d794b2bbdcc6fe6",
+    "src/model-tests.ts": "ba64ae55a91a2b083456edef5791c3b11333f628e08cd1076d525de4786c12f7",
+    "src/models.ts": "3bc5302cc203e2db26eec346e0dafacfeb2961e318de053b9b9ca812c2c75889",
+    "src/paths.ts": "e87f2dd183dc205e1949eb1c26ae591ffa98170d77799b66609c60bc472e2b83",
+    "src/pool.ts": "afeaf1529d9990ad38f99a3bf5c0c773e09e2d332925e9463374347a73975cd1",
+    "src/preferences.ts": "3a99f2ffa61b7a3ee9babba3724d2463f1a53cc6c2558a4c85a6b11381d35b85",
+    "src/promo.ts": "56e5028ae17338f58c31f1d9f44c44014a404dcac5138c3dc1045f7d9851ea57",
+    "src/protocol/crypto.ts": "d353edf0fbadf3c3eaa959d86436fccb76821a489c48af6203b32866fd2fa6d3",
+    "src/protocol/sign.ts": "cb643582ce1987cf10716d9f6cfcb04c054088a94601c7084ddd1bef395a6de4",
+    "src/protocol/sm4-fallback.ts": "73326cc4f46b953c23024384832c0dab9d74226b632a81f666ba4b81ef6b6ab9",
+    "src/protocol/sm4.ts": "1deec7d029216381080a2b61d44c02c5e1172c7e1797d7b635d65d08494e1389",
+    "src/protocol/sse.ts": "dc4c6346302d76bfb98e2177d7c7dada940bf7f9be81d9bf45ffad42c34e00d9",
+    "src/provider-errors.ts": "bb7759896faca59c07dd4142c14bbe0ad971b64cdb5c2cb5cc07045e7c84338d",
+    "src/sts.ts": "8b57b8f80c3e90b405d44df460a69f97e0173ee4b95039ff1fe67bc4e7eff767",
+    "scripts/benchmark-protocol.ts": "7f291a6de654289d106147d23c37b2e8a6fef1ca0ff8c431cf6383ac48bdc8c8",
+    "scripts/compare-revisions.mjs": "814e14937f855d25c7f9589d8ba9f1e5f3000c3f8b365853daf25006104fe097"
+  }
+}

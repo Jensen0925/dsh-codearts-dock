@@ -186,6 +186,8 @@ pnpm test
 pnpm run build
 ```
 
+性能与边界改进可通过 `pnpm run test:compare` 和 `pnpm run bench:protocol` 复核；两者只使用离线测试及合成数据。测量口径、实际结果与后续架构改进见[工程审查报告](docs/ENGINEERING_REVIEW.md)。
+
 宿主模块源码位于 `src/`，构建输出到 `dist/`。浏览器端入口由 `src/client.ts` 生成 `client.js`；修改客户端时，请同时提交源码与生成文件。真实网关测试 `pnpm run test:live` 可能消耗账号额度。宿主集成测试会在 macOS 自动探测已安装的 Harness；其他平台请将 `DSH_INSTALL_DIR` 设为安装目录。
 
 | 文档 | 内容 |

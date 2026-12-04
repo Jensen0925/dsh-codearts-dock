@@ -98,12 +98,17 @@ export async function discoverModels(client) {
     if (!Array.isArray(list) || list.length === 0) {
       return { models: FALLBACK_MODELS, source: 'fallback', error: '网关返回了空模型清单' }
     }
+    // Validate before the optional capability request, and keep one record per
+    // route. A malformed neighbor must not suppress valid thinking metadata.
+    const available = [...new Map(list
+      .filter(model => typeof model?.model_id === 'string' && model.model_id.trim() !== '' && model.enable !== false)
+      .map(model => [model.model_id, model] as const)).values()]
 
     let variants = {}
     let capabilitiesComplete = false
     try {
       const reply = await client.postJson(THINKING_VARIANTS_PATH, {
-        model_names: list.map((model) => model.model_id).filter(Boolean),
+        model_names: available.map((model) => model.model_id),
       })
       const roster = reply?.variants ?? reply?.data?.variants
       if ((reply?.code === undefined || Number(reply.code) === 0) && roster && typeof roster === 'object' && !Array.isArray(roster)) {
@@ -119,10 +124,11 @@ export async function discoverModels(client) {
       payload?.modelTiers ?? raw?.modelTiers,
     )
     const promoMap = promosByModel(promoCandidates)
-    const models = list
-      .filter((model) => typeof model?.model_id === 'string' && model.model_id.trim() !== '' && model.enable !== false)
+    const models = available
       .map((model) => {
         const variant = variants[model.model_id]
+        const strengths = [...new Set<string>(Array.isArray(variant?.strengths)
+          ? variant.strengths.filter(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)) : [])]
         const fallback = FALLBACK_MODELS.find((entry) => entry.id === model.model_id)
         return normalizeModelBudget({
           id: model.model_id,
@@ -131,8 +137,8 @@ export async function discoverModels(client) {
           maxOutput: model.max_tokens,
           ratio: model.credit?.[0]?.ratio_display,
           supportsImages: model.supports_images === true,
-          strengths: Array.isArray(variant?.strengths) ? variant.strengths : [],
-          defaultStrength: variant?.default_strength || undefined,
+          strengths,
+          defaultStrength: strengths.includes(variant?.default_strength) ? variant.default_strength : undefined,
           description: model.model_desc,
           time_slots: model.time_slots,
           promotion: model.promotion ?? model.promo ?? model.promotion_text ?? model.promo_text,

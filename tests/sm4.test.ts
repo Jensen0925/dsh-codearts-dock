@@ -69,3 +69,59 @@ test('SM4-GCM encryption and authentication', async () => {
   console.log('✓ 码道 AAD shape');
 }
 })
+
+// Published, implementation-independent known-answer vector:
+// https://www.rfc-editor.org/rfc/rfc8998.html#appendix-A.1
+import { encryptFallback, decryptFallback } from '../src/protocol/sm4-fallback.ts';
+import { randomBytes } from 'node:crypto';
+
+test('native selection and Electron fallback both match RFC 8998 Appendix A.1', () => {
+  const key = Buffer.from('0123456789ABCDEFFEDCBA9876543210', 'hex');
+  const iv = Buffer.from('00001234567800000000ABCD', 'hex');
+  const plaintext = Buffer.from(
+    'AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCDDDDDDDDDDDDDDDD' +
+    'EEEEEEEEEEEEEEEEFFFFFFFFFFFFFFFFEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAA', 'hex');
+  const aad = Buffer.from('FEEDFACEDEADBEEFFEEDFACEDEADBEEFABADDAD2', 'hex');
+  const expectedCiphertext = '17f399f08c67d5ee19d0dc9969c4bb7d5fd46fd3756489069157b282bb200735' +
+    'd82710ca5c22f0ccfa7cbf93d496ac15a56834cbcf98c397b4024a2691233b8d';
+  const expectedTag = '83de3541e4c2b58177e065a9bf7b62ec';
+  for (const encrypt of [sm4GcmEncrypt, encryptFallback]) {
+    const { ciphertext, tag } = encrypt(key, iv, plaintext, aad);
+    assert.equal(hex(ciphertext), expectedCiphertext);
+    assert.equal(hex(tag), expectedTag);
+    for (const decrypt of [sm4GcmDecrypt, decryptFallback]) {
+      assert.equal(hex(decrypt(key, iv, ciphertext, tag, aad)), hex(plaintext));
+    }
+  }
+});
+
+test('Electron fallback agrees with native selection across AAD and payload block boundaries', () => {
+  for (const length of [0, 1, 7, 15, 16, 17, 31, 32, 33, 127, 1024, 4097]) {
+    for (const aadLength of [0, 1, 15, 16, 17, 47]) {
+      const key = randomBytes(16), iv = randomBytes(12);
+      const plaintext = randomBytes(length), aad = randomBytes(aadLength);
+      const selected = sm4GcmEncrypt(key, iv, plaintext, aad);
+      const fallback = encryptFallback(key, iv, plaintext, aad);
+      assert.equal(hex(fallback.ciphertext), hex(selected.ciphertext));
+      assert.equal(hex(fallback.tag), hex(selected.tag));
+      assert.equal(hex(decryptFallback(key, iv, selected.ciphertext, selected.tag, aad)), hex(plaintext));
+    }
+  }
+});
+
+test('both implementations reject a changed tag, key, IV, AAD, or ciphertext before returning plaintext', () => {
+  const key = Buffer.alloc(16, 3), iv = Buffer.alloc(12, 5), plaintext = Buffer.from('authenticated bytes');
+  const aad = Buffer.from('bound metadata');
+  const encrypted = sm4GcmEncrypt(key, iv, plaintext, aad);
+  const change = (value: Uint8Array) => { const copy = Buffer.from(value); copy[0] ^= 1; return copy; };
+  for (const decrypt of [sm4GcmDecrypt, decryptFallback]) {
+    assert.throws(() => decrypt(key, iv, encrypted.ciphertext, change(encrypted.tag), aad), /authentication failed/);
+    assert.throws(() => decrypt(change(key), iv, encrypted.ciphertext, encrypted.tag, aad), /authentication failed/);
+    assert.throws(() => decrypt(key, change(iv), encrypted.ciphertext, encrypted.tag, aad), /authentication failed/);
+    assert.throws(() => decrypt(key, iv, change(encrypted.ciphertext), encrypted.tag, aad), /authentication failed/);
+    assert.throws(() => decrypt(key, iv, encrypted.ciphertext, encrypted.tag, change(aad)), /authentication failed/);
+  }
+  assert.throws(() => sm4GcmEncrypt(Buffer.alloc(15), iv, plaintext), /key must be 16/);
+  assert.throws(() => sm4GcmEncrypt(key, Buffer.alloc(13), plaintext), /IV must be 12/);
+  assert.throws(() => sm4GcmDecrypt(key, iv, encrypted.ciphertext, Buffer.alloc(15)), /tag must be 16/);
+});

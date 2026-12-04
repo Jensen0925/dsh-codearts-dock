@@ -1,7 +1,7 @@
 /** Offline manual credential selection, caching, and concurrent switch coverage. */
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeEach, test, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,6 +10,10 @@ vi.mock('node:os', async (original) => ({
   ...await original<typeof import('node:os')>(),
   homedir: () => process.env.APPDATA!,
 }))
+vi.mock('node:fs', async original => {
+  const actual = await original<typeof import('node:fs')>()
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) }
+})
 
 const scratch = mkdtempSync(join(tmpdir(), 'dca-credentials-'))
 process.env.APPDATA = scratch
@@ -124,6 +128,22 @@ test('concurrent resolutions share the verified credential and reuse its cache',
   assert.equal(one.accountId, a.id)
   assert.equal(await credentials.resolve(), one)
   assert.deepEqual(iamKeys, [a.ak])
+})
+
+test('cached env and file credentials never reread lower-priority desktop state', async () => {
+  saveBorrowedSignIn()
+  const credentials = provider()
+  await credentials.resolve()
+  vi.mocked(readFileSync).mockClear()
+  for (let i = 0; i < 100; i++) await credentials.resolve()
+  assert.equal(vi.mocked(readFileSync).mock.calls.filter(([path]) => String(path).endsWith('state.vscdb')).length, 0)
+  process.env[ENV_AK] = 'ENV_CACHED_AK'
+  process.env[ENV_SK] = 'env-cached-secret'
+  process.env[ENV_TOKEN] = 'env-cached-token'
+  assert.equal((await credentials.resolve()).source, 'env')
+  vi.mocked(readFileSync).mockClear()
+  for (let i = 0; i < 100; i++) await credentials.resolve()
+  assert.equal(vi.mocked(readFileSync).mock.calls.length, 0, 'a live environment credential needs no filesystem reads')
 })
 
 test('a manual switch replaces the cached account without explicit invalidation', async () => {

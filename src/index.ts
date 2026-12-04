@@ -238,17 +238,19 @@ export function apply(ctx, config = {}) {
 
   // One gateway client for the read-only endpoints, rebuilt when the
   // credential is renewed.
-  /** @type {{client: MadaoClient, signature: string}|null} */
   let shared = null
   const client = async () => {
     const resolved = await credentials.resolve()
-    const signature = `${resolved.key.ak}:${resolved.key.securityToken}`
-    if (shared?.signature === signature) return { client: shared.client, resolved }
+    const gateway = settings.gateway
+    const key = { ...resolved.key }
+    if (shared && shared.gateway === gateway && shared.ak === key.ak && shared.sk === key.sk && shared.securityToken === key.securityToken) {
+      return { client: shared.client, resolved }
+    }
     const next = new MadaoClient({
-      credentials: resolved.key,
-      gateway: settings.gateway,
+      credentials: key,
+      gateway,
     })
-    shared = { client: next, signature }
+    shared = { client: next, gateway, ak: key.ak, sk: key.sk, securityToken: key.securityToken }
     return { client: next, resolved }
   }
 
@@ -490,7 +492,7 @@ export function apply(ctx, config = {}) {
       )
     }
 
-    const deps = { credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs, activity, healthChecks, healthCache, serializeCheckin, rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear() } }
+    const deps = { credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs, activity, healthChecks, healthCache, serializeCheckin, rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear(); triplePending.clear() } }
 
     const browserAuth = new BrowserAuthorization({ onFinished: sessionId => { void closeIsolatedBrowser(sessionId) }, onAuthorized: async (grant, signal) => {
       signal.throwIfAborted()
@@ -819,7 +821,8 @@ function hasAccount(id) {
  * open), never on a timer.
  */
 async function inspectAccount(account, deps, force = false) {
-  const signature = createHash('sha256').update(`${account.ak}:${account.sk}:${account.securityToken ?? ''}`).digest('hex')
+  const gateway = deps.settings.gateway
+  const signature = healthSignature(account, gateway)
   const existing = deps.healthChecks.get(account.id)
   if (existing?.signature === signature) return existing.promise
   const operation = (async () => {
@@ -828,7 +831,7 @@ async function inspectAccount(account, deps, force = false) {
     let failure
     try {
       const triple = await tripleOf(account)
-      const client = new MadaoClient({ credentials: triple, gateway: deps.settings.gateway })
+      const client = new MadaoClient({ credentials: triple, gateway })
       const credit = await readCredit(client, { strict: true })
       if (credit) {
         entry.credit = { remain: credit.remain, total: credit.total, plan: credit.plan ?? null, expiring: credit.expiringTotal ?? 0 }
@@ -887,13 +890,17 @@ async function inspectAccount(account, deps, force = false) {
     }
     entry.health = accountHealth({ error: failure, credit: entry.credit })
     const current = readStore().accounts.find((item) => item.id === account.id)
-    if (current?.sk === account.sk && deps.healthChecks.get(account.id)?.promise === operation) deps.healthCache.set(account.id, entry)
+    if (current && healthSignature(current, deps.settings.gateway) === signature && deps.healthChecks.get(account.id)?.promise === operation) deps.healthCache.set(account.id, entry)
     return entry
   })()
   deps.healthChecks.set(account.id, { signature, promise: operation })
   try { return await operation } finally {
     if (deps.healthChecks.get(account.id)?.promise === operation) deps.healthChecks.delete(account.id)
   }
+}
+
+function healthSignature(account, gateway) {
+  return createHash('sha256').update(JSON.stringify([account.ak, account.sk, account.securityToken, account.authType, account.expiresAt, gateway])).digest('hex')
 }
 /** Keep pool reads responsive while limiting the burst sent to the upstream gateway. */
 const READ_ONLY_ACCOUNT_CONCURRENCY = 3
@@ -916,20 +923,24 @@ async function handleAccounts(deps) {
   const store = readStore()
   const accounts = await mapAccountsWithConcurrency(store.accounts, async (account) => {
     const cached = deps.healthCache.get(account.id)
-    return cached && Date.now() - cached.health.checkedAt < 60000 ? { ...cached, ...publicAccount(account, store) } : inspectAccount(account, deps)
+    const age = cached ? Date.now() - cached.health.checkedAt : Infinity
+    return cached && age >= 0 && age < 60000 && cached.creditIdentity === healthSignature(account, deps.settings.gateway)
+      ? { ...cached, ...publicAccount(account, store) } : inspectAccount(account, deps)
   })
   // The user can switch or remove an account while the probes are running.
   const current = readStore()
+  const currentById = new Map(current.accounts.map(account => [account.id, account]))
+  const poolIds = new Set(deps.settings.accountPoolIds ?? [])
   return {
     ok: true, version: STORE_VERSION, activeId: current.activeId,
     routing: {
       enabled: deps.settings.accountAutoSwitchEnabled === true,
-      memberIds: (deps.settings.accountPoolIds ?? []).filter(id => current.accounts.some(a => a.id === id)),
+      memberIds: [...poolIds].filter(id => currentById.has(id)),
       environmentOverride: Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
       lastSwitch: deps.accountPool.lastSwitch,
     },
-    accounts: accounts.filter((account) => current.accounts.some((entry) => entry.id === account.id))
-      .map((account) => ({ ...account, active: account.id === current.activeId, inPool: (deps.settings.accountPoolIds ?? []).includes(account.id) })),
+    accounts: accounts.filter(account => currentById.has(account.id))
+      .map(account => ({ ...account, ...publicAccount(currentById.get(account.id), current), inPool: poolIds.has(account.id) })),
     today: todaySummary(current.accounts.map(({ id, label, ak }) => ({ id, label: label ?? defaultLabel(ak) })), new Date()),
   }
 }
@@ -956,6 +967,7 @@ async function handleAccountCheckAll(req, deps) {
  * active account; this cache only serves the read-only pool view.
  */
 const tripleCache = new Map()
+const triplePending = new Map()
 
 /** Resolve a signed triple for one account, reusing it while it is fresh. */
 async function tripleOf(account, { signal } = {}) {
@@ -964,21 +976,28 @@ async function tripleOf(account, { signal } = {}) {
     const resolved = await resolveBrowserAccount(account, { signal })
     return { ak: resolved.ak, sk: resolved.sk, securityToken: resolved.securityToken, expiresAt: Date.parse(resolved.expiresAt) }
   }
-  const signature = createHash('sha256').update(`${account.ak}:${account.sk}`).digest('hex')
+  const signature = createHash('sha256').update(JSON.stringify([account.ak, account.sk])).digest('hex')
   const cached = tripleCache.get(account.id)
   if (cached && cached.sourceSignature === signature && Date.now() < cached.expiresAt - 300_000) return cached
-  const sts = await getSts(account.ak, account.sk, 3600, signal
-    ? (input, init) => fetch(input, { ...init, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) })
-    : globalThis.fetch)
-  const triple = {
-    sourceSignature: signature,
-    ak: sts.ak,
-    sk: sts.sk,
-    securityToken: sts.securityToken,
-    expiresAt: Date.parse(sts.expiresAt) || Date.now() + 3600_000,
+  let pending = triplePending.get(account.id)
+  if (pending?.signature !== signature) {
+    const operation = (async () => {
+      const sts = await getSts(account.ak, account.sk)
+      const triple = { sourceSignature: signature, ak: sts.ak, sk: sts.sk, securityToken: sts.securityToken, expiresAt: Date.parse(sts.expiresAt) }
+      if (triplePending.get(account.id)?.promise === operation) tripleCache.set(account.id, triple)
+      return triple
+    })().finally(() => { if (triplePending.get(account.id)?.promise === operation) triplePending.delete(account.id) })
+    pending = { signature, promise: operation }
+    triplePending.set(account.id, pending)
   }
-  tripleCache.set(account.id, triple)
-  return triple
+  // A caller cancels only its wait; the exchange is shared by independent routes.
+  if (!signal) return pending.promise
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    pending.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
 }
 
 async function handleAccountAdd(req, deps) {
@@ -1453,8 +1472,10 @@ async function handleRoute(req, res, handler) {
   res.once?.('close', closed)
   req.once?.('aborted', closed)
   if (req.aborted) controller.abort()
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   try {
+    const target = req.url ?? '/'
+    if (!target.startsWith('/') || target.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(target)) throw new HttpError(400, '请求地址无效')
+    const url = new URL(target, 'http://127.0.0.1')
     if (!isLoopback(req)) {
       return json(res, 403, { ok: false, error: '只接受本机请求' })
     }

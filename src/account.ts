@@ -6,7 +6,7 @@
  * therefore runs only when a user clicks it.
  */
 
-import { BENEFITS_PATH, BENEFIT_CLAIM_PATH, CREDIT_STATISTICS_PATH, ROLES_PATH, CURRENT_USER_PATH } from './gateway.js'
+import { BENEFITS_PATH, BENEFIT_CLAIM_PATH, CREDIT_STATISTICS_PATH, ROLES_PATH, CURRENT_USER_PATH, GatewayError } from './gateway.js'
 import { errorMessage } from './errors.js'
 
 /**
@@ -201,8 +201,10 @@ function displayField(displayConfig, field) {
  */
 export async function listBenefits(client) {
   const reply = await client.getJson(BENEFITS_PATH)
-  const items = reply?.data?.items ?? reply?.items ?? []
-  if (!Array.isArray(items)) return []
+  const items = Array.isArray(reply) ? reply : reply?.data?.items ?? reply?.items
+  if (!Array.isArray(items) || !items.every(item => item && typeof item === 'object' && Number.isSafeInteger(Number(item.campaignId)) && Number(item.campaignId) > 0)) {
+    throw new GatewayError('上游福利列表格式无效，请稍后重试。', { status: 502, code: 'INVALID_RESPONSE' })
+  }
   return items.map((item) => ({
     campaignId: Number(item.campaignId ?? 0),
     title: String(item.title ?? ''),
@@ -237,8 +239,8 @@ export async function claimBenefit(client, campaignId) {
     const items = await listBenefits(client)
     const target = items.find((item) => item.campaignId === campaignId)
     if (!target) return { ok: false, reason: `上游列表里没有 campaignId=${campaignId}` }
-    if (target.triggerMode === 'AUTO_GRANT') return { ok: false, reason: '系统自动发放的活动不应手动领取', failure: { code: 'INELIGIBLE' } }
-    if (target.expireAt && Number.isFinite(Date.parse(target.expireAt)) && Date.parse(target.expireAt) < Date.now()) return { ok: false, reason: '活动已过期，不再领取', failure: { code: 'INELIGIBLE' } }
+    if (target.triggerMode !== 'MANUAL_CLAIM') return { ok: false, reason: '活动未声明支持手动领取，不再领取', failure: { code: 'INELIGIBLE' } }
+    if (target.expireAt && (!Number.isFinite(Date.parse(target.expireAt)) || Date.parse(target.expireAt) <= Date.now())) return { ok: false, reason: '活动已过期或有效期无效，不再领取', failure: { code: 'INELIGIBLE' } }
     if (!target.claimable) {
       return { ok: false, reason: `「${target.title}」当前不可领取（status=${target.status ?? '未知'}）` }
     }

@@ -103,20 +103,6 @@ export const PROVIDER_ID = 'codearts'
 /** The name the model selector shows for this route. */
 export const PROVIDER_NAME = '码道 CodeArts'
 
-/**
- * Reasoning level ids the Host understands, mapped to what the gateway reads.
- *
- * The gateway reads `reasoning_effort` and ignores anything else, so a level
- * only works when it maps to a value in this table.
- */
-const REASONING_LEVELS = {
-  off: 'none',
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  max: 'max',
-}
-
 /** Reasoning effort ids the Host offers, in display order. */
 const HOST_EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max']
 
@@ -150,7 +136,7 @@ class CodeArtsAdapter extends LlmAdapter {
     // constructor may not touch `this` before it runs.
     super()
     this.deps = deps
-    this.clients = new Map()
+    this.clientBinding = null
   }
 
   /** Human-readable route metadata. */
@@ -349,6 +335,7 @@ class CodeArtsAdapter extends LlmAdapter {
 
     try {
       const messages = await toGatewayMessages(options, this.deps.attachments)
+      options.signal?.throwIfAborted()
       const request = {
         // Never the display string: the gateway answers a `name · ratio` value
         // with HTTP 200 and an empty body, which surfaces only as "returned a
@@ -395,7 +382,7 @@ class CodeArtsAdapter extends LlmAdapter {
           yield { type: 'text-delta', index: textIndex, text: event.text }
         }
 
-        if (event.toolCalls) {
+        if (event.toolCalls?.length) {
           sawToolCall = true
           for (const delta of event.toolCalls) {
             const callIndex = typeof delta.index === 'number' ? delta.index : 0
@@ -489,6 +476,7 @@ class CodeArtsAdapter extends LlmAdapter {
         reason: pendingFinish ?? (sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }),
       }
     } catch (error) {
+      if (options.signal?.aborted) error = Object.assign(new Error('已取消'), { name: 'AbortError' })
       onFailure(error)
       yield* closeAll()
 
@@ -515,18 +503,18 @@ class CodeArtsAdapter extends LlmAdapter {
 
   /** Build (or reuse) the gateway client for the current credential. */
   async #client(resolved) {
-    const key = resolved.key
-    const signature = `${key.ak}:${key.securityToken}`
-    const existing = this.clients.get(signature)
-    if (existing) return existing
+    const key = { ...resolved.key }
+    const gateway = this.deps.gateway?.()
+    const previous = this.clientBinding
+    if (previous && previous.gateway === gateway &&
+      ['ak', 'sk', 'securityToken'].every(field => previous.key[field] === key[field])) return previous.client
 
-    // A renewed credential replaces the client: the old one signs with a
-    // dead token.
-    this.clients.clear()
+    // Both identity and endpoint bind the negotiated session key. Snapshot
+    // credentials so an in-place refresh cannot mutate an in-flight client.
     const client = this.deps.createClient
       ? this.deps.createClient(key)
-      : new MadaoClient({ credentials: key, gateway: this.deps.gateway?.() })
-    this.clients.set(signature, client)
+      : new MadaoClient({ credentials: key, gateway })
+    this.clientBinding = { key, gateway, client }
     return client
   }
 
@@ -641,7 +629,7 @@ async function toGatewayMessages(options, attachments) {
 
       case 'assistant': {
         const text = flattenText(message.content)
-        const toolCalls = (message.content ?? [])
+        const toolCalls = (Array.isArray(message.content) ? message.content : [])
           .filter((block) => block?.type === 'tool-call')
           .map((block) => ({
             id: block.id,
@@ -711,6 +699,7 @@ async function toGatewayContent(content, attachments, signal) {
       // attachment service as a data URL the gateway understands.
       const encoded = await encodeImage(block.attachment, attachments, signal)
       if (encoded) parts.push({ type: 'image_url', image_url: { url: encoded } })
+      else parts.push({ type: 'text', text: '（图片附件无法读取，请重新上传。）' })
     }
   }
 
@@ -749,7 +738,9 @@ async function encodeImage(ref, attachments, signal) {
       const read = await attachments.readImage(ref, signal)
       return `data:${ref.mediaType};base64,${Buffer.from(read.data).toString('base64')}`
     }
-  } catch {
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error?.name === 'AbortError') throw error
     return null
   }
   return null
@@ -805,7 +796,9 @@ function describeFailure(error) {
   if (error instanceof GatewayError) {
     return {
       message: error.message,
-      code: error.code ?? (error.status ? 'PROVIDER_ERROR' : 'REQUEST_FAILED'),
+      code: error.code ?? (error.status === 429 ? 'RATE_LIMITED'
+        : error.status >= 400 && error.status < 500 ? 'INVALID_REQUEST'
+        : error.status ? 'PROVIDER_ERROR' : 'REQUEST_FAILED'),
       ...(error.status ? { status: error.status } : {}),
     }
   }
