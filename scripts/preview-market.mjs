@@ -21,15 +21,18 @@ import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 const NativeDate=Date;
 window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${demoNow}]))}static now(){return ${demoNow}}};
 const mounts=new Map();
+const modelSnapshot={current:{provider:'codearts',model:'GLM-5.2'}};
+const modelDirectory={getSnapshot:()=>modelSnapshot,subscribe:()=>()=>{}};
+const modelDirectories={directoryFor(sessionId){if(sessionId!=='demo-session')throw Error('Unknown demo session');return{store:modelDirectory}}};
 const settingsStore={create:()=>({actions:{openSection(id){if(id!=='dsh-codearts-dock')return;document.querySelector('[role="tab"][id$="-tab-account"]')?.click();document.getElementById('root').scrollIntoView({block:'start'})}}})};
 const slots={inject(name,fn){return fn()},entries(name){return name==='sidebar.settings'?[{store:settingsStore}]:[]},register(meta,Component){
  const target=meta.name==='settings.section'?'root':meta.name==='conversation.input.right'?'preview-composer-slot':null;
  if(!target||mounts.has(target))return()=>{};
  const mount=createRoot(document.getElementById(target));mounts.set(target,mount);
- mount.render(React.createElement(Component,{...meta.inject?.(),useProjection:()=>({next:{provider:'codearts'}})}));
+ mount.render(React.createElement(Component,{...meta.inject?.('demo-session'),useProjection:()=>({next:null,lastUsed:null})}));
  return()=>{mount.unmount();mounts.delete(target)};
 }};
-window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react')return React;throw Error('Unknown preview module '+id)});plugin.apply({effect(fn){return fn()},slots,get(name){return name==='slots'?slots:undefined}})}};`,
+window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react')return React;throw Error('Unknown preview module '+id)});const ctx={effect(fn){return fn()},slots,modelDirectories,get(name){return name==='slots'?slots:name==='modelDirectories'?modelDirectories:undefined},inject(deps,fn){if(deps.every(name=>this.get(name)!==undefined))return fn(this)}};plugin.apply(ctx)}};`,
       resolveDir: runtimeRoot,
     },
     bundle: true, write: false, format: 'iife', platform: 'browser',
