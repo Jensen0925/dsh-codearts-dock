@@ -29,7 +29,7 @@ const initialModels = {
   ],
 }
 
-function harness(surface = 'settings', rootProps = {}) {
+function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?: any } = {}) {
   const postResponses = new Map<string, unknown>()
   const confirmations: string[] = []
   const controls = { confirmAnswer: true, now: Date.now(), popupBlocked: false, hostProtocol: 'http:', hostName: 'localhost' }
@@ -41,6 +41,7 @@ function harness(surface = 'settings', rootProps = {}) {
   let cursor = 0
   let SettingsPage: any
   let ComposerChip: any
+  let composerSeat: any
   const exposed: Record<string, any> = {}
   let currentTree: any
   const instances = new Map<string, { type: any; hooks: any[] }>()
@@ -90,6 +91,10 @@ function harness(surface = 'settings', rootProps = {}) {
           instance.hooks[index].cleanup = fn()
         })
       }
+    },
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      React.useEffect(() => subscribe(() => { render() }), [subscribe])
+      return getSnapshot()
     },
   }
   const context = vm.createContext({
@@ -142,14 +147,23 @@ function harness(surface = 'settings', rootProps = {}) {
     }, setTimeout: (fn) => fn(), confirm: (text) => { confirmations.push(text); return controls.confirmAnswer }, __ModuleLoader__: { load: (definition) => {
       const module = definition.factory(() => React)
       exposed.module = module
-      module.apply({ effect() {}, slots: {
-        inject: (_, fn) => fn(),
-        register: (seat, component) => {
-          if (seat.name === 'settings.section') SettingsPage = component
-          if (seat.name === 'conversation.input.right') ComposerChip = component
-          return () => {}
+      const ctx = {
+        effect() {},
+        modelDirectories: host.modelDirectories,
+        inject: (dependencies, callback) => {
+          assert.deepEqual(Array.from(dependencies), ['modelDirectories'])
+          return callback(ctx)
         },
-      } })
+        slots: {
+          inject: (_, fn) => fn(),
+          register: (seat, component) => {
+            if (seat.name === 'settings.section') SettingsPage = component
+            if (seat.name === 'conversation.input.right') { ComposerChip = component; composerSeat = seat }
+            return () => {}
+          },
+        },
+      }
+      module.apply(ctx)
     } } },
   })
   vm.runInContext(source, context)
@@ -209,7 +223,7 @@ function harness(surface = 'settings', rootProps = {}) {
   }
   render()
   const unmount = () => { for (const instance of instances.values()) instance.hooks.forEach((hook) => hook?.cleanup?.()); instances.clear() }
-  return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount }
+  return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
 }
 
 async function flushSettings(instance, responses) {
@@ -223,6 +237,161 @@ async function flushSettings(instance, responses) {
   assert.equal(instance.pending.length, 0)
   instance.render()
 }
+
+test.each([
+  { name: 'a CodeArts draft', projection: { next: { provider: 'codearts' } }, visible: true },
+  { name: 'the last-used CodeArts model', projection: { lastUsed: { provider: 'codearts' } }, visible: true },
+  { name: 'a CodeArts draft replacing another provider', projection: { next: { provider: 'codearts' }, lastUsed: { provider: 'deepseek' } }, visible: true },
+  { name: 'another draft replacing CodeArts', projection: { next: { provider: 'deepseek' }, lastUsed: { provider: 'codearts' } }, visible: false },
+  { name: 'a model from another provider', projection: { next: { provider: 'deepseek', model: 'glm-5.3' } }, visible: false },
+  { name: 'a missing projection', projection: undefined, visible: false },
+  { name: 'an empty projection', projection: {}, visible: false },
+  { name: 'an unidentified draft replacing CodeArts', projection: { next: {}, lastUsed: { provider: 'codearts' } }, visible: false },
+  { name: 'an empty provider', projection: { next: { provider: '' } }, visible: false },
+  { name: 'a malformed provider', projection: { next: { provider: { id: 'codearts' } } }, visible: false },
+])('composer credits follow $name', async ({ projection, visible }) => {
+  const app = harness('composer', { useProjection: (name) => {
+    assert.equal(name, 'modelSelection')
+    return projection
+  } })
+  if (visible) {
+    await app.settle('/account', { ok: true, credit: { remain: 42 } })
+    await app.settle('/accounts', { ok: true, accounts: [] })
+    assert.match(app.text(app.render()), /积分 42/)
+    assert.equal(app.intervals.length, 1)
+  } else {
+    assert.equal(app.render(), null)
+    assert.equal(app.pending.length, 0, 'hidden credits must not read CodeArts accounts')
+    assert.equal(app.intervals.length, 0, 'hidden credits must not start polling')
+  }
+  app.unmount()
+})
+
+test('composer credits stay hidden when the host has no model projection hook', () => {
+  const app = harness('composer')
+  assert.equal(app.render(), null)
+  assert.equal(app.pending.length, 0)
+  assert.equal(app.intervals.length, 0)
+  app.unmount()
+})
+
+function modelDirectoryStore(current: { provider: string; model: string } | null) {
+  let snapshot = { current }
+  const listeners = new Set<() => void>()
+  const store = {
+    getSnapshot() { assert.equal(this, store); return snapshot },
+    subscribe(listener: () => void) {
+      assert.equal(this, store)
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    select(next: typeof current) {
+      snapshot = { current: next }
+      for (const listener of [...listeners]) listener()
+    },
+    listenerCount: () => listeners.size,
+  }
+  return store
+}
+
+test.each(['codearts', 'deepseek'])('a new session follows the picker default from %s before its first message', async (provider) => {
+  const store = modelDirectoryStore({ provider, model: 'glm-5.3' })
+  const modelDirectories = {
+    directoryFor(sessionId) {
+      assert.equal(this, modelDirectories)
+      assert.equal(sessionId, 'new-session')
+      return { store }
+    },
+  }
+  const props: Record<string, any> = { useProjection: () => ({ next: null, lastUsed: null }) }
+  const app = harness('composer', props, { modelDirectories })
+  Object.assign(props, app.composerSeat.inject('new-session'))
+  app.render()
+  assert.equal(props.modelDirectory, store, 'the chip uses the exact directory shared with the picker')
+  assert.equal(store.listenerCount(), 1)
+  if (provider === 'codearts') {
+    await app.settle('/account', { ok: true, credit: { remain: 42 } })
+    await app.settle('/accounts', { ok: true, accounts: [] })
+    assert.match(app.text(app.render()), /积分 42/)
+  } else {
+    assert.equal(app.render(), null)
+    assert.equal(app.pending.length, 0)
+    assert.equal(app.intervals.length, 0)
+  }
+  app.unmount()
+  assert.equal(store.listenerCount(), 0, 'unmounting releases the directory subscription')
+})
+
+test('the shared directory stays authoritative while loading and updates credits without a projection change', async () => {
+  const store = modelDirectoryStore(null)
+  const app = harness('composer', {
+    modelDirectory: store,
+    useProjection: () => ({ next: { provider: 'codearts' }, lastUsed: { provider: 'codearts' } }),
+  })
+  assert.equal(app.render(), null, 'an unresolved picker must not fall back to an older projection')
+  assert.equal(app.pending.length, 0)
+  store.select({ provider: 'deepseek', model: 'glm-5.3' })
+  assert.equal(app.render(), null, 'the picker overrides a conflicting CodeArts projection')
+  assert.equal(app.pending.length, 0)
+
+  store.select({ provider: 'codearts', model: 'glm-5.3' })
+  await app.settle('/account', { ok: true, credit: { remain: 42 } })
+  await app.settle('/accounts', { ok: true, accounts: [] })
+  app.one(node => node.props['aria-haspopup'] === 'dialog').props.onClick(); app.render()
+  assert.equal(app.findAll(node => node.props.role === 'dialog').length, 1)
+  store.select({ provider: 'deepseek', model: 'glm-5.3' })
+  assert.equal(app.render(), null)
+  assert.deepEqual(app.clearedIntervals, [1, 2])
+  assert.equal(app.pending.length, 0)
+
+  store.select({ provider: 'codearts', model: 'glm-5.3' })
+  assert.equal(app.one(node => node.props['aria-haspopup'] === 'dialog').props['aria-expanded'], false)
+  await app.settle('/account', { ok: true, credit: { remain: 17 } })
+  await app.settle('/accounts', { ok: true, accounts: [] })
+  assert.match(app.text(app.render()), /积分 17/)
+  app.unmount()
+  assert.equal(store.listenerCount(), 0)
+})
+
+test('switching providers hides credits, closes the panel, and resumes fresh reads on return', async () => {
+  let projection = { next: { provider: 'deepseek' }, lastUsed: { provider: 'codearts' } }
+  const app = harness('composer', { useProjection: () => projection })
+  assert.equal(app.render(), null)
+  assert.equal(app.pending.length, 0)
+
+  projection = { next: { provider: 'codearts' }, lastUsed: { provider: 'deepseek' } }
+  app.render()
+  await app.settle('/account', { ok: true, credit: { remain: 42 } })
+  await app.settle('/accounts', { ok: true, accounts: [] })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  trigger().props.onClick(); app.render()
+  assert.equal(app.findAll(node => node.props.role === 'dialog').length, 1)
+
+  app.intervals[0]()
+  const previousReads = app.pending.splice(0)
+  projection = { next: { provider: 'deepseek' }, lastUsed: { provider: 'codearts' } }
+  assert.equal(app.render(), null)
+  app.render()
+  assert.deepEqual(app.clearedIntervals, [1, 2], 'leaving CodeArts stops credit and panel timers')
+  app.exposed.module.__credits.creditsChanged()
+  assert.equal(app.pending.length, 0, 'hidden credits unsubscribe from account refreshes')
+  for (const request of previousReads) request.resolve(request.path === '/account'
+    ? { ok: true, credit: { remain: 999 } }
+    : { ok: true, accounts: [] })
+  await new Promise(setImmediate)
+  assert.equal(app.render(), null, 'late account reads cannot restore hidden credits')
+
+  projection = { next: { provider: 'codearts' }, lastUsed: { provider: 'deepseek' } }
+  app.render()
+  assert.equal(trigger().props['aria-expanded'], false, 'returning does not reopen the account panel')
+  assert.doesNotMatch(app.text(trigger()), /999/, 'late reads from before the switch are discarded')
+  await flushSettings(app, {
+    '/account': { ok: true, credit: { remain: 17 } },
+    '/accounts': { ok: true, accounts: [] },
+  })
+  assert.match(app.text(trigger()), /积分 17/)
+  app.unmount()
+})
 
 test('client components preserve settings and composer interactions', async () => {
 const app = harness()

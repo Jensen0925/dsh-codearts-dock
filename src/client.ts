@@ -27,6 +27,7 @@ type CodeartsClientReact = {
   useCallback<T extends (...args: any[]) => any>(callback: T, dependencies: unknown[]): T
   useRef<T>(initial: T): { current: T }
   useId(): string
+  useSyncExternalStore<T>(subscribe: (listener: () => void) => () => void, getSnapshot: () => T): T
 }
 
 interface Window {
@@ -45,7 +46,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
 
     const h = React.createElement
-    const { useState, useEffect, useCallback, useRef } = React
+    const { useState, useEffect, useCallback, useRef, useSyncExternalStore } = React
 
     /** Route root served by the plugin's Host half. */
     const ROUTE = '/plugins/dsh-codearts-dock'
@@ -3639,14 +3640,18 @@ window.__ModuleLoader__.load({
       // anyone not using this provider, and a misleading figure for anyone
       // who is using a different one.
       //
-      // `next` wins over `lastUsed`: a selection that has landed but not yet
-      // been sent is still the one the composer is displaying. Both are
-      // optional, so a host without this projection simply renders the pill
-      // (fail-open) rather than hiding a working readout.
-      const projection = props?.useProjection ? props.useProjection('modelSelection') : undefined
-      const selected = projection?.next ?? projection?.lastUsed
+      // The picker's shared directory also resolves the default model before
+      // a new session has recorded a selection. A null current selection stays
+      // hidden while the directory loads; it must not revive an older route.
+      const modelDirectory = props?.modelDirectory
+      const subscribeModel = useCallback((listener) => modelDirectory?.subscribe(listener) ?? (() => {}), [modelDirectory])
+      const readModel = useCallback(() => modelDirectory?.getSnapshot(), [modelDirectory])
+      const directory = useSyncExternalStore(subscribeModel, readModel)
+      // Projection-only embeddings still work when no directory is supplied.
+      const projection = typeof props?.useProjection === 'function' ? props.useProjection('modelSelection') : undefined
+      const selected = modelDirectory ? directory?.current : projection?.next ?? projection?.lastUsed
       const selectedProvider = typeof selected?.provider === 'string' ? selected.provider : undefined
-      const ownsSelection = selectedProvider === undefined || selectedProvider === PROVIDER_ID
+      const ownsSelection = selectedProvider === PROVIDER_ID
 
       const load = useCallback(async () => {
         const sequence = ++loadSequence.current
@@ -3672,7 +3677,10 @@ window.__ModuleLoader__.load({
         // Nothing is fetched while another provider is selected: the readout is
         // hidden then, and a 5-minute poll would ask the gateway on behalf of
         // every session in the app.
-        if (!ownsSelection) return undefined
+        if (!ownsSelection) {
+          setOpen(false)
+          return undefined
+        }
         void load()
         const timer = setInterval(() => void load(), 5 * 60 * 1000)
         // Claiming a bonus on the settings page changes the balance; without
@@ -4265,15 +4273,22 @@ window.__ModuleLoader__.load({
         }
       }
 
-      ctx.slots.inject('conversation.input.right', () =>
-        ctx.slots.register(
-          {
-            name: 'conversation.input.right',
-            id: 'dsh-codearts-dock-chip',
-            order: 6,
-            inject: () => ({ openSettings }),
-          },
-          ComposerChip,
+      // Follow the model service's lifecycle so a cached slot injection cannot
+      // permanently miss a directory that starts after this plugin.
+      ctx.inject(['modelDirectories'], (scope) =>
+        scope.slots.inject('conversation.input.right', () =>
+          scope.slots.register(
+            {
+              name: 'conversation.input.right',
+              id: 'dsh-codearts-dock-chip',
+              order: 6,
+              inject: (sessionId) => ({
+                openSettings,
+                modelDirectory: scope.modelDirectories.directoryFor(sessionId).store,
+              }),
+            },
+            ComposerChip,
+          ),
         ),
       )
 
