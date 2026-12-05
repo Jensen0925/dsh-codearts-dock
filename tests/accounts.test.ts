@@ -22,8 +22,8 @@ process.env.XDG_CONFIG_HOME = scratch
 // is absent. Without redirecting it too, these tests would read the developer's
 // real credential and every isolation assertion would be meaningless.
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'legacy-credentials.json')
-// Keep the runner's timezone: the day-key checks below compare against the
-// local calendar and must remain valid in UTC and on the other side of the date line.
+// Keep the runner's timezone: check-in dates must still use Beijing time under
+// UTC and on the other side of the date line.
 
 // Import paths FIRST so its module-level constants are evaluated against the
 // scratch home. Importing it through another module would evaluate it before
@@ -449,11 +449,12 @@ await check('manual batch claims every eligible account and continues after a fa
   assert.equal(first.state.claims.length, 3)
   assert.equal(second.state.claims.length, 3)
 })
-await check('the day key follows the local calendar, not UTC', () => {
-  const localDayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-  for (const instant of ['2026-11-18T23:30:00+08:00', '2026-11-19T00:30:00+08:00']) {
-    const date = new Date(instant)
-    assert.equal(checkin.todayKey(date), localDayKey(date))
+await check('the day key follows the Beijing calendar regardless of the host timezone', () => {
+  for (const [instant, day] of [
+    ['2026-11-18T23:59:59.999+08:00', '2026-11-18'],
+    ['2026-11-19T00:00:00.000+08:00', '2026-11-19'],
+  ]) {
+    assert.equal(checkin.todayKey(new Date(instant)), day)
   }
 })
 

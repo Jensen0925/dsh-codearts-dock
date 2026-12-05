@@ -313,7 +313,7 @@ window.__ModuleLoader__.load({
       'activity.detail.failed': ['{count} 项失败', '{count} failures'],
       'activity.detail.available': ['{count} 个可用', '{count} available'],
       'activity.detail.unavailable': ['{count} 个异常', '{count} unavailable'],
-      'activity.detail.attempted': ['尝试 {count} 次', '{count} attempts'],
+      'activity.detail.attempted': ['检查 {count} 个账号', 'Checked {count} accounts'],
 
       'account.title': ['华为云凭证', 'Huawei Cloud credentials'],
       'account.hint': [
@@ -493,8 +493,8 @@ window.__ModuleLoader__.load({
       'pool.checkinAllHint': ['立刻为所有可签到账号领取一次', 'Claim once for each eligible account'],
       'pool.dailyCheckin': ['每天自动签到', 'Automatic daily check-in'],
       'pool.dailyCheckinHint': [
-        '插件运行期间每天为所有账号领取每日签到；其他福利需手动一键领取。',
-        'Claims daily check-ins for all accounts while the plugin is running. Claim other rewards manually.',
+        '插件运行期间，每天北京时间 09:00 起为所有账号领取每日签到；9 点后启动会补签，其他福利需手动一键领取。',
+        'Claims daily check-ins for all accounts from 09:00 Beijing time (UTC+8), catching up on later starts while the plugin is running. Claim other rewards manually.',
       ],
       'pool.dailyCheckinSaving': ['正在保存…', 'Saving…'],
       'pool.dailyCheckinFailed': ['保存自动签到设置失败', 'Could not save automatic check-in'],

@@ -17,8 +17,8 @@ An unofficial third-party plugin, unaffiliated with Huawei and DeepSeek / Harnes
 ## Optional help with everyday maintenance
 
 - **Backup account switching**: Off by default. Once enabled with selected pool members, retries on a backup only for insufficient credits or account-level rate limits before any reply begins. Environment credentials take priority, and partial replies are never replayed.
-- **Automatic daily check-in**: Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running. Other rewards still require a manual action. Temporary failures retry with a cooldown and a three-attempt daily cap per account; account rows show attempts, the next retry time, and the stop reason.
-- **Manual bulk claims**: Attempts check-in rewards and other benefits for all added accounts, limited to campaigns marked claimable upstream and not auto-granted. Eligibility and claim results are determined by the upstream service.
+- **Automatic daily check-in**: Off by default. When enabled, attempts daily check-ins for all added accounts from 09:00 Beijing time (UTC+8) while the plugin is running. Starting or enabling it earlier waits until 09:00; later starts catch up. Temporary failures retry after one minute, then five minutes, with a three-attempt daily cap per account; dates and daily attempt records use Beijing time. Account rows show attempts, the next retry time, and the stop reason. Other rewards still require a manual action.
+- **Manual bulk claims**: Can be triggered at any time to claim check-in rewards and other benefits for all added accounts, limited to campaigns marked claimable upstream and not auto-granted. Eligibility and claim results are determined by the upstream service.
 
 Model capabilities, catalog entries, offers, and credit information depend on the upstream service. Promotion labels follow upstream campaign information and validity periods; they do not indicate live availability. The plugin does not probe or display model congestion status.
 

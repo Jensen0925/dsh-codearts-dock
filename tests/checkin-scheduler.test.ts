@@ -1,7 +1,7 @@
 /** Lifecycle/HTTP integration for controlled daily check-in retries. All gateways are mocked. */
 import assert from 'node:assert/strict'
 import { afterAll, beforeEach, test, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as immediate } from 'node:timers'
@@ -23,18 +23,18 @@ beforeEach(() => {
   for (const name of ['credentials.json', 'checkin-state.json', 'preferences.json', 'activity.json']) rmSync(join(paths.CONFIG_DIR, name), { force: true })
 })
 afterAll(() => { globalThis.fetch = originalFetch; vi.useRealTimers(); rmSync(scratch, { recursive: true, force: true }) })
-const clock = () => new Date(2026, 10, 29, 10, 0, 0)
+const clock = () => new Date('2026-11-29T10:00:00+08:00')
 const turn = () => new Promise<void>(resolve => immediate(resolve))
-async function until(condition: () => boolean) {
+async function until(condition: () => boolean | Promise<boolean>) {
   // Give real file I/O time to finish while keeping the retry clock frozen.
   const deadline = vi.getRealSystemTime() + 2_000
-  while (!condition() && vi.getRealSystemTime() < deadline) {
+  while (!await condition() && vi.getRealSystemTime() < deadline) {
     await new Promise<void>(resolve => realSetTimeout(resolve, 5))
   }
-  assert.ok(condition(), 'background check-in did not settle')
+  assert.ok(await condition(), 'background check-in did not settle')
 }
 const item = (id = 34) => ({ campaignId: id, title: id === 34 ? '每日签到' : '一次性福利', claimable: true, status: 'ELIGIBLE', pendingTotalAmount: 100, benefitAmount: 100, type: 'USER_LOGIN', extra: { triggerMode: 'MANUAL_CLAIM' } })
-async function fixture(options: { oneoff?: boolean; failClaims?: number; failReads?: number; failIam?: boolean } = {}) {
+async function fixture(options: { oneoff?: boolean; failClaims?: number; failReads?: number; failIam?: boolean; now?: Date; enabled?: boolean } = {}) {
   const saved = await accounts.addAccount({ ak: `TEST_SCHEDULER_AK_${++serial}`, sk: 'TEST_ONLY_SECRET', label: 'test' }) as any
   const id = saved.account.id
   const state = { failClaims: options.failClaims ?? 0, failReads: options.failReads ?? 0, failIam: options.failIam ?? false, reads: 0, iamReads: 0, claims: [] as number[], claimable: true }
@@ -48,6 +48,7 @@ async function fixture(options: { oneoff?: boolean; failClaims?: number; failRea
     }
     if (url.includes('/v1/model/builtin')) return response({ builtinModels: [] })
     if (url.includes('/statistics/plugin')) return response({ metrics: [] })
+    if (url.includes('/current/user')) return response({ domain_id: 'SCHEDULER_TEST_DOMAIN', user_id: 'SCHEDULER_TEST_USER' })
     if (url.includes('/member/roles')) return response([])
     if (url.includes('/v1/ops/delivery')) {
       state.reads++
@@ -65,8 +66,8 @@ async function fixture(options: { oneoff?: boolean; failClaims?: number; failRea
   const routes = new Map<string, any>(), cleanups: Array<() => any> = []
   const effect = (fn: () => any) => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup); return () => {} }
   vi.useFakeTimers()
-  vi.setSystemTime(clock())
-  apply({ effect, get: () => undefined, emit() {}, inject: (_: any, cb: any) => cb({ effect, webServer: { register: (route: any) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } } }) }, { registerProvider: false, dailyCheckinEnabled: true })
+  vi.setSystemTime(options.now ?? clock())
+  apply({ effect, get: () => undefined, emit() {}, inject: (_: any, cb: any) => cb({ effect, webServer: { register: (route: any) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } } }) }, { registerProvider: false, dailyCheckinEnabled: options.enabled ?? true, refreshIntervalMs: 86_400_000 })
   let cleaned = false
   const cleanup = async () => { if (cleaned) return; cleaned = true; for (const fn of cleanups.reverse()) await fn(); await turn() }
   const request = (path: string, body: unknown = {}, method = 'POST') => new Promise<any>(resolve => {
@@ -79,6 +80,104 @@ async function withFixture(options: Parameters<typeof fixture>[0], run: (app: Aw
   const app = await fixture(options)
   try { await run(app) } finally { await app.cleanup(); vi.useRealTimers(); globalThis.fetch = originalFetch }
 }
+
+const exhaustedPreflight = (phase?: string, error = '准备签到凭证失败：mock network timeout') => ({
+  day: checkin.todayKey(clock()), at: clock().getTime() - 600_000, claimed: false,
+  attemptCount: 3, retryable: true, failureKind: 'network', error,
+  ...(phase === undefined ? {} : { phase }),
+})
+const seedCheckinState = (state: { accounts?: Record<string, Record<string, unknown>>; readFailures?: Record<string, unknown> }) => {
+  writeFileSync(checkin.CHECKIN_STATE_PATH, JSON.stringify({ accounts: {}, readFailures: {}, ...state }))
+}
+
+test.each([
+  ['/checkin/claim', undefined], ['/checkin/claim', 'credentials'],
+  ['/checkin/claim-all', undefined], ['/checkin/claim-all', 'credentials'],
+])('manual %s recovers an exhausted %s credential preflight after credentials succeed', async (path, phase) => {
+  await withFixture({ enabled: false }, async app => {
+    const untouchedFailure = exhaustedPreflight('benefits', '读取福利列表失败：other account timeout')
+    const untouchedClaim = { ...exhaustedPreflight(), claimed: true, retryable: false, daily: true }
+    seedCheckinState({
+      accounts: { [app.id]: { '40': untouchedClaim }, other: { '34': untouchedClaim } },
+      readFailures: { [app.id]: exhaustedPreflight(phase), other: untouchedFailure },
+    })
+    const result = await app.request(path, { id: app.id })
+    assert.equal(path === '/checkin/claim' ? result.claimed : result.summary.claimed, path === '/checkin/claim' ? true : 1)
+    assert.deepEqual(app.state.claims, [34])
+    assert.equal(app.record().attemptCount, 1, 'preparing credentials did not spend a real claim attempt')
+    const state = checkin.readCheckinState()
+    assert.equal(state.readFailures[app.id], undefined)
+    assert.deepEqual(state.readFailures.other, untouchedFailure)
+    assert.deepEqual(state.accounts.other, { '34': untouchedClaim })
+    assert.deepEqual(state.accounts[app.id]['40'], untouchedClaim)
+  })
+})
+
+test.each(['/checkin/claim', '/checkin/claim-all'])('manual %s preserves exhausted welfare-list reads after credentials recover', async path => {
+  await withFixture({ enabled: false }, async app => {
+    const failure = exhaustedPreflight('benefits', '读取福利列表失败：mock temporarily unavailable HTTP 503')
+    seedCheckinState({ readFailures: { [app.id]: failure } })
+    const result = await app.request(path, { id: app.id })
+    assert.equal(path === '/checkin/claim' ? result.claimed : result.summary.claimed, path === '/checkin/claim' ? false : 0)
+    assert.equal(app.state.reads, 0, 'successful STS exchange must not reset welfare-list retry limits')
+    assert.deepEqual(app.state.claims, [])
+    assert.deepEqual(checkin.readCheckinState().readFailures[app.id], failure)
+  })
+})
+
+test.each(['/checkin/claim', '/checkin/claim-all'])('manual %s cannot reset real claim exhaustion when credential preflight recovers', async path => {
+  await withFixture({ enabled: false }, async app => {
+    const claim = { ...exhaustedPreflight(), daily: true, inProgress: false, error: 'mock claim HTTP 503' }
+    seedCheckinState({ accounts: { [app.id]: { '34': claim } }, readFailures: { [app.id]: exhaustedPreflight('credentials') } })
+    const result = await app.request(path, { id: app.id })
+    assert.equal(path === '/checkin/claim' ? result.claimed : result.summary.claimed, path === '/checkin/claim' ? false : 0)
+    assert.deepEqual(app.state.claims, [])
+    assert.equal(checkin.readCheckinState().readFailures[app.id], undefined)
+    assert.deepEqual(app.record(), claim)
+    await app.request('/preferences/save', { dailyCheckinEnabled: true })
+    await until(async () => (await app.request('/activities', {}, 'GET')).records.some((entry: any) => entry.action === 'checkin.auto'))
+    assert.deepEqual(app.state.claims, [], 'automatic scheduling must also preserve the real claim cap')
+    assert.equal(app.record().attemptCount, 3)
+  })
+})
+
+test('failed IAM recovery keeps exhausted credential preflight and automatic scheduling respects its cap', async () => {
+  await withFixture({ enabled: false, failIam: true }, async app => {
+    const failure = exhaustedPreflight('credentials')
+    seedCheckinState({ readFailures: { [app.id]: failure } })
+    const result = await app.request('/checkin/claim', { id: app.id })
+    assert.equal(result.ok, false)
+    assert.deepEqual(checkin.readCheckinState().readFailures[app.id], failure)
+    const iamReads = app.state.iamReads
+    await app.request('/preferences/save', { dailyCheckinEnabled: true })
+    await until(async () => (await app.request('/activities', {}, 'GET')).records.some((entry: any) => entry.action === 'checkin.auto'))
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    assert.equal(app.state.iamReads, iamReads)
+    assert.equal(app.state.reads, 0)
+    assert.deepEqual(app.state.claims, [])
+    assert.deepEqual(checkin.readCheckinState().readFailures[app.id], failure)
+  })
+})
+
+test('an IAM failure cannot relabel an existing welfare-list budget as clearable credential preparation', async () => {
+  await withFixture({ enabled: false, failIam: true }, async app => {
+    seedCheckinState({ readFailures: { [app.id]: {
+      ...exhaustedPreflight('benefits', '读取福利列表失败：mock gateway HTTP 503'),
+      attemptCount: 1, nextRetryAt: clock().getTime() - 1,
+    } } })
+    const failed = await app.request('/checkin/claim', { id: app.id })
+    assert.equal(failed.ok, false)
+    const failure = checkin.readCheckinState().readFailures[app.id]
+    assert.equal(failure.attemptCount, 2)
+    assert.equal(failure.phase, 'benefits', 'a later IAM outage must preserve the original welfare-list budget')
+    app.state.failIam = false
+    const recovered = await app.request('/checkin/claim', { id: app.id })
+    assert.equal(recovered.claimed, false)
+    assert.equal(app.state.reads, 0)
+    assert.deepEqual(app.state.claims, [])
+    assert.deepEqual(checkin.readCheckinState().readFailures[app.id], failure)
+  })
+})
 
 test('background waiting allows real I/O delays without advancing the check-in clock', async () => {
   vi.useFakeTimers()
@@ -93,6 +192,96 @@ test('background waiting allows real I/O delays without advancing the check-in c
     await pending
     vi.useRealTimers()
   }
+})
+
+test('check-in date changes at Beijing midnight independently of the host time zone', () => {
+  assert.equal(checkin.todayKey(new Date('2026-11-28T15:59:59.999Z')), '2026-11-28')
+  assert.equal(checkin.todayKey(new Date('2026-11-28T16:00:00.000Z')), '2026-11-29')
+})
+
+test.each([
+  ['2026-11-29T08:59:59.999+08:00', null, '2026-11-29T09:00:00+08:00'],
+  ['2026-11-29T09:00:00+08:00', null, '2026-11-30T09:00:00+08:00'],
+  ['2026-11-29T09:00:00+08:00', '2026-11-29T09:00:00+08:00', '2026-11-29T09:00:00+08:00'],
+  ['2026-11-29T10:00:00+08:00', '2026-11-29T09:59:00+08:00', '2026-11-29T10:00:00+08:00'],
+  ['2026-11-29T10:00:00+08:00', '2026-11-29T10:01:00+08:00', '2026-11-29T10:01:00+08:00'],
+  ['2026-12-31T23:59:00+08:00', '2027-01-01T00:01:00+08:00', '2027-01-01T09:00:00+08:00'],
+  ['2026-12-31T23:59:00+08:00', '2027-01-01T09:00:00+08:00', '2027-01-01T09:00:00+08:00'],
+])('the automatic timer at %s respects its Beijing start and retry deadline', (now, retryAt, expected) => {
+  assert.equal(checkin.nextDailyCheckinAt(new Date(now), retryAt === null ? null : new Date(retryAt).getTime()), new Date(expected).getTime())
+})
+
+test('a plugin started overnight waits until exactly 09:00 Beijing time without spending attempts', async () => {
+  await withFixture({ now: new Date('2026-11-29T01:00:00+08:00') }, async app => {
+    await until(() => vi.getTimerCount() >= 2)
+    await vi.advanceTimersByTimeAsync(8 * 3_600_000 - 1)
+    assert.equal(app.state.reads, 0)
+    assert.equal(app.state.claims.length, 0)
+    assert.equal(app.record(), undefined)
+    assert.equal(checkin.readCheckinState().readFailures[app.id], undefined)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    assert.deepEqual(app.state.claims, [34])
+    assert.equal(app.record().attemptCount, 1)
+    assert.equal(app.record().at, new Date('2026-11-29T09:00:00+08:00').getTime())
+  })
+})
+
+test('enabling automatic check-in before 09:00 waits until the daily start', async () => {
+  await withFixture({ now: new Date('2026-11-29T08:59:30+08:00'), enabled: false }, async app => {
+    await app.request('/preferences/save', { dailyCheckinEnabled: true })
+    await vi.advanceTimersByTimeAsync(29_999)
+    assert.equal(app.state.reads, 0)
+    assert.equal(app.record(), undefined)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    assert.equal(app.state.claims.length, 1)
+  })
+})
+
+test('updating an account before 09:00 cannot bypass the daily automatic start', async () => {
+  await withFixture({ now: new Date('2026-11-29T08:59:30+08:00') }, async app => {
+    const account = accounts.readStore().accounts.find(account => account.id === app.id)!
+    const saved = await app.request('/accounts/add', { ak: account.ak, sk: account.sk, label: 'updated' })
+    assert.equal(saved.ok, true)
+    await vi.advanceTimersByTimeAsync(29_999)
+    assert.equal(app.state.reads, 0)
+    assert.equal(app.record(), undefined)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    assert.equal(app.state.claims.length, 1)
+  })
+})
+
+test('the following day starts at 09:00 Beijing time rather than midnight', async () => {
+  await withFixture({ now: new Date('2026-11-29T23:59:30+08:00') }, async app => {
+    await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    assert.equal(app.record().day, '2026-11-29')
+    const reads = app.state.reads
+    await vi.advanceTimersByTimeAsync(9 * 3_600_000 + 29_999)
+    assert.equal(app.state.reads, reads)
+    assert.equal(app.state.claims.length, 1)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => app.record()?.day === '2026-11-30' && app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    assert.equal(app.state.claims.length, 2)
+    assert.equal(app.record().attemptCount, 1)
+  })
+})
+
+test('manual claims work before 09:00 while their automatic retries wait for 09:00', async () => {
+  await withFixture({ now: new Date('2026-11-29T08:00:00+08:00'), failClaims: 1 }, async app => {
+    const manual = await app.request('/checkin/claim', { id: app.id })
+    assert.equal(manual.claimed, false)
+    assert.equal(app.record().attemptCount, 1)
+    assert.deepEqual(app.state.claims, [34])
+    await vi.advanceTimersByTimeAsync(3_599_999)
+    assert.deepEqual(app.state.claims, [34], 'the due 08:01 retry must wait for the automatic start')
+    assert.equal(app.record().attemptCount, 1)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    assert.deepEqual(app.state.claims, [34, 34])
+    assert.equal(app.record().attemptCount, 2)
+  })
 })
 
 test('automatic claim retries after its durable cooldown and never auto-claims a one-off', async () => {

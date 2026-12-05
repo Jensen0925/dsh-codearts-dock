@@ -1166,13 +1166,15 @@ test('activity loads on demand, filters, retries without losing history, and con
   const at = app.controls.now
   const records = [
     { id: 'first', at, action: 'account.add', category: 'account', status: 'success', details: { added: 1, text: 'PRIVATE_TEXT' } },
-    { id: 'second', at: at - 60000, action: 'checkin.auto', category: 'checkin', status: 'warning', details: { claimed: 2, failed: 1, reason: 'network' } },
+    { id: 'second', at: at - 60000, action: 'checkin.auto', category: 'checkin', status: 'warning', details: { claimed: 2, failed: 1, attempted: 3, reason: 'network' } },
   ]
   await app.settle('/activities', { ok: true, records, limit: 200 }); await retry
   assert.equal(app.findAll((node) => node.type === 'li', panel()).length, 2)
   assert.match(app.text(panel()), /添加账号/)
   assert.match(app.text(panel()), /每天自动签到/)
   assert.match(app.text(panel()), /网络异常/)
+  assert.match(app.text(panel()), /检查 3 个账号/)
+  assert.doesNotMatch(app.text(panel()), /尝试 3 次/)
   assert.doesNotMatch(app.text(panel()), /PRIVATE_TEXT/)
   assert.equal(app.one((node) => node.type === 'time' && node.props.dateTime === new Date(at).toISOString(), panel()).props.className, 'dca-activity-time')
   filter('活动类型').props.onChange({ target: { value: 'checkin' } }); app.render()

@@ -66,7 +66,7 @@ export function retryStatus(attempt, now = new Date()) {
   const fallbackAt = Number(attempt.at) + CHECKIN_RETRY_DELAYS_MS[Math.min(attemptCount - 1, 1)]
   const nextRetryAt = retryable && attemptCount < MAX_CHECKIN_ATTEMPTS ? (Number.isFinite(attempt.nextRetryAt) ? attempt.nextRetryAt : Number.isFinite(fallbackAt) ? fallbackAt : null) : null
   const retryState = attempt.claimed || attempt.failureKind === 'already_claimed' ? 'claimed' : attempt.inProgress && Number(attempt.nextRetryAt) > now.getTime() ? 'in_progress' : attemptCount >= MAX_CHECKIN_ATTEMPTS && retryable ? 'exhausted' : !retryable ? 'skipped' : nextRetryAt !== null && nextRetryAt > now.getTime() ? 'cooling' : 'ready'
-  return { attemptCount, maxAttempts: MAX_CHECKIN_ATTEMPTS, retryable, retryState, nextRetryAt, lastError: attempt.error ?? null }
+  return { attemptCount, maxAttempts: MAX_CHECKIN_ATTEMPTS, retryable, retryState, nextRetryAt, lastError: attempt.error ?? null, failureKind: attempt.failureKind ?? checkinFailure(attempt.error ?? '').failureKind }
 }
 
 /** Account claims serialize while unrelated accounts can progress independently. */
@@ -148,7 +148,7 @@ function signedToday(item, state, accountId, now) {
 
 /**
  * @typedef {object} CheckinAttempt
- * @property {string} day local date key of the attempt, `YYYY-MM-DD`.
+ * @property {string} day Beijing calendar date key of the attempt, `YYYY-MM-DD`.
  * @property {number} at epoch milliseconds of the attempt.
  * @property {boolean} claimed whether the claim succeeded.
  * @property {number} [amount] credits granted.
@@ -163,10 +163,24 @@ function signedToday(item, state, accountId, now) {
  *   lifts both onto their current campaign id.
  */
 
-/** The local calendar day key, `YYYY-MM-DD`, in the user's own zone. */
+const CHECKIN_UTC_OFFSET_MS = 8 * 60 * 60 * 1000
+const CHECKIN_DAY_MS = 24 * 60 * 60 * 1000
+const CHECKIN_START_HOUR_BEIJING = 9
+
+/** The Beijing calendar day key, independent of the host timezone. */
 export function todayKey(now = new Date()) {
-  const p = (n) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
+  return new Date(now.getTime() + CHECKIN_UTC_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+/** Schedule daily claims and retries no earlier than 09:00 Beijing time. */
+export function nextDailyCheckinAt(now = new Date(), retryAt: number | null = null) {
+  const beijing = new Date(now.getTime() + CHECKIN_UTC_OFFSET_MS)
+  const start = Date.UTC(beijing.getUTCFullYear(), beijing.getUTCMonth(), beijing.getUTCDate(), CHECKIN_START_HOUR_BEIJING) - CHECKIN_UTC_OFFSET_MS
+  if (now.getTime() < start) return start
+  const tomorrow = start + CHECKIN_DAY_MS
+  // A retry that crosses Beijing midnight waits for the new day's 09:00 start.
+  if (retryAt !== null && retryAt >= start + (24 - CHECKIN_START_HOUR_BEIJING) * 60 * 60 * 1000) return tomorrow
+  return retryAt === null ? tomorrow : Math.min(tomorrow, Math.max(now.getTime(), retryAt))
 }
 
 /** The record key for a campaign id. Ids are stable; titles are not. */
@@ -201,15 +215,25 @@ function isAttempt(value) {
  */
 function normaliseAccountEntry(entry) {
   if (entry === null || typeof entry !== 'object') return {}
-  if (isAttempt(entry)) return { [campaignKey(34)]: entry }
+  if (isAttempt(entry)) return { [campaignKey(34)]: normaliseAttemptDay(entry) }
   const result = {}
   for (const [key, attempt] of Object.entries(entry)) {
     if (!isAttempt(attempt)) continue
-    if (key === 'credits') result[campaignKey(34)] = attempt
-    else if (key === 'skill') result[campaignKey(40)] = attempt
-    else result[key] = attempt
+    const normalisedAttempt = normaliseAttemptDay(attempt)
+    if (key === 'credits') result[campaignKey(34)] = normalisedAttempt
+    else if (key === 'skill') result[campaignKey(40)] = normalisedAttempt
+    else result[key] = normalisedAttempt
   }
   return result
+}
+
+/** Convert persisted host-local dates using their timezone-independent timestamp. */
+function normaliseAttemptDay(attempt) {
+  if (typeof attempt.at !== 'number' || !Number.isFinite(attempt.at)) return attempt
+  const instant = new Date(attempt.at)
+  if (!Number.isFinite(instant.getTime())) return attempt
+  const day = todayKey(instant)
+  return attempt.day === day ? attempt : { ...attempt, day }
 }
 
 /** Read the record; a missing or corrupt file is an empty record. */
@@ -228,7 +252,7 @@ export function readCheckinState(): { accounts: Record<string, Record<string, an
         }
         const readFailures = {}
         if (parsed.readFailures && typeof parsed.readFailures === 'object') for (const [id, attempt] of Object.entries(parsed.readFailures)) {
-          if (isAttempt(attempt)) readFailures[id] = attempt
+          if (isAttempt(attempt)) readFailures[id] = normaliseAttemptDay(attempt)
         }
         return { accounts, readFailures }
       }
@@ -477,15 +501,32 @@ function readFailureToday(state, accountId, now) {
   return entry?.day === todayKey(now) ? entry : undefined
 }
 
+function isCredentialReadFailure(attempt) {
+  return attempt?.phase === 'credentials' || (!attempt?.phase && typeof attempt?.error === 'string' && attempt.error.startsWith('准备签到凭证失败：'))
+}
+
+/** A successful manual credential resolution retires only its old preparation failure. */
+export async function clearCheckinCredentialFailure(accountId, { now = new Date() } = {}) {
+  const existing = readFailureToday(readCheckinState(), accountId, now)
+  if (!isCredentialReadFailure(existing) || existing.at > now.getTime()) return false
+  return mutateCheckinState((state) => {
+    const current = readFailureToday(state, accountId, now)
+    if (!isCredentialReadFailure(current) || JSON.stringify(current) !== JSON.stringify(existing)) return false
+    delete state.readFailures[accountId]
+    return true
+  })
+}
+
 function earliestRetry(entries) {
   const dates = entries.filter((entry) => entry.retryable && entry.retryState !== 'exhausted' && Number.isFinite(entry.nextRetryAt)).map((entry) => entry.nextRetryAt)
   return dates.length ? Math.min(...dates) : null
 }
 
 function retryReason(label, retry) {
+  const lastFailure = retry.lastError ? `（${retry.lastError}）` : ''
   if (retry.retryState === 'claimed') return `「${label}」今天已经领过了（本地记录）`
-  if (retry.retryState === 'exhausted') return `「${label}」今天已达 ${MAX_CHECKIN_ATTEMPTS} 次尝试上限，明天再试`
-  if (retry.retryState === 'cooling' || retry.retryState === 'in_progress') return `「${label}」等待重试冷却（已尝试 ${retry.attemptCount}/${MAX_CHECKIN_ATTEMPTS} 次）`
+  if (retry.retryState === 'exhausted') return `「${label}」今天已达 ${MAX_CHECKIN_ATTEMPTS} 次尝试上限，明天再试${lastFailure}`
+  if (retry.retryState === 'cooling' || retry.retryState === 'in_progress') return `「${label}」等待重试冷却（已尝试 ${retry.attemptCount}/${MAX_CHECKIN_ATTEMPTS} 次）${lastFailure}`
   if (retry.retryState === 'skipped') return `「${label}」今天已停止尝试（${retry.lastError ?? '确定的业务拒绝'}）`
   return retry.lastError ?? null
 }
@@ -542,14 +583,17 @@ async function claimDailyUnlocked(client, options) {
 }
 
 /** Credential preparation and campaign-list reads share a bounded, durable preflight policy. */
-export async function recordCheckinReadFailure(accountId, error, { now = new Date(), prefix = '读取福利列表失败' } = {}) {
+export async function recordCheckinReadFailure(accountId, error, { now = new Date(), prefix = '读取福利列表失败', phase = 'benefits' } = {}) {
   const failure = checkinFailure(error)
   return mutateCheckinState((state) => {
     const existing = readFailureToday(state, accountId, now)
     const retry = retryStatus(existing, now)
     if (existing && ['cooling', 'in_progress', 'exhausted'].includes(retry.retryState)) return existing
     const attemptCount = Math.min(retry.attemptCount + 1, MAX_CHECKIN_ATTEMPTS)
-    const entry = { day: todayKey(now), at: now.getTime(), claimed: false, attemptCount, ...failure, error: `${prefix}：${error?.message ?? error}`, ...(failure.retryable && attemptCount < MAX_CHECKIN_ATTEMPTS ? { nextRetryAt: now.getTime() + CHECKIN_RETRY_DELAYS_MS[attemptCount - 1] } : {}) }
+    // Once campaign-list reads used this budget, a later credential failure
+    // cannot make that history removable by the credential recovery path.
+    const failurePhase = existing && !isCredentialReadFailure(existing) ? 'benefits' : phase
+    const entry = { day: todayKey(now), at: now.getTime(), claimed: false, attemptCount, phase: failurePhase, ...failure, error: `${prefix}：${error?.message ?? error}`, ...(failure.retryable && attemptCount < MAX_CHECKIN_ATTEMPTS ? { nextRetryAt: now.getTime() + CHECKIN_RETRY_DELAYS_MS[attemptCount - 1] } : {}) }
     if (failure.retryable) state.readFailures[accountId] = entry
     else delete state.readFailures[accountId]
     return entry
@@ -627,10 +671,10 @@ export function nextCheckinRetryAt({ accountIds, dailyOnly = false, now = new Da
  * @param {boolean} [options.dailyOnly] restrict claims to recurring daily campaigns.
  * @param {() => boolean} [options.shouldContinue] checked before each account.
  * @param {(id: string) => boolean} [options.shouldInclude] recheck membership before each account and claim.
- * @returns {Promise<{attempted: number, claimed: number, skipped: number, failures: Array<{id: string, reason: string}>}>} the summary.
+ * @returns {Promise<{attempted: number, claimed: number, skipped: number, failures: Array<{id: string, reason: string, failureKind?: string}>}>} the summary.
  */
 export async function claimAllDaily({ targets, now = undefined as Date | undefined, dailyOnly = false, shouldContinue = () => true, shouldInclude = () => true }) {
-  const summary = { attempted: 0, claimed: 0, skipped: 0, failures: [] }
+  const summary: { attempted: number; claimed: number; skipped: number; failures: Array<{ id: string; reason: string; failureKind?: string }> } = { attempted: 0, claimed: 0, skipped: 0, failures: [] }
 
   for (const target of targets ?? []) {
     if (!shouldContinue()) break
@@ -640,7 +684,10 @@ export async function claimAllDaily({ targets, now = undefined as Date | undefin
       const result = await claimDaily(target.client, { accountId: target.id, now, force: false, dailyOnly, shouldContinue: () => shouldContinue() && shouldInclude(target.id) })
       if (result.claimed) summary.claimed += 1
       else if (result.reasons.length === 0) summary.skipped += 1
-      for (const reason of result.reasons) summary.failures.push({ id: target.id, reason })
+      for (const reason of result.reasons) {
+        const failure = result.campaigns.find((campaign) => !campaign.claimed && campaign.reason === reason) ?? result
+        summary.failures.push({ id: target.id, reason, ...(failure.failureKind ? { failureKind: failure.failureKind } : {}) })
+      }
     } catch (error) {
       summary.failures.push({ id: target.id, reason: error?.message ?? String(error) })
     }

@@ -2,8 +2,8 @@
  * Run each offline suite in its own process so test environment overrides stay isolated.
  *
  * Every suite also runs twice on a foreign clock. A suite that reads the local
- * calendar — the check-in day key is exactly that — passes on the machine it was
- * written on and fails on a CI runner in another zone, which is a defect in the
+ * calendar instead of the fixed Beijing check-in day can pass on the machine it
+ * was written on and fail on a CI runner in another zone, which is a defect in the
  * test rather than in the code: it asserts the developer's timezone instead of
  * the behaviour. Running one extra pass under UTC turns that class of failure
  * into something visible locally, before a push.

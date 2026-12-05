@@ -128,8 +128,8 @@ Context choices start at 128K and stay within each model's catalog limit to supp
 
 | Feature | How it works |
 | --- | --- |
-| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts while the plugin is running; temporary failures retry with a cooldown and a three-attempt daily cap. |
-| Manual check-in | Attempts to claim check-in rewards and other eligible benefits for all added accounts. Eligibility and results are determined by the upstream service. |
+| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts from 09:00 Beijing time (UTC+8) while the plugin is running. Earlier starts wait until 09:00; later starts catch up. Temporary failures retry after one minute, then five minutes, with a three-attempt daily cap and daily records based on Beijing time. |
+| Manual check-in | Can be triggered at any time to claim check-in rewards and other eligible benefits for all added accounts. Eligibility and results are determined by the upstream service. |
 | Local activity history | Keeps the latest 200 account, configuration, check-in, and error events. Supports filtering and clearing, and survives restarts. |
 | Connection diagnostics | Checks connection status and copies a report containing selected diagnostic fields to help investigate issues. |
 

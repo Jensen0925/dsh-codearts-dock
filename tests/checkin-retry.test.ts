@@ -16,7 +16,7 @@ mkdirSync(CONFIG_DIR, { recursive: true })
 beforeEach(() => rmSync(checkin.CHECKIN_STATE_PATH, { force: true }))
 afterEach(() => vi.useRealTimers())
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
-const clock = new Date(2026, 10, 29, 10, 0, 0)
+const clock = new Date('2026-11-29T10:00:00+08:00')
 const later = (ms: number) => new Date(clock.getTime() + ms)
 const network = () => Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' })
 function benefit(id = 34, extra = {}) {
@@ -145,10 +145,10 @@ test('third temporary failure exhausts the daily cap after the five-minute secon
   assert.equal(checkin.nextCheckinRetryAt({ now: later(900_000) }), null)
 })
 
-test('a new local day resets the attempt allowance', async () => {
+test('a new Beijing day resets the attempt allowance', async () => {
   const { client, calls } = fake({ outcomes: [network(), network(), network(), { code: 0 }] })
   for (const ms of [0, 60_000, 360_000]) await checkin.claimDaily(client, { accountId: 'new-day', now: later(ms) })
-  const result = await checkin.claimDaily(client, { accountId: 'new-day', now: new Date(2026, 10, 30, 10) })
+  const result = await checkin.claimDaily(client, { accountId: 'new-day', now: new Date('2026-11-30T10:00:00+08:00') })
   assert.equal(result.claimed, true)
   assert.equal(result.campaigns[0].attemptCount, 1)
   assert.equal(calls.posts.length, 4)
@@ -168,6 +168,37 @@ test.each([
   const record = stored('classify')
   assert.equal(record.failureKind, kind)
   assert.equal(record.retryable, ['network', 'rate_limited', 'gateway'].includes(kind))
+})
+
+test.each([
+  [Object.assign(new Error('request expired'), { name: 'TimeoutError' }), 'network'],
+  [Object.assign(new Error('quota temporarily busy'), { status: 429 }), 'rate_limited'],
+  [Object.assign(new Error('upstream unavailable'), { status: 503 }), 'gateway'],
+] as const)('cooling and exhausted summaries preserve the original %s classification', async (failure, kind) => {
+  const gateway = fake({ outcomes: [failure, failure, failure] })
+  const targets = [{ id: 'retained-cause', client: gateway.client }]
+  await checkin.claimAllDaily({ targets, now: clock })
+  const cooling = await checkin.claimAllDaily({ targets, now: later(1) })
+  assert.equal(cooling.failures[0].failureKind, kind)
+  assert.ok(cooling.failures[0].reason.includes(failure.message))
+  assert.equal(gateway.calls.posts.length, 1)
+  await checkin.claimAllDaily({ targets, now: later(60_000) })
+  await checkin.claimAllDaily({ targets, now: later(360_000) })
+  const exhausted = await checkin.claimAllDaily({ targets, now: later(900_000) })
+  assert.equal(exhausted.failures[0].failureKind, kind)
+  assert.ok(exhausted.failures[0].reason.includes(failure.message))
+  assert.equal(gateway.calls.posts.length, 3, 'reporting the cause does not bypass the daily cap')
+})
+
+test('exhausted preflight summaries preserve a code-based network cause', async () => {
+  let reads = 0
+  const client = { getJson: async () => { reads++; throw Object.assign(new Error('request expired'), { name: 'TimeoutError' }) } }
+  const targets = [{ id: 'preflight-cause', client }]
+  for (const ms of [0, 60_000, 360_000]) await checkin.claimAllDaily({ targets, now: later(ms) })
+  const exhausted = await checkin.claimAllDaily({ targets, now: later(900_000) })
+  assert.equal(exhausted.failures[0].failureKind, 'network')
+  assert.match(exhausted.failures[0].reason, /3 次尝试上限.*request expired/)
+  assert.equal(reads, 3)
 })
 
 test('a business refusal in a successful HTTP reply is terminal, not a successful claim', async () => {
@@ -347,6 +378,31 @@ test('legacy failed records acquire a safe retry delay without forgetting a succ
   assert.equal(checkin.retryStatus(state.accounts.legacy['34'], later(1)).retryState, 'cooling')
   assert.equal(checkin.retryStatus(state.accounts.legacy['40'], clock).retryState, 'claimed')
   assert.equal(checkin.nextCheckinRetryAt({ accountIds: ['legacy'], now: clock }), later(60_000).getTime())
+})
+
+test('legacy local-day attempts migrate from their timestamp to the Beijing date', async () => {
+  const at = new Date('2026-12-06T09:00:00+08:00').getTime()
+  const now = new Date('2026-12-06T09:02:00+08:00')
+  const oldAttempt = {
+    day: '2026-12-05', // A prior America/Los_Angeles build stored its local date.
+    at,
+    claimed: false,
+    attemptCount: 2,
+    retryable: true,
+    daily: true,
+    nextRetryAt: at + 300_000,
+    error: 'fetch failed',
+  }
+  writeFileSync(checkin.CHECKIN_STATE_PATH, JSON.stringify({
+    accounts: { legacy: { '34': oldAttempt } },
+    readFailures: { legacy: { ...oldAttempt, phase: 'credentials' } },
+  }))
+
+  const state = checkin.readCheckinState()
+  assert.equal(state.accounts.legacy['34'].day, '2026-12-06')
+  assert.equal(state.readFailures.legacy.day, '2026-12-06')
+  assert.equal(checkin.attemptToday(state, 'legacy', 34, now).attemptCount, 2)
+  assert.equal(checkin.nextCheckinRetryAt({ accountIds: ['legacy'], dailyOnly: true, now }), at + 300_000)
 })
 
 test('scheduler ignores one-off retries, removed accounts and exhausted attempts', async () => {

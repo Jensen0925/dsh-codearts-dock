@@ -1,7 +1,7 @@
 /** Account health and preferences against isolated local storage. */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
-import { mkdtemp, stat, rm, mkdir, readFile } from 'node:fs/promises'
+import { test, vi } from 'vitest'
+import { mkdtemp, stat, rm, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -469,40 +469,74 @@ await check('catalog activity records transitions and actual changes without rep
 })
 
 await check('automatic and manual check-in summaries count accounts whose STS exchange fails', async () => {
-  await request('/activities/clear', {})
-  rejectedAk = 'ACTIVITY_REJECTED_TEST_AK'
-  // Reproduce a previously saved credential revoked upstream; new entries require verification.
-  await accounts.addAccount({ ak: rejectedAk, sk: 'TEST_PRIVATE_REJECTED_SK', label: 'PRIVATE_FAILED_ACCOUNT' })
-  await request('/preferences/save', { dailyCheckinEnabled: true })
-  let automatic
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    automatic = (await request('/activities')).body.records.find((entry) => entry.action === 'checkin.auto')
-    if (automatic) break
-    await new Promise((resolve) => setTimeout(resolve, 5))
+  // This test exercises a running automatic batch, so use a time after the
+  // Beijing 09:00 boundary regardless of when or where the suite is run.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-05T10:00:00+08:00'))
+  try {
+    await request('/activities/clear', {})
+    rejectedAk = 'ACTIVITY_REJECTED_TEST_AK'
+    // Reproduce a previously saved credential revoked upstream; new entries require verification.
+    await accounts.addAccount({ ak: rejectedAk, sk: 'TEST_PRIVATE_REJECTED_SK', label: 'PRIVATE_FAILED_ACCOUNT' })
+    await request('/preferences/save', { dailyCheckinEnabled: true })
+    let automatic
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      automatic = (await request('/activities')).body.records.find((entry) => entry.action === 'checkin.auto')
+      if (automatic) break
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    assert.ok(automatic, 'the automatic batch records one completed summary')
+    assert.equal(automatic.status, 'warning')
+    assert.equal(automatic.details.attempted, accounts.readStore().accounts.length)
+    assert.equal(automatic.details.failed, 1)
+    assert.equal(automatic.details.reason, 'credentials')
+    await request('/preferences/save', { dailyCheckinEnabled: false })
+    const manual = await request('/checkin/claim-all', {})
+    assert.ok(manual.body.summary.failures.some((failure) => failure.reason.includes('HTTP 401')), 'credential failures remain visible instead of being silently skipped')
+    const records = (await request('/activities')).body.records
+    const summary = records.find((entry) => entry.action === 'checkin.manual')
+    assert.equal(summary.details.failed, 1)
+    assert.equal(summary.details.skipped, accounts.readStore().accounts.length - 1, 'accounts without available welfare are skipped in history')
+    assert.equal(summary.details.reason, 'credentials')
+    assert.equal(summary.status, 'warning')
+    assert.ok(!JSON.stringify(records).includes('PRIVATE_'))
+    const single = await request('/checkin/claim', { id: accounts.readStore().accounts[0].id })
+    assert.equal(single.body.claimed, false)
+    assert.deepEqual(single.body.reasons, ['上游当前没有可领取的福利活动'], 'the original HTTP result remains unchanged')
+    const singleActivity = (await request('/activities')).body.records[0]
+    assert.equal(singleActivity.action, 'checkin.manual')
+    assert.equal(singleActivity.status, 'success')
+    assert.deepEqual(singleActivity.details, { attempted: 1, claimed: 0, skipped: 1, failed: 0 })
+    rejectedAk = ''
+  } finally {
+    vi.useRealTimers()
   }
-  assert.ok(automatic, 'the automatic batch records one completed summary')
-  assert.equal(automatic.status, 'warning')
-  assert.equal(automatic.details.attempted, accounts.readStore().accounts.length)
-  assert.equal(automatic.details.failed, 1)
-  assert.equal(automatic.details.reason, 'credentials')
-  await request('/preferences/save', { dailyCheckinEnabled: false })
-  const manual = await request('/checkin/claim-all', {})
-  assert.ok(manual.body.summary.failures.some((failure) => failure.reason.includes('HTTP 401')), 'credential failures remain visible instead of being silently skipped')
-  const records = (await request('/activities')).body.records
-  const summary = records.find((entry) => entry.action === 'checkin.manual')
-  assert.equal(summary.details.failed, 1)
-  assert.equal(summary.details.skipped, accounts.readStore().accounts.length - 1, 'accounts without available welfare are skipped in history')
-  assert.equal(summary.details.reason, 'credentials')
-  assert.equal(summary.status, 'warning')
-  assert.ok(!JSON.stringify(records).includes('PRIVATE_'))
-  const single = await request('/checkin/claim', { id: accounts.readStore().accounts[0].id })
-  assert.equal(single.body.claimed, false)
-  assert.deepEqual(single.body.reasons, ['上游当前没有可领取的福利活动'], 'the original HTTP result remains unchanged')
-  const singleActivity = (await request('/activities')).body.records[0]
-  assert.equal(singleActivity.action, 'checkin.manual')
-  assert.equal(singleActivity.status, 'success')
-  assert.deepEqual(singleActivity.details, { attempted: 1, claimed: 0, skipped: 1, failed: 0 })
-  rejectedAk = ''
+})
+
+await check('single and batch check-in activity retain the exhausted preflight cause without private error text', async () => {
+  const checkin = await import('../src/checkin.ts')
+  const original = checkin.readCheckinState()
+  const accountId = accounts.readStore().accounts[0].id
+  try {
+    for (const failureKind of ['network', 'rate_limited', 'gateway']) {
+      const now = new Date()
+      const state = { ...original, readFailures: { ...original.readFailures, [accountId]: {
+        day: checkin.todayKey(now), at: now.getTime() - 1, claimed: false,
+        attemptCount: 3, retryable: true, failureKind, error: 'PRIVATE_ORIGINAL_FAILURE',
+      } } }
+      await writeFile(checkin.CHECKIN_STATE_PATH, JSON.stringify(state))
+      await request('/activities/clear', {})
+      const single = await request('/checkin/claim', { id: accountId })
+      assert.match(single.body.reason, /3 次尝试上限.*PRIVATE_ORIGINAL_FAILURE/)
+      assert.equal((await request('/activities')).body.records[0].details.reason, failureKind)
+      await request('/checkin/claim-all', {})
+      const records = (await request('/activities')).body.records
+      assert.equal(records[0].details.reason, failureKind)
+      assert.ok(!JSON.stringify(records).includes('PRIVATE_ORIGINAL_FAILURE'), 'only the fixed cause is persisted in history')
+    }
+  } finally {
+    await writeFile(checkin.CHECKIN_STATE_PATH, JSON.stringify(original))
+  }
 })
 
 await check('failed history writes preserve business results and clear reports a retryable error', async () => {

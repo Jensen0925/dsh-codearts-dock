@@ -69,7 +69,9 @@ import {
   todayKey,
   retryStatus,
   nextCheckinRetryAt,
+  nextDailyCheckinAt,
   recordCheckinReadFailure,
+  clearCheckinCredentialFailure,
 } from './checkin.js'
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
@@ -108,7 +110,7 @@ export const Config = z.object({
   gateway: z.string().description('网关地址，留空用内置地址'),
   refreshIntervalMs: z.number().description('模型目录与积分的刷新间隔（毫秒）'),
   composerChip: z.boolean().default(true).description('在输入框旁显示积分'),
-  dailyCheckinEnabled: z.boolean().default(false).description('开启后每天自动领取可领取的每日签到活动'),
+  dailyCheckinEnabled: z.boolean().default(false).description('开启后每天北京时间 09:00 起自动领取可领取的每日签到活动'),
   accountAutoSwitchEnabled: z.boolean().default(false).description('仅从勾选账号中自动选择，默认关闭'),
   accountPoolIds: z.array(z.string()).description('参与自动切换的本地账号 id；新增账号默认不入池'),
   registerProvider: z.boolean().default(true).description('是否注册码道这个 provider 路由'),
@@ -390,22 +392,24 @@ export function apply(ctx, config = {}) {
     return () => { disposed = true; clearTimeout(timer); rescheduleCatalog = () => {} }
   }, 'codearts: catalog refresh timer')
 
-  // Automatic check-in is opt-in. Alongside the next local midnight, the
-  // lifecycle timer also honours durable, bounded retries for daily campaigns
-  // and transient failures before eligibility can be read.
+  // Automatic check-in is opt-in and starts at 09:00 Beijing time. Both startup
+  // catch-up and durable retries honour that boundary, regardless of host zone.
   ctx.effect(() => {
     let disposed = false
     let timer
     let running = null
     const enabled = () => !disposed && settings.dailyCheckinEnabled === true
+    const canRun = () => {
+      const now = new Date()
+      return enabled() && nextDailyCheckinAt(now, now.getTime()) <= now.getTime()
+    }
     const schedule = () => {
       clearTimeout(timer)
       timer = undefined
       if (!enabled() || running) return
       const now = new Date()
-      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 5, 0, 0).getTime()
       const retryAt = nextCheckinRetryAt({ accountIds: readStore().accounts.map(account => account.id), dailyOnly: true, now })
-      const next = retryAt === null ? midnight : Math.min(midnight, retryAt)
+      const next = nextDailyCheckinAt(now, retryAt)
       timer = setTimeout(() => {
         timer = undefined
         void run()
@@ -415,13 +419,17 @@ export function apply(ctx, config = {}) {
     const run = () => {
       if (!enabled()) return Promise.resolve(null)
       if (running) return running
+      if (!canRun()) {
+        schedule()
+        return Promise.resolve(null)
+      }
       clearTimeout(timer)
       timer = undefined
       running = (async () => {
         const targets = []
         const credentialFailures = []
         for (const account of readStore().accounts) {
-          if (!enabled()) break
+          if (!canRun()) break
           if (!hasAccount(account.id)) continue
           const now = new Date()
           const pendingRead = readCheckinState().readFailures[account.id]
@@ -432,13 +440,13 @@ export function apply(ctx, config = {}) {
               client: new MadaoClient({ credentials: await tripleOf(account), gateway: settings.gateway }),
             })
           } catch (error) {
-            await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败' })
+            await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials' })
             credentialFailures.push({ id: account.id, reason: message(error) })
             logger(`每日自动签到跳过账号「${account.label ?? defaultLabel(account.ak)}」：${error?.message ?? error}`)
           }
         }
-        if (!enabled()) return null
-        const summary = await serializeCheckin(() => claimAllDaily({ targets, dailyOnly: true, shouldContinue: enabled, shouldInclude: hasAccount }))
+        if (!canRun()) return null
+        const summary = await serializeCheckin(() => claimAllDaily({ targets, dailyOnly: true, shouldContinue: canRun, shouldInclude: hasAccount }))
         summary.attempted += credentialFailures.length
         summary.failures.push(...credentialFailures)
         // A retry state also changes after an unsuccessful write or a successful
@@ -617,7 +625,8 @@ export function apply(ctx, config = {}) {
       const reasons = result.reasons?.filter((reason) => reason !== NO_CLAIMABLE_BENEFITS) ?? []
       const skipped = result.ok !== false && result.reasons?.includes(NO_CLAIMABLE_BENEFITS) ? 1 : 0
       const failed = result.ok === false || reasons.length > 0
-      return { status: failed ? (result.claimed ? 'warning' : 'error') : 'success', details: { attempted: 1, claimed: result.claimed ? 1 : 0, skipped, failed: failed ? 1 : 0, ...(failed ? { reason: activityReason({ message: reasons[0] ?? result.reason ?? '' }) } : {}) } }
+      const failure = result.campaigns?.find((campaign) => !campaign.claimed && campaign.reason === reasons[0]) ?? result
+      return { status: failed ? (result.claimed ? 'warning' : 'error') : 'success', details: { attempted: 1, claimed: result.claimed ? 1 : 0, skipped, failed: failed ? 1 : 0, ...(failed ? { reason: checkinActivityReason({ ...failure, reason: reasons[0] ?? result.reason ?? '' }) } : {}) } }
     }))
     route('/checkin/claim-all', (req) => recordOperation(deps, 'checkin.manual', () => handleCheckinClaimAll(req, deps), (result) => checkinActivityOutcome(result.summary)))
   })
@@ -643,6 +652,12 @@ function accountCheckActivityOutcome(accounts) {
 
 const NO_CLAIMABLE_BENEFITS = '上游当前没有可领取的福利活动'
 
+/** Preserve the original fixed cause when cooldown text replaces an error. */
+function checkinActivityReason(failure) {
+  if (['credentials', 'network', 'rate_limited', 'gateway'].includes(failure?.failureKind)) return failure.failureKind
+  return activityReason({ message: failure?.reason ?? failure?.lastError ?? '' })
+}
+
 /** No available welfare is a skipped action; several failures still count once. */
 function checkinActivityOutcome(summary) {
   const failures = summary.failures.filter((failure) => failure.reason !== NO_CLAIMABLE_BENEFITS)
@@ -652,7 +667,7 @@ function checkinActivityOutcome(summary) {
     status: failed === 0 ? 'success' : summary.claimed > 0 || skipped > 0 ? 'warning' : 'error',
     details: {
       attempted: summary.attempted, claimed: summary.claimed, skipped, failed,
-      ...(failed ? { reason: activityReason({ message: failures[0].reason }) } : {}),
+      ...(failed ? { reason: checkinActivityReason(failures[0]) } : {}),
     },
   }
 }
@@ -1256,9 +1271,15 @@ async function handleCheckinClaim(req, deps) {
   const store = readStore()
   const account = id ? store.accounts.find((entry) => entry.id === id) : activeAccount(store)
   if (!account) throw new HttpError(400, '没有这个账号')
+  let credentialsPrepared = false
   try {
     const client = new MadaoClient({ credentials: await tripleOf(account), gateway: deps.settings.gateway })
-    const result = await deps.serializeCheckin(() => claimDaily(client, { accountId: account.id }))
+    const preparedAt = new Date()
+    credentialsPrepared = true
+    const result = await deps.serializeCheckin(async () => {
+      await clearCheckinCredentialFailure(account.id, { now: preparedAt })
+      return claimDaily(client, { accountId: account.id })
+    })
     deps.healthCache.delete(account.id)
     deps.healthChecks.delete(account.id)
     return {
@@ -1272,7 +1293,9 @@ async function handleCheckinClaim(req, deps) {
   } catch (error) {
     deps.healthCache.delete(account.id)
     deps.healthChecks.delete(account.id)
-    const failure = await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败' })
+    const failure = await recordCheckinReadFailure(account.id, error, credentialsPrepared
+      ? { prefix: '执行签到失败', phase: 'benefits' }
+      : { prefix: '准备签到凭证失败', phase: 'credentials' })
     return { ok: false, claimed: false, reason: error?.message ?? String(error), ...retryStatus(failure) }
   } finally {
     deps.rescheduleDailyCheckin(false)
@@ -1291,14 +1314,20 @@ async function handleCheckinClaimAll(req, deps) {
       targets.push({
         id: account.id,
         client: new MadaoClient({ credentials: await tripleOf(account), gateway: deps.settings.gateway }),
+        preparedAt: new Date(),
       })
     } catch (error) {
       // An account whose key cannot be exchanged is skipped, not fatal.
-      await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败' })
+      await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials' })
       credentialFailures.push({ id: account.id, reason: message(error) })
     }
   }
-  const summary = await deps.serializeCheckin(() => claimAllDaily({ targets, shouldInclude: hasAccount }))
+  const summary = await deps.serializeCheckin(async () => {
+    for (const target of targets) {
+      if (hasAccount(target.id)) await clearCheckinCredentialFailure(target.id, { now: target.preparedAt })
+    }
+    return claimAllDaily({ targets, shouldInclude: hasAccount })
+  })
   summary.attempted += credentialFailures.length
   summary.failures.push(...credentialFailures)
   deps.healthCache.clear()
