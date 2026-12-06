@@ -2,7 +2,7 @@
 
 验证日期：2026-12-06。
 
-本轮验证使用本机 DeepSeek Harness 内的真实 `@deepseek-ai/dsh-llm@0.2.2-rc.5`、npm 发布的 `dsh-codearts@1.4.18`（elegant01）适配器，以及当前工作区的 CodeArts Dock 实现。测试时 Dock 的包版本为 1.8.5，并存改动尚未发布。
+本轮验证使用本机 DeepSeek Harness 内的真实 `@deepseek-ai/dsh-llm@0.2.2-rc.5`、npm 发布的 `dsh-codearts@1.4.18`（elegant01）适配器，以及 CodeArts Dock 1.9.0 实现。
 
 `tests/coexistence.test.ts` 的三个测试全部通过，覆盖：
 
