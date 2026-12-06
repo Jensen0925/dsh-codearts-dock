@@ -147,7 +147,7 @@ Check that the plugin is enabled and look for loading errors in Harness. Restart
 <details>
 <summary>Why do requests still use the previous identity after switching accounts?</summary>
 
-Credentials are resolved in this order: **environment variables → local account pool → the CodeArts client signed in with your own account on this machine**. `CODEARTS_AK` and `CODEARTS_SK` set when starting Harness take priority over your account selection. To use the account pool, remove those environment variables and restart Harness. See [accounts and credentials](docs/USAGE.md#账号与凭证) (Chinese).
+Credentials are resolved in this order: **environment variables → local account pool → the CodeArts client signed in with your own account on this machine**. `CODEARTS_DOCK_AK` and `CODEARTS_DOCK_SK` set when starting Harness take priority over your account selection. To use the account pool, remove those environment variables and restart Harness. See [accounts and credentials](docs/USAGE.md#账号与凭证) (Chinese).
 
 </details>
 
@@ -163,7 +163,11 @@ If a reply disconnects before a completion signal arrives, the plugin reports an
 <details>
 <summary>Do I need to configure everything again when upgrading from dsh-connect-codearts?</summary>
 
-Accounts, preferences, and check-in records are carried over automatically, and the old files are left intact. Disable the old plugin so that both plugins do not register the same `codearts` provider.
+Accounts, preferences, and check-in records are copied once into Dock’s own directory; existing Dock data takes priority and old files remain intact. Imported automatic check-ins and account switching start disabled.
+
+Dock owns `codearts-dock` and can coexist with a plugin using `codearts`. For an older conversation or default model, use “Switch to CodeArts Dock” beside the composer to keep the available model and reasoning effort, or choose “码道驿站 CodeArts Dock” in the model picker.
+
+Each plugin maintains its own accounts, credentials, check-in records, and schedules. For daily use with the same account, we recommend one primary plugin. Rename older `CODEARTS_*` environment variables to `CODEARTS_DOCK_*` for Dock.
 
 The current version no longer offers model presets or restore options for configuration backups and encrypted backups. Use account import/export to migrate accounts. See [local configuration and migration](docs/USAGE.md#本机配置与旧版迁移) (Chinese).
 

@@ -28,8 +28,7 @@ import { parseIdentity } from './account.js'
 import {
   CONFIG_DIR,
   CREDENTIAL_PATH,
-  LEGACY_CONFIG_CREDENTIAL_PATH,
-  LEGACY_CREDENTIAL_PATH,
+  configCandidates,
 } from './paths.js'
 
 export type AccountIdentity = { domainId: string; userId: string }
@@ -237,17 +236,14 @@ export function readStore() {
  * @returns {{store: StoreDocument, path: string|null}} the document and its source file.
  */
 export function locateStore() {
-  // Order states the migration: the current file wins, then the one this
-  // plugin wrote under its pre-1.2 name, then a single-pair credential from
-  // before the account store existed.
-  for (const path of [CREDENTIAL_PATH, LEGACY_CONFIG_CREDENTIAL_PATH, LEGACY_CREDENTIAL_PATH]) {
+  // Legacy data is snapshotted once; later account changes belong to Dock alone.
+  for (const path of configCandidates('credentials.json')) {
     if (!existsSync(path)) continue
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
       return { store: normaliseStore(parsed), path }
     } catch {
-      // A corrupt file is reported by the settings page rather than thrown at
-      // load time; another source may still work.
+      // A corrupt Dock file is reported rather than reviving a legacy account.
     }
   }
   return { store: emptyStore(), path: null }

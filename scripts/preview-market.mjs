@@ -21,7 +21,7 @@ import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 const NativeDate=Date;
 window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${demoNow}]))}static now(){return ${demoNow}}};
 const mounts=new Map();
-const modelSnapshot={current:{provider:'codearts',model:'GLM-5.2'}};
+const modelSnapshot={current:{provider:'codearts-dock',model:'GLM-5.2'}};
 const modelDirectory={getSnapshot:()=>modelSnapshot,subscribe:()=>()=>{}};
 const modelDirectories={directoryFor(sessionId){if(sessionId!=='demo-session')throw Error('Unknown demo session');return{store:modelDirectory}}};
 const settingsStore={create:()=>({actions:{openSection(id){if(id!=='dsh-codearts-dock')return;document.querySelector('[role="tab"][id$="-tab-account"]')?.click();document.getElementById('root').scrollIntoView({block:'start'})}}})};

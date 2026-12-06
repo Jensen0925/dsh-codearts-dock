@@ -4,16 +4,16 @@
  * Not part of `npm test`: it spends real credit and needs working credentials.
  * Run it after a protocol change to confirm the whole chain still holds:
  *
- *   CODEARTS_AK=... CODEARTS_SK=... node --import tsx/esm test/live-probe.ts
+ *   CODEARTS_DOCK_AK=... CODEARTS_DOCK_SK=... node --import tsx/esm test/live-probe.ts
  */
 
 import { getSts } from '../src/sts.ts'
 import { MadaoClient } from '../src/gateway.ts'
 
-const ak = process.env.CODEARTS_AK
-const sk = process.env.CODEARTS_SK
+const ak = process.env.CODEARTS_DOCK_AK
+const sk = process.env.CODEARTS_DOCK_SK
 if (!ak || !sk) {
-  console.error('设置 CODEARTS_AK / CODEARTS_SK 后再跑这个探针。')
+  console.error('设置 CODEARTS_DOCK_AK / CODEARTS_DOCK_SK 后再跑这个探针。')
   process.exit(2)
 }
 

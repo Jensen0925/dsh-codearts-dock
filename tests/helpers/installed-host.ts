@@ -86,7 +86,7 @@ function readArchive(path: string) {
 }
 
 /** Materialize just the installed LLM package and dependency closure in a disposable directory. */
-export function materializeHostArchive(path: string) {
+export function materializeHostArchive(path: string, packages: readonly string[] = []) {
   const archive = readArchive(path)
   const base = mkdtempSync(join(tmpdir(), 'dca-host-assembler-'))
   const cleanup = () => rmSync(base, { recursive: true, force: true })
@@ -108,7 +108,7 @@ export function materializeHostArchive(path: string) {
       for (const dependency of Object.keys(manifest.dependencies ?? {})) extractPackage(dependency, !Object.hasOwn(manifest.optionalDependencies ?? {}, dependency))
       for (const dependency of Object.keys(manifest.peerDependencies ?? {})) extractPackage(dependency, false)
     }
-    extractPackage(HOST_PACKAGE)
+    for (const name of [HOST_PACKAGE, ...packages]) extractPackage(name)
     writeFileSync(join(base, 'package.json'), archive.content('dsh/package.json'))
     return { base, cleanup }
   } catch (error) {
@@ -117,14 +117,14 @@ export function materializeHostArchive(path: string) {
   } finally { archive.close() }
 }
 
-export async function loadInstalledHost(location: HostLocation) {
-  const materialized = location.kind === 'asar' ? materializeHostArchive(location.path) : { base: location.path, cleanup() {} }
+export async function loadInstalledHost(location: HostLocation, packages: readonly string[] = []) {
+  const materialized = location.kind === 'asar' ? materializeHostArchive(location.path, packages) : { base: location.path, cleanup() {} }
   try {
     const req = createRequire(join(materialized.base, 'package.json'))
     const manifest = JSON.parse(readFileSync(req.resolve(`${HOST_PACKAGE}/package.json`), 'utf8'))
     const host = await import(pathToFileURL(req.resolve(HOST_PACKAGE)).href)
     if (typeof host.BlockAssembler !== 'function') throw new Error('BlockAssembler is not exported by the installed Host')
-    return { BlockAssembler: host.BlockAssembler, version: manifest.version as string, cleanup: materialized.cleanup }
+    return { ...host, base: materialized.base, BlockAssembler: host.BlockAssembler, LlmRuntime: host.LlmRuntime, version: manifest.version as string, cleanup: materialized.cleanup }
   } catch (error) {
     materialized.cleanup()
     throw error

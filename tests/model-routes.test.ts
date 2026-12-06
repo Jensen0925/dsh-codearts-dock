@@ -12,7 +12,7 @@ process.env.XDG_CONFIG_HOME = scratch
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'no-legacy.json')
 const { CredentialProvider } = await import('../src/credentials.ts')
 const { MadaoClient, GatewayError } = await import('../src/gateway.ts')
-const { THINKING_VARIANTS_PATH } = await import('../src/gateway.ts')
+const { TENANT_SETTINGS_PATH, THINKING_VARIANTS_PATH } = await import('../src/gateway.ts')
 const { readPreferences } = await import('../src/preferences.ts')
 const plugin = await import('../src/index.ts')
 const upstream = { model_id: 'test-model', model_name: 'Test Model', context_window: 1048576, max_tokens: 65536, enable: true }
@@ -30,6 +30,7 @@ vi.spyOn(CredentialProvider.prototype, 'resolve').mockImplementation(async () =>
 })
 vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async (path) => {
   gatewayGetPaths.push(path)
+  if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: false }
   if (catalogFailure && path.includes('/model/builtin')) throw new Error('目录暂时不可用')
   return path.includes('/model/builtin') ? { builtinModels: [upstream] } : {}
 })
@@ -54,6 +55,7 @@ vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function*
 })
 
 const disposers: Array<() => unknown> = []
+const modelEvents: string[] = []
 const routes = new Map<string, (req: any, res: any) => void>()
 const effect = (fn) => {
   const dispose = fn()
@@ -61,15 +63,37 @@ const effect = (fn) => {
   return typeof dispose === 'function' ? dispose : () => {}
 }
 plugin.apply({
-  effect, get: () => undefined, emit() {},
+  effect, get: () => undefined, emit: (event, provider) => { if (event === 'llm/models-updated') modelEvents.push(provider) },
+  llm: {
+    registerAdapter: () => () => {},
+    registerConfigurableProviders: () => () => {},
+    registerModelDiscovery: () => () => {},
+  },
   inject: (_deps, callback) => callback({ effect, webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {} } } }),
-}, { registerProvider: false })
+}, {})
 const request = (path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<{ status: number; body: Record<string, any> }> => new Promise((resolve) => {
   const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
     method, url: `/plugins/dsh-codearts-dock${path}`, headers: {}, socket: { remoteAddress: '127.0.0.1' },
   })
   let status = 0
-  routes.get(req.url)!(req, { setHeader() {}, writeHead: (value) => { status = value }, end: (text) => resolve({ status, body: JSON.parse(text) }) })
+  routes.get(req.url.split('?')[0])!(req, { setHeader() {}, writeHead: (value) => { status = value }, end: (text) => resolve({ status, body: JSON.parse(text) }) })
+})
+
+test('legacy selection migration only advertises enabled Dock models and does not save on read', async () => {
+  await request('/refresh')
+  const before = readPreferences()
+  const eventsBefore = modelEvents.length
+  assert.deepEqual((await request('/models/migration?model=test-model')).body,
+    { ok: true, provider: 'codearts-dock', available: true })
+  assert.equal((await request('/models/migration?model=missing-model')).body.available, false)
+  assert.equal((await request('/models/migration')).body.available, false)
+  assert.deepEqual(readPreferences(), before)
+  assert.equal(modelEvents.length, eventsBefore, 'checking a migration never changes either provider')
+  await request('/models/select', { enabledIds: ['another-model'], overrides: {} })
+  assert.equal((await request('/models/migration?model=test-model')).body.available, false)
+  await request('/models/select', { enabledIds: null, overrides: {} })
+  assert.ok(modelEvents.length > eventsBefore)
+  assert.ok(modelEvents.every(provider => provider === 'codearts-dock'), 'Dock changes only invalidate Dock models')
 })
 
 test('context selection persists and the catalog preserves its upstream default', async () => {

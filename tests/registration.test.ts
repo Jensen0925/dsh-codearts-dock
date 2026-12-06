@@ -124,14 +124,14 @@ await check('a host that mounts the plugin directly still gets a namespace', asy
 await check('the adapter is registered for exactly this provider route', async () => {
   const { adapters } = activate()
   assert.equal(adapters.length, 1, 'exactly one adapter')
-  assert.deepEqual(adapters[0].providers, ['codearts'])
+  assert.deepEqual(adapters[0].providers, ['codearts-dock'])
 })
 
 await check('the provider is declared in the configurable directory', async () => {
   const { directories } = activate()
   assert.equal(directories.length, 1, 'Settings → Models needs this row to exist')
   const entry = directories[0][0]
-  assert.equal(entry.provider, 'codearts')
+  assert.equal(entry.provider, 'codearts-dock')
   assert.ok(entry.displayName.length > 0)
   assert.ok(entry.settingsNs.length > 0, 'a row without a namespace cannot be edited')
   assert.deepEqual(entry.settingsPath, [])
@@ -154,7 +154,7 @@ await check('discovery returns the catalog in the shape discovery consumers expe
   const { adapters, discoveries } = activate()
   // Wait for the startup catalog refresh so there is something to report.
   for (let i = 0; i < 60; i += 1) {
-    const models = await adapters[0].adapter.listModels('codearts')
+    const models = await adapters[0].adapter.listModels('codearts-dock')
     if (models.length > 0) break
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
@@ -261,7 +261,7 @@ await check('the adapter carries every method the Host calls unconditionally', a
   for (const method of ['imageRequestPricing', 'imageRequestTarget', 'providerInfo', 'providerRetryPolicy']) {
     assert.equal(typeof adapter[method], 'function', `${method} must exist`)
   }
-  assert.equal(adapter.imageRequestPricing('codearts', 'x'), undefined, 'no image pricing is the honest answer')
+  assert.equal(adapter.imageRequestPricing('codearts-dock', 'x'), undefined, 'no image pricing is the honest answer')
 })
 
 await check('the last good catalog survives a restart', async () => {

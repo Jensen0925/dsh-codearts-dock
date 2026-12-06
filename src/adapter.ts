@@ -21,6 +21,8 @@ import { GatewayError, MadaoClient } from './gateway.js'
 import { parseIdentity } from './account.js'
 import { resolveModelPromo } from './promo.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
+import { PROVIDER_ID, PROVIDER_NAME } from './identity.js'
+export { PROVIDER_ID, PROVIDER_NAME } from './identity.js'
 
 /** Unknown windows remain routable; known small windows cannot support Host compaction. */
 const supportsHostContext = (model) => !model || !(model.context > 0) || model.context >= MIN_CONTEXT_WINDOW
@@ -96,12 +98,6 @@ try {
     }
   }
 }
-
-/** Provider route this adapter owns. */
-export const PROVIDER_ID = 'codearts'
-
-/** The name the model selector shows for this route. */
-export const PROVIDER_NAME = '码道 CodeArts'
 
 /** Reasoning effort ids the Host offers, in display order. */
 const HOST_EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max']
@@ -234,6 +230,9 @@ class CodeArtsAdapter extends LlmAdapter {
    */
   async *stream(options) {
     options.signal?.throwIfAborted()
+    if (options.provider !== PROVIDER_ID) {
+      throw new GatewayError(`码道驿站适配器不服务于 provider "${options.provider}"`)
+    }
     assertHostContext(this.#effective(this.deps.catalog.find(this.#canonicalId(options.model))))
     const binding = this.deps.accountPool?.bind(options.signal)
     let resolved

@@ -28,16 +28,16 @@ vi.mock('node:os', async (importOriginal) => {
 })
 
 const scratch = await mkdtemp(join(tmpdir(), 'dca-browser-integration-'))
-const environment = ['APPDATA', 'XDG_CONFIG_HOME', 'DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL', 'DSH_CODEARTS_LEGACY_CONFIG_DIR', 'CODEARTS_AK', 'CODEARTS_SK', 'CODEARTS_SECURITY_TOKEN', 'DCA_BROWSER_TEST_HOME']
+const environment = ['APPDATA', 'XDG_CONFIG_HOME', 'DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL', 'DSH_CODEARTS_LEGACY_CONFIG_DIR', 'CODEARTS_DOCK_AK', 'CODEARTS_DOCK_SK', 'CODEARTS_DOCK_SECURITY_TOKEN', 'DCA_BROWSER_TEST_HOME']
 const savedEnvironment = new Map(environment.map(key => [key, process.env[key]]))
 process.env.APPDATA = scratch
 process.env.XDG_CONFIG_HOME = scratch
 process.env.DCA_BROWSER_TEST_HOME = scratch
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'no-legacy.json')
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'no-legacy-directory')
-delete process.env.CODEARTS_AK
-delete process.env.CODEARTS_SK
-delete process.env.CODEARTS_SECURITY_TOKEN
+delete process.env.CODEARTS_DOCK_AK
+delete process.env.CODEARTS_DOCK_SK
+delete process.env.CODEARTS_DOCK_SECURITY_TOKEN
 
 const originalFetch = globalThis.fetch
 const sample = {
@@ -48,7 +48,7 @@ const initialSample = { ...sample }
 const upstream = { model_id: 'browser-integration-model', model_name: 'Browser integration model', enable: true, context_window: 131072, max_tokens: 8192 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 let tokenMode: 'success' | 'failure' = 'success'
-let catalogMode: 'success' | 'failure' = 'success'
+let catalogMode: 'success' | 'failure' | 'empty' | 'invalid' | 'enterprise' = 'success'
 let identityMode: 'success' | 'failure' | 'incomplete' = 'success'
 let selectedIdentity = { domainId: 'TEST_DOMAIN_A', userId: 'TEST_USER_A', userName: '测试用户' }
 type IssuedCredential = typeof sample & { identity: typeof selectedIdentity }
@@ -146,6 +146,7 @@ globalThis.fetch = async (input, init) => {
   assert.match(headers.get('Authorization') ?? '', /SignedHeaders=[^,]*x-security-token/)
   assert.equal(headers.get('Authorization'), signRequest({ method: init?.method ?? 'GET', url, contentType: headers.get('Content-Type'), body: String(init?.body ?? ''), credentials: signedCredential, sdkDate: headers.get('X-Sdk-Date')! }).Authorization, 'the request signature uses the issued browser secret')
   signedPaths.push(url.pathname)
+  if (url.pathname === '/v1/llm/tenant/settings') return json({ data: { third_party_model_enabled: catalogMode === 'enterprise' } })
   if (url.pathname === '/snap-manager/v1/current/user') {
     identityReads.push({ ak: signedCredential.ak, ...signedCredential.identity })
     const gate = identityGates.get(signedCredential.ak)
@@ -156,7 +157,13 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.pathname === '/v1/model/builtin') {
     catalogReads += 1
-    return catalogMode === 'failure' ? json({ message: 'TEST_INTEGRATION_PRIVATE_CATALOG_ERROR' }, 403) : json({ builtinModels: [upstream] })
+    if (catalogMode === 'failure') return json({ message: 'TEST_INTEGRATION_PRIVATE_CATALOG_ERROR' }, 403)
+    return json({ builtinModels: catalogMode === 'empty' || catalogMode === 'enterprise' ? [] : catalogMode === 'invalid' ? [{ model_id: ' ' }, { ...upstream, enable: false }] : [upstream] })
+  }
+  if (url.pathname === '/v1/third-party-model/model/list') {
+    assert.equal(url.searchParams.get('page_num'), '1')
+    assert.equal(url.searchParams.get('page_size'), '100')
+    return json({ data: { list: [{ service_name: 'Enterprise browser model', model_parameters: { model_id: 'enterprise-browser-model', context_window: 131072, max_tokens: 8192 } }], total: 1 } })
   }
   if (url.pathname === '/v1/model/thinking-variants') return json({ variants: {} })
   if (url.pathname === '/v2/chat/busy') return json({ data: [{ model: upstream.model_id, busy_level: 'normal' }] })
@@ -642,6 +649,21 @@ test('a catalog rejection cannot persist credentials or report authorization suc
   } finally { catalogMode = 'success' }
 })
 
+test('empty or unusable catalogs cannot validate browser sign-in through static fallback models', async () => {
+  const before = accounts.readStore()
+  try {
+    for (const mode of ['empty', 'invalid'] as const) {
+      catalogMode = mode
+      const session = await start()
+      assert.equal((await callback(session.url, { code: 'TEST_INTEGRATION_AUTHORIZATION_CODE' })).status, 200)
+      const status = await terminal(session.sessionId)
+      assert.equal(status.stage, 'failed')
+      assertPublic(status)
+      assert.deepEqual(accounts.readStore(), before)
+    }
+  } finally { catalogMode = 'success' }
+})
+
 test('ticket callbacks add a temporary account and explicitly expose the absence of refresh material', async () => {
   const originalIdentity = selectedIdentity
   selectedIdentity = { domainId: 'TEST_DOMAIN_TICKET', userId: 'TEST_USER_TICKET', userName: '票据账号' }
@@ -842,6 +864,32 @@ async function authorizeCurrentIdentity() {
   assert.equal(status.stage, 'complete')
   return status
 }
+
+test('enterprise-only accounts complete both code and ticket sign-in and expose their custom model', async () => {
+  for (const method of ['code', 'ticket'] as const) {
+    const identity = { domainId: 'TEST_ENTERPRISE_DOMAIN', userId: `TEST_ENTERPRISE_${method.toUpperCase()}`, userName: '企业用户' }
+    await isolatedAccountScenario(identity, async () => {
+      catalogMode = 'enterprise'
+      try {
+        const before = accounts.readStore().accounts.length
+        const session = await start()
+        const reply = await callback(session.url, method === 'code' ? { code: 'TEST_INTEGRATION_AUTHORIZATION_CODE' } : { secret: 'TEST_INTEGRATION_CALLBACK_SECRET', redirect: 'https://codearts.huaweicloud.com/portal/success' })
+        assert.equal(reply.status, method === 'code' ? 200 : 307)
+        const status = await terminal(session.sessionId)
+        assert.equal(status.stage, 'complete')
+        assert.equal(status.added, true)
+        assert.equal(accounts.readStore().accounts.length, before + 1)
+        assert.equal(accounts.readStore().accounts.find(account => account.id === status.accountId)?.identityKey, accounts.accountIdentityKey(identity))
+        const refreshed = await request('/refresh')
+        assert.equal(refreshed.body.ok, true)
+        const models = await request('/models')
+        assert.equal(models.body.source, 'gateway')
+        assert.ok(models.body.models.some(model => model.id === 'enterprise-browser-model'))
+        assertPublic(status)
+      } finally { catalogMode = 'success' }
+    })
+  }
+})
 
 test('browser-first manual AK entry and same-principal AK rotation update the selected identity and preview writes nothing', async () => {
   const identity = { domainId: 'TEST_MANUAL_DOMAIN', userId: 'TEST_MANUAL_USER', userName: 'Serena_' }

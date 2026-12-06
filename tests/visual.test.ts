@@ -4,7 +4,7 @@
  * The two plugins are both connector cards in the same settings panel, so a
  * user sees them side by side and expects the same visual language. This test
  * pins the VALUES, not just the class names: an earlier audit passed because it
- * matched `.dca-btn` existing while the rule underneath had drifted back to the
+ * matched `.dcad-btn` existing while the rule underneath had drifted back to the
  * old padding. Every assertion here is a number or a token taken from the
  * reference's stylesheet.
  *
@@ -28,6 +28,12 @@ const readSource = (rel) => {
 
 const source = readSource('../src/client.js')
 
+check('Dock client styles and DOM identifiers do not share the legacy namespace', () => {
+  assert.ok(!/\bdca-/.test(source), 'coinstalled legacy styles cannot target Dock markup or identifiers')
+  assert.ok(source.includes("id: 'dsh-codearts-dock'"), 'the module loader identity remains distinct')
+  assert.ok(source.includes("const PROVIDER_ID = 'codearts-dock'"), 'only the Dock provider owns account and promotion UI')
+})
+
 /** Assert one exact declaration substring appears in the stylesheet. */
 const has = (needle, why) => {
   assert.ok(source.includes(needle), `${why}\n    missing: ${needle}`)
@@ -48,7 +54,7 @@ check('inputs are monospace 12/20 on bg-l1', () => {
 
 check('cards sit on bg-layer-3 with a border-l2 frame at radius 12', () => {
   has('border-radius:12px;background:var(--dsw-alias-bg-layer-3', 'card surface')
-  assert.ok(!source.includes('.dca-card:hover'), 'passive cards do not imply a click action')
+  assert.ok(!source.includes('.dcad-card:hover'), 'passive cards do not imply a click action')
 })
 
 check('the section switcher is a sticky underlined tab strip, not cards', () => {
@@ -56,7 +62,7 @@ check('the section switcher is a sticky underlined tab strip, not cards', () => 
   has('border-bottom:2px solid transparent', 'tab underline is the state carrier')
   assert.ok(source.includes('position:sticky'), 'the strip must pin above scrolling content')
   assert.ok(
-    !source.includes('dca-tab-cell'),
+    !source.includes('dcad-tab-cell'),
     'card-shaped tab cells are not the reference shape and must not come back',
   )
 })
@@ -64,8 +70,8 @@ check('the section switcher is a sticky underlined tab strip, not cards', () => 
 check('account rows match the reference two-line layout without a column header', () => {
   has('grid-template-columns:minmax(0,1fr) minmax(0,auto) 160px;', 'three reference tracks')
   has('"account account credits"\n    "probe   checkin actions"', 'identity and credits precede health, check-in and actions')
-  assert.ok(!source.includes('dca-pool-row-head'), 'self-describing values replace the column header')
-  has('.dca-pool-credit-label{font-size:12px', 'credits carry a readable label')
+  assert.ok(!source.includes('dcad-pool-row-head'), 'self-describing values replace the column header')
+  has('.dcad-pool-credit-label{font-size:12px', 'credits carry a readable label')
   has('padding:10px 14px', 'row rhythm')
 })
 
@@ -73,10 +79,10 @@ check('one bulk claim button serves the account pool', () => {
   assert.ok(source.includes("'pool.checkinAll': ['一键签到'"), 'the bulk button exists')
   // The guard's intent is "no per-row CLAIM BUTTON". A read-only check-in
   // column is fine; only a button that claims for one row would break it.
-  // It used to match the class name `dca-pool-col-checkin`, which the status
+  // It used to match the class name `dcad-pool-col-checkin`, which the status
   // column legitimately introduced — assert on the control, not the column.
   assert.ok(
-    !/dca-pool-col-checkin[\s\S]{0,200}checkinClaim/.test(source),
+    !/dcad-pool-col-checkin[\s\S]{0,200}checkinClaim/.test(source),
     'never a per-row claim control',
   )
   // Disabled when there is nothing to claim, so a press that cannot act never
@@ -86,7 +92,7 @@ check('one bulk claim button serves the account pool', () => {
 })
 
 check('import lives inside the add-account card, revealed on demand', () => {
-  assert.ok(source.includes("className: 'dca-card dca-details dca-add-tools'"), 'the add form is a disclosure when accounts already exist')
+  assert.ok(source.includes("className: 'dcad-card dcad-details dcad-add-tools'"), 'the add form is a disclosure when accounts already exist')
   // One card component owns both, so the user never picks a method up front.
   const tools = source.slice(source.indexOf('function AccountTools('))
   const body = tools.slice(0, tools.indexOf('\n    /**', 10))
@@ -96,10 +102,10 @@ check('import lives inside the add-account card, revealed on demand', () => {
 
 check('models render as cards on bg-layer-2, not nowrap table columns', () => {
   has('padding:10px 12px;background:var(--dsw-alias-bg-layer-2', 'model row surface')
-  assert.ok(source.includes('.dca-model-off{background:'), 'disabled models keep readable text rather than fading the whole row')
-  assert.ok(!source.includes('.dca-model-off{opacity:'), 'the whole model row is not dimmed')
-  has('.dca-model-meta{', 'facts collapse onto one meta line')
-  assert.ok(!source.includes('dca-table'), 'the six-column table is gone')
+  assert.ok(source.includes('.dcad-model-off{background:'), 'disabled models keep readable text rather than fading the whole row')
+  assert.ok(!source.includes('.dcad-model-off{opacity:'), 'the whole model row is not dimmed')
+  has('.dcad-model-meta{', 'facts collapse onto one meta line')
+  assert.ok(!source.includes('dcad-table'), 'the six-column table is gone')
 })
 
 check('hints and row metadata use the reference type scale', () => {
@@ -110,9 +116,9 @@ check('hints and row metadata use the reference type scale', () => {
 check('daily automatic check-in has an accessible switch and keeps the manual action', () => {
   assert.ok(source.includes("postRoute('/checkin/claim-all', {})"), 'manual claim uses a dedicated route')
   assert.ok(source.includes("role: 'switch'"), 'the automatic check-in control exposes switch semantics')
-  assert.match(source, /type: 'button',\s+className: `dca-switch/, 'the switch is a button control, not a checkbox')
+  assert.match(source, /type: 'button',\s+className: `dcad-switch/, 'the switch is a button control, not a checkbox')
   assert.ok(source.includes("'aria-checked': dailyCheckinEnabled === true"), 'the button reports its state accessibly')
-  assert.ok(source.includes('.dca-switch::after{'), 'the switch button draws a movable thumb')
+  assert.ok(source.includes('.dcad-switch::after{'), 'the switch button draws a movable thumb')
   assert.ok(source.includes('dailyCheckinEnabled'), 'the switch reads and saves the persisted preference')
   assert.ok(source.includes("postRoute('/preferences/save'"), 'the switch saves through the preferences route')
   assert.ok(!source.includes('/checkin/auto'), 'automatic check-in is scheduled by the host, not a browser timer route')
@@ -129,40 +135,40 @@ check('every class the markup uses has a rule in the stylesheet', () => {
   for (const m of source.matchAll(/className: '([^']+)'/g)) {
     for (const cls of m[1].split(/\s+/)) if (cls) used.add(cls)
   }
-  const defined = new Set([...css.matchAll(/\.(dca-[a-z0-9-]+)/g)].map((m) => m[1]))
-  const unstyled = [...used].filter((cls) => cls.startsWith('dca-') && !defined.has(cls))
+  const defined = new Set([...css.matchAll(/\.(dcad-[a-z0-9-]+)/g)].map((m) => m[1]))
+  const unstyled = [...used].filter((cls) => cls.startsWith('dcad-') && !defined.has(cls))
   assert.deepEqual(unstyled, [], `classes used but never styled: ${unstyled.join(', ')}`)
 })
 
 check('the account row is two lines: identity, then a probe line', () => {
-  has('.dca-pool-account-row{', 'identity line')
-  has('.dca-pool-probe{', 'probe line')
+  has('.dcad-pool-account-row{', 'identity line')
+  has('.dcad-pool-probe{', 'probe line')
   has('justify-self:end;text-align:right;font-variant-numeric:tabular-nums', 'credits hug the right')
 })
 
 check('account actions and check-in status stay clear on narrow and touch layouts', () => {
-  assert.ok(!source.includes('dca-pool-checkin-label'), 'the redundant check-in label is removed')
-  has('.dca-checkin-badge{display:inline-flex;align-items:center', 'check-in results use compact status badges')
-  has('.dca-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950)', 'completed check-ins read as success')
-  has('.dca-checkin-pending,.dca-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b)', 'pending check-ins stay noticeable')
-  has('.dca-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b)', 'failed reads stand apart from completed states')
-  assert.ok(!source.includes('dca-account-menu'), 'account rows do not have an edit menu')
+  assert.ok(!source.includes('dcad-pool-checkin-label'), 'the redundant check-in label is removed')
+  has('.dcad-checkin-badge{display:inline-flex;align-items:center', 'check-in results use compact status badges')
+  has('.dcad-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950)', 'completed check-ins read as success')
+  has('.dcad-checkin-pending,.dcad-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b)', 'pending check-ins stay noticeable')
+  has('.dcad-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b)', 'failed reads stand apart from completed states')
+  assert.ok(!source.includes('dcad-account-menu'), 'account rows do not have an edit menu')
   assert.ok(source.includes("'pool.checkAll': ['检查全部账号'"), 'all accounts can be checked from the pool toolbar')
   assert.ok(source.includes("}, t('pool.remove'))"), 'remove is directly available on the row')
   assert.ok(!source.includes("t('health.recheck'))"), 'single-account recheck is absent from the row menu')
 })
 
 check('narrow settings layouts follow panel width, not viewport width', () => {
-  has('.dca-settings{container:dca-settings / inline-size;', 'the settings root defines the query container')
-  has('@container dca-settings (max-width:420px)', 'the narrow rules query the panel')
+  has('.dcad-settings{container:dcad-settings / inline-size;', 'the settings root defines the query container')
+  has('@container dcad-settings (max-width:420px)', 'the narrow rules query the panel')
   const viewportRules = [...source.matchAll(/@media\s*\(\s*max-width[^)]*\)\s*\{([^}]*)\}/gs)]
-  assert.ok(viewportRules.every(([, body]) => !body.includes('dca-settings')), 'settings must adapt inside a wide window')
+  assert.ok(viewportRules.every(([, body]) => !body.includes('dcad-settings')), 'settings must adapt inside a wide window')
 })
 
 check('settings header matches the branded reference and adapts to narrow panels', () => {
-  has('.dca-brand{display:flex;align-items:center;justify-content:space-between', 'brand row')
-  has('.dca-brand-icon{display:block;width:72px;height:72px', 'brand icon')
-  has('.dca-brand-encourage{display:inline-flex;align-items:center', 'project encouragement link')
+  has('.dcad-brand{display:flex;align-items:center;justify-content:space-between', 'brand row')
+  has('.dcad-brand-icon{display:block;width:72px;height:72px', 'brand icon')
+  has('.dcad-brand-encourage{display:inline-flex;align-items:center', 'project encouragement link')
   assert.ok(source.includes("t('brand.title')"), 'the page shows its product name')
   assert.ok(source.includes("t('brand.version')"), 'the version badge is rendered from the package version')
   assert.ok(source.includes("{ id: 'activity', count: null"), 'activity appears before diagnostics')
@@ -170,7 +176,7 @@ check('settings header matches the branded reference and adapts to narrow panels
 })
 
 check('selection controls retain native checkbox styling', () => {
-  has('.dca-model-controls input[type="checkbox"]', 'a real model checkbox input')
+  has('.dcad-model-controls input[type="checkbox"]', 'a real model checkbox input')
   has('accent-color:var(--dsw-alias-brand-primary,#5686fe)', 'sized and drawn by the engine')
 })
 
@@ -179,10 +185,10 @@ check('model rows indent their second line to the name', () => {
 })
 
 check('model tab keeps promotion colors and details without busy indicators', () => {
-  has("className: `dca-model-promo", 'promotion badge remains present')
+  has("className: `dcad-model-promo", 'promotion badge remains present')
   has('style: promoColorStyle(promo.color)', 'promotion color comes from its metadata')
   has('title: promoTitle', 'promotion details remain available on hover')
-  assert.ok(!source.includes('dca-model-busy'), 'model load indicators and their styling are removed')
+  assert.ok(!source.includes('dcad-model-busy'), 'model load indicators and their styling are removed')
   assert.ok(!source.includes("'models.busy."), 'model load translations are removed')
 })
 
@@ -193,8 +199,8 @@ check('model labels avoid duplicating CodeArts promotions and preserve other pro
 })
 
 check('model picker omits the separate busy-level row', () => {
-  assert.ok(!source.includes('dca-picker-busy-option'), 'the model menu does not add a busy-level row')
-  assert.ok(!source.includes('dca-picker-busy-pane'), 'the busy-level detail pane is not registered')
+  assert.ok(!source.includes('dcad-picker-busy-option'), 'the model menu does not add a busy-level row')
+  assert.ok(!source.includes('dcad-picker-busy-pane'), 'the busy-level detail pane is not registered')
 })
 
 check('import opens the system picker, and export downloads a file', () => {
@@ -238,12 +244,12 @@ check('account rows expose manual switch buttons', () => {
 })
 
 check('automatic check-in retains the compact tinted settings bar', () => {
-  has('.dca-pool-modebar{display:flex;flex-direction:column;padding:12px 14px;gap:8px;', 'one compact settings block')
+  has('.dcad-pool-modebar{display:flex;flex-direction:column;padding:12px 14px;gap:8px;', 'one compact settings block')
   has('border:1px solid rgba(86,134,254,.36);border-radius:12px;background:linear-gradient(180deg,rgba(86,134,254,.10),rgba(86,134,254,.02))', 'reference border and brand tint')
   has('width:38px;height:22px', 'reference switch geometry')
   has('top:3px;left:3px;width:16px;height:16px', 'reference thumb geometry')
-  has('.dca-switch-on::after{transform:translateX(16px)}', 'thumb travel matches the compact track')
-  has('.dca-pool-modebar-label{font-size:13px;font-weight:600;', 'reference label type')
+  has('.dcad-switch-on::after{transform:translateX(16px)}', 'thumb travel matches the compact track')
+  has('.dcad-pool-modebar-label{font-size:13px;font-weight:600;', 'reference label type')
   assert.ok(!source.includes('width:72px;height:40px'), 'the oversized switches are removed')
 })
 
@@ -265,10 +271,10 @@ check('the provider is declared, so Settings → Models renders a card for it', 
 check('a model row carries its own selection and capability switches', () => {
   // The row is where a user decides what this provider may send, so the controls
   // live on the row: selection checkbox, image, and "can disable thinking".
-  assert.ok(source.includes('dca-model-check'), 'per-row selection checkbox')
+  assert.ok(source.includes('dcad-model-check'), 'per-row selection checkbox')
   assert.ok(source.includes("setOverride(model.id, { images:"), 'per-row image switch')
   assert.ok(source.includes("setOverride(model.id, { allowOff:"), 'per-row thinking switch')
-  assert.ok(source.includes('dca-model-off'), 'an unticked model recedes but stays visible')
+  assert.ok(source.includes('dcad-model-off'), 'an unticked model recedes but stays visible')
 })
 
 check('an unticked model leaves the picker, a reset restores everything', () => {
@@ -289,11 +295,11 @@ check('edits are a draft until saved, with a visible dirty marker', () => {
 })
 
 check('account names open a native modal and replace imported cloud names when customized', () => {
-  assert.ok(source.includes("h('b', { className: 'dca-pool-account-name' }, account.label)"), 'saved account names remain visible as text')
-  assert.ok(!source.includes('dca-account-name-editor'), 'editing does not expand the account row')
-  assert.match(source, /h\(\s*'dialog',\s*\{[^}]*className: 'dca-account-name-dialog'/, 'the editor uses a native dialog')
+  assert.ok(source.includes("h('b', { className: 'dcad-pool-account-name' }, account.label)"), 'saved account names remain visible as text')
+  assert.ok(!source.includes('dcad-account-name-editor'), 'editing does not expand the account row')
+  assert.match(source, /h\(\s*'dialog',\s*\{[^}]*className: 'dcad-account-name-dialog'/, 'the editor uses a native dialog')
   assert.match(source, /\.showModal\s*(?:\?\.)?\(/, 'the name dialog opens in the browser modal layer')
-  has('.dca-account-name-dialog::backdrop{', 'the name popup has a modal backdrop')
+  has('.dcad-account-name-dialog::backdrop{', 'the name popup has a modal backdrop')
   assert.ok(source.includes("postRoute('/accounts/rename', { id: account.id, label })"), 'saving calls the existing rename route')
   assert.ok(source.includes('account.renameable\n                      ? h(\'span\', null, account.akMasked)'), 'a custom name hides the original cloud name')
   assert.ok(!source.includes("'pool.addLabel'"), 'the add form has no name field')
@@ -304,23 +310,23 @@ check('account names open a native modal and replace imported cloud names when c
 check('save and discard live in a persistent action bar', () => {
   // A bar that appears only once something is dirty moves under the pointer at
   // the exact moment the user is looking for it. The reference keeps it present
-  // and disables it, which is also what the shared `.dca-btn` disabled style is
+  // and disables it, which is also what the shared `.dcad-btn` disabled style is
   // for.
-  assert.ok(source.includes('dca-model-actions'), 'the bar exists')
-  assert.ok(source.includes('dca-model-actions-buttons'), 'buttons sit together at the end')
+  assert.ok(source.includes('dcad-model-actions'), 'the bar exists')
+  assert.ok(source.includes('dcad-model-actions-buttons'), 'buttons sit together at the end')
   assert.ok(source.includes('disabled: !dirty || busy !== null'), 'disabled when there is nothing to save')
   assert.ok(source.includes('position:sticky;bottom:0;z-index:3'), 'the save bar remains at the viewport edge')
-  assert.ok(source.includes('dca-save-status'), 'the persistent bar explains saved and unsaved state')
+  assert.ok(source.includes('dcad-save-status'), 'the persistent bar explains saved and unsaved state')
 })
 
 check('the composer panel lists every account, not just the serving one', () => {
   // The reference's panel is a table of the whole pool: "which account" and "how
   // many credits" are the same fact about the same thing, so splitting them made
   // the panel read as two unrelated blocks.
-  assert.ok(source.includes('dca-pop-table'), 'a real table, so balances align in one column')
-  assert.ok(source.includes('dca-pop-num'), 'the figure column is right-aligned and tabular')
-  assert.ok(source.includes('dca-pop-dot'), 'each row carries a state dot')
-  assert.ok(source.includes('dca-pop-mark-reason'), 'a reason sits UNDER the name, not beside it')
+  assert.ok(source.includes('dcad-pop-table'), 'a real table, so balances align in one column')
+  assert.ok(source.includes('dcad-pop-num'), 'the figure column is right-aligned and tabular')
+  assert.ok(source.includes('dcad-pop-dot'), 'each row carries a state dot')
+  assert.ok(source.includes('dcad-pop-mark-reason'), 'a reason sits UNDER the name, not beside it')
   assert.ok(source.includes("postRoute('/accounts/activate'"), 'a row switches the pool on click')
   assert.ok(source.includes("getRoute('/accounts')"), 'the panel reads the pool, not just /account')
 })
@@ -329,13 +335,13 @@ check('the panel header carries refresh and settings, in that order', () => {
   // Refresh acts on the table right below it (local, repeatable); settings leaves
   // the panel. A navigating control goes LAST so a press meant for "bring this up
   // to date" cannot land on "leave".
-  const head = source.slice(source.indexOf("className: 'dca-pop-head'"))
-  const refreshAt = head.indexOf('dca-pop-refresh')
-  const settingsAt = head.indexOf('dca-pop-settings')
+  const head = source.slice(source.indexOf("className: 'dcad-pop-head'"))
+  const refreshAt = head.indexOf('dcad-pop-refresh')
+  const settingsAt = head.indexOf('dcad-pop-settings')
   assert.ok(refreshAt > 0, 'refresh is in the header')
   assert.ok(settingsAt > refreshAt, 'settings comes after refresh')
-  assert.ok(source.includes('dca-pop-refresh-icon-spin'), 'refresh spins while it runs')
-  assert.ok(source.includes('dca-pop-soon'), 'a lapsing balance warns on its own line')
+  assert.ok(source.includes('dcad-pop-refresh-icon-spin'), 'refresh spins while it runs')
+  assert.ok(source.includes('dcad-pop-soon'), 'a lapsing balance warns on its own line')
 })
 
 check('reasoning levels are shown in the reader\'s language, not their ids', () => {
@@ -353,10 +359,10 @@ check('reasoning levels are shown in the reader\'s language, not their ids', () 
 check('the add-account fields are one row, named by their placeholders', () => {
   // Form labels remain visible after input. The drawer is compact when closed,
   // while helper text is revealed only when a user asks for it.
-  assert.ok(source.includes("className: 'dca-fields'"), 'the fields share a row')
-  assert.ok(source.includes("className: 'dca-form-field'"), 'visible labels remain after typing')
+  assert.ok(source.includes("className: 'dcad-fields'"), 'the fields share a row')
+  assert.ok(source.includes("className: 'dcad-form-field'"), 'visible labels remain after typing')
   assert.ok(source.includes("placeholder: t('account.placeholderAk')"), 'the AK field has a useful hint')
-  assert.ok(source.includes("htmlFor: 'dca-ak2'"), 'the visible label remains after typing')
+  assert.ok(source.includes("htmlFor: 'dcad-ak2'"), 'the visible label remains after typing')
   assert.ok(source.includes("type: showSecret ? 'text' : 'password'"), 'the secret can be revealed on demand')
   assert.ok(source.includes("placeholder: t('account.placeholderSk')"), 'so does the SK field')
 })
@@ -366,10 +372,10 @@ check('the panel has one refresh, in its header, and no instruction label', () =
   // invite the question of whether they differ. The old label —
   // 「点击查看码道账号与积分」 — was an instruction printed INSIDE the thing it
   // told you to click, which reads as a leftover from the trigger.
-  assert.ok(!source.includes("className: 'dca-pop-foot'"), 'no bottom action row')
+  assert.ok(!source.includes("className: 'dcad-pop-foot'"), 'no bottom action row')
   assert.ok(!source.includes('点击查看码道账号与积分'), 'the click instruction is gone')
-  assert.ok(source.includes("'chip.panelTitle': ['码道账号与积分'"), 'the panel names itself instead')
-  assert.ok(source.includes("className: 'dca-pop-refresh'"), 'the header refresh remains')
+  assert.ok(source.includes("'chip.panelTitle': ['码道驿站账号与积分'"), 'the panel names itself instead')
+  assert.ok(source.includes("className: 'dcad-pop-refresh'"), 'the header refresh remains')
   // Exactly one refresh control INSIDE THE PANEL. The model page has its own,
   // which is a different surface with its own refresh route.
   const panel = source.slice(source.indexOf('function ComposerChip('))
@@ -380,13 +386,13 @@ check('the panel has one refresh, in its header, and no instruction label', () =
 check('an account row lights up on hover, and the serving row does not', () => {
   // Hover belongs to the SWITCH, not the row: the credits cell is not clickable,
   // so lighting it up would promise an action it cannot perform.
-  assert.ok(source.includes('.dca-pop-switch:hover:not(:disabled){background'), 'the row body fills on hover')
-  assert.ok(source.includes('.dca-pop-switch:focus-visible'), 'keyboard gets the same affordance')
-  assert.ok(source.includes('.dca-pop-switch:active:not(:disabled)'), 'and a pressed state')
-  assert.ok(!source.includes('.dca-pop-table tbody tr:hover'), 'the row itself never lights up')
+  assert.ok(source.includes('.dcad-pop-switch:hover:not(:disabled){background'), 'the row body fills on hover')
+  assert.ok(source.includes('.dcad-pop-switch:focus-visible'), 'keyboard gets the same affordance')
+  assert.ok(source.includes('.dcad-pop-switch:active:not(:disabled)'), 'and a pressed state')
+  assert.ok(!source.includes('.dcad-pop-table tbody tr:hover'), 'the row itself never lights up')
   // The serving row's switch is disabled, so it must not offer a click target.
-  assert.ok(source.includes('.dca-pop-row-current .dca-pop-name{font-weight:600}'), 'the serving row reads as current')
-  assert.ok(source.includes("className: account.active ? 'dca-pop-row-current'"), 'and is marked')
+  assert.ok(source.includes('.dcad-pop-row-current .dcad-pop-name{font-weight:600}'), 'the serving row reads as current')
+  assert.ok(source.includes("className: account.active ? 'dcad-pop-row-current'"), 'and is marked')
 })
 
 check('the settings button opens this plugin\'s own settings section', () => {
@@ -431,9 +437,9 @@ check('the default thinking level is chosen, not captioned', () => {
   // A caption told the user what upstream decided. A reasoning model's default
   // is a decision the user makes per model, and the picker cannot express a
   // per-model default on its own.
-  assert.ok(source.includes("className: 'dca-effort-select'"), 'a select, not a label')
+  assert.ok(source.includes("className: 'dcad-effort-select'"), 'a select, not a label')
   assert.ok(source.includes("setOverride(model.id, { defaultStrength:"), 'it writes the override')
-  assert.ok(source.includes('dca-effort'), 'and carries the inline effort styling')
+  assert.ok(source.includes('dcad-effort'), 'and carries the inline effort styling')
 })
 
 check('an override the model cannot honour is ignored, not sent upstream', () => {
@@ -452,16 +458,16 @@ check('the model page reports the EFFECTIVE default, not upstream\'s', () => {
 })
 
 check('the model catalog has search, active filter, and useful sorting', () => {
-  assert.ok(source.includes("type: 'search', className: 'dca-input dca-search'"), 'searches name and id')
+  assert.ok(source.includes("type: 'search', className: 'dcad-input dcad-search'"), 'searches name and id')
   assert.ok(source.includes("'aria-pressed': filter === value"), 'filter state is accessible')
   assert.ok(source.includes("['ratio', 'models.sortRatio']"), 'can compare models by multiplier')
   assert.ok(source.includes('visibleModels.map'), 'only filtered models render')
 })
 
 check('diagnostics lead with health and offer redacted copy', () => {
-  assert.ok(source.includes('dca-diagnostic-summary'), 'health summary is above machine details')
+  assert.ok(source.includes('dcad-diagnostic-summary'), 'health summary is above machine details')
   assert.ok(source.includes('navigator.clipboard.writeText(reportText)'), 'one action copies the redacted report')
-  assert.ok(source.includes("h('details', { className: 'dca-card dca-details' }"), 'technical internals are collapsed')
+  assert.ok(source.includes("h('details', { className: 'dcad-card dcad-details' }"), 'technical internals are collapsed')
 })
 
 check('settings tab panels stay mounted and have matching controls', () => {

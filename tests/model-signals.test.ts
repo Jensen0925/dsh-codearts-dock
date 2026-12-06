@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseWorkBuddyPromos, resolveModelPromo } from '../src/promo.ts'
 import { discoverModels } from '../src/models.ts'
-import { MODELS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
+import { MODELS_PATH, TENANT_SETTINGS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 import { Catalog } from '../src/catalog.ts'
 
 const check = (name: string, fn: () => void | Promise<void>) => test(name, fn)
@@ -126,10 +126,12 @@ await check('explicit activity state remains authoritative over builtin tags and
   assert.equal(resolveModelPromo({ ...liveModel, promoCandidates }, Date.parse('2026-12-02T00:00:00Z')), undefined)
 })
 
-await check('discovery restores builtin tags and only probes thinking variants', async () => {
+await check('discovery restores builtin tags and reads tenant settings before thinking variants', async () => {
   const calls: string[] = []
   const result = await discoverModels({
     async getJson(path: string) {
+      calls.push(path)
+      if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: false }
       assert.equal(path, MODELS_PATH)
       return { builtinModels: [
         { model_id: 'glm-5.3', model_name: 'GLM-5.3', model_desc: '【限时体验】面向复杂编程与长程任务' },
@@ -139,7 +141,7 @@ await check('discovery restores builtin tags and only probes thinking variants',
     async postJson(path: string) { calls.push(path); assert.equal(path, THINKING_VARIANTS_PATH); return { variants: {} } },
   })
   assert.equal(result.source, 'gateway')
-  assert.deepEqual(calls, [THINKING_VARIANTS_PATH])
+  assert.deepEqual(calls, [MODELS_PATH, TENANT_SETTINGS_PATH, THINKING_VARIANTS_PATH])
   assert.equal(resolveModelPromo(result.models[0])?.label, '限时体验')
   assert.equal(resolveModelPromo(result.models[1], at('22:00:00'))?.label, '错峰折扣')
   assert.ok(!('busyLevel' in result.models[0]))

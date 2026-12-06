@@ -1,121 +1,281 @@
-/**
- * Upgrading from the pre-1.2 name keeps the user's data.
- *
- * The package was renamed to `dsh-codearts-dock`; the config directory and
- * settings namespace followed. That makes exactly one
- * thing dangerous: an install that upgrades must not come up looking empty.
- * "No accounts, no preferences, no claim history" is indistinguishable from a
- * first run, so nothing would report the bug — the user would simply be told to
- * enter their AK/SK again.
- *
- * Every reader therefore consults the new location first and the old one after.
- * This suite writes ONLY the old files and asserts the new build reads them,
- * then asserts the new location wins once it exists, so a later save cannot be
- * shadowed by a stale file left behind by the migration.
- */
+/** One-time legacy import preserves upgrades while keeping both plugins independent. */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { afterAll, test } from 'vitest'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const check = (name: string, fn: () => void | Promise<void>) => test(name, fn)
-
-// Point every directory at a scratch home BEFORE importing the modules: they
-// evaluate their path constants at import time, and without this the suite
-// would read — and, worse, could overwrite — the developer's real config.
 const scratch = mkdtempSync(join(tmpdir(), 'dca-upgrade-'))
 process.env.APPDATA = scratch
 process.env.XDG_CONFIG_HOME = scratch
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'absent-pair.json')
-delete process.env.CODEARTS_AK
-delete process.env.CODEARTS_SK
-delete process.env.CODEARTS_SECURITY_TOKEN
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'dsh-connect-codearts')
+for (const key of ['CODEARTS_DOCK_AK', 'CODEARTS_DOCK_SK', 'CODEARTS_DOCK_SECURITY_TOKEN']) delete process.env[key]
 
-const {
-  CONFIG_DIR,
-  LEGACY_CONFIG_DIR,
-  configCandidates,
-} = await import('../src/paths.ts')
+const { CONFIG_DIR, CREDENTIAL_PATH, LEGACY_CONFIG_DIR, DATA_ISOLATION_PATH, configCandidates } = await import('../src/paths.ts')
 const accounts = await import('../src/accounts.ts')
-const { readPreferences } = await import('../src/preferences.ts')
 const preferences = await import('../src/preferences.ts')
-const checkinModule = await import('../src/checkin.ts')
-const checkin = checkinModule as unknown as {
-  readCheckinState(): { accounts: Record<string, Record<string, { claimed: boolean }>> }
+const { readCheckinState } = await import('../src/checkin.ts')
+const { readSavedCredentials, listCandidates, ENV_AK, ENV_SK, ENV_TOKEN } = await import('../src/credentials.ts')
+
+const legacyAccount = { version: 2, accounts: [{ ak: 'TEST_LEGACY_AK', sk: 'TEST_LEGACY_SK', label: '旧账号' }] }
+const legacyPreferences = {
+  composerChip: false, refreshIntervalMs: 120000, dailyCheckinEnabled: true, accountAutoSwitchEnabled: true,
+  enabledModelIds: ['kept-model'], modelOverrides: { 'kept-model': { images: true } },
 }
-await check('configuration paths prefer the current name and include the legacy fallback', () => {
-  assert.ok(CONFIG_DIR.endsWith('dsh-codearts-dock'), `current dir uses the new name: ${CONFIG_DIR}`)
-  assert.ok(LEGACY_CONFIG_DIR.endsWith('dsh-connect-codearts'), `legacy dir uses the old name: ${LEGACY_CONFIG_DIR}`)
-  assert.ok(!existsSync(CONFIG_DIR), 'the scratch home starts with no current directory at all')
-})
+const legacyCheckin = { accounts: { oldaccount: { 34: { day: '2026-11-23', claimed: true, at: 1795400000000 } } } }
+mkdirSync(LEGACY_CONFIG_DIR, { recursive: true })
+for (const [name, value] of Object.entries({ 'credentials.json': legacyAccount, 'preferences.json': legacyPreferences, 'checkin-state.json': legacyCheckin })) {
+  writeFileSync(join(LEGACY_CONFIG_DIR, name), JSON.stringify(value))
+}
+afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 
-await check('the candidates list states the migration order once', () => {
-  const candidates = configCandidates('preferences.json')
-  assert.equal(candidates.length, 2)
-  assert.ok(candidates[0].startsWith(CONFIG_DIR), 'the current directory is tried first')
-  assert.ok(candidates[1].startsWith(LEGACY_CONFIG_DIR), 'the old directory is the fallback')
-})
+const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
-await check('an account store written under the old name is still read', () => {
-  mkdirSync(LEGACY_CONFIG_DIR, { recursive: true })
-  // No `id` in the fixture on purpose: the store derives it from the AK, so a
-  // real pre-rename file is what this exercises rather than a hand-made id.
-  const document = {
-    version: 2,
-    accounts: [{ ak: 'AKFROMOLDNAME00001', sk: 'sk-old', label: '旧账号' }],
-  }
-  writeFileSync(join(LEGACY_CONFIG_DIR, 'credentials.json'), JSON.stringify(document))
-
+test('the first read snapshots legacy files into the independent Dock directory', () => {
+  assert.ok(CONFIG_DIR.endsWith('dsh-codearts-dock'))
+  assert.ok(!existsSync(CONFIG_DIR), 'imports alone do not write configuration')
+  assert.deepEqual(configCandidates('preferences.json'), [join(CONFIG_DIR, 'preferences.json')])
+  assert.deepEqual(readJson(DATA_ISOLATION_PATH), { version: 1, provider: 'codearts-dock' })
   const located = accounts.locateStore()
-  assert.equal(located.path, join(LEGACY_CONFIG_DIR, 'credentials.json'), 'reports the file it actually read')
-  assert.equal(located.store.accounts.length, 1, 'the account survived the rename')
-  assert.equal(located.store.accounts[0].ak, 'AKFROMOLDNAME00001')
-  assert.equal(located.store.accounts[0].label, '旧账号', 'the user-supplied name survived too')
-  assert.equal(accounts.readStore().activeId, located.store.accounts[0].id, 'the sole account becomes active')
+  assert.equal(located.path, CREDENTIAL_PATH, 'requests use a private copy, never a mutable legacy file')
+  assert.equal(located.store.accounts[0].ak, legacyAccount.accounts[0].ak)
+  assert.equal(located.store.accounts[0].label, '旧账号')
+  assert.equal(located.store.activeId, located.store.accounts[0].id)
+  for (const name of ['credentials.json', 'preferences.json', 'checkin-state.json', 'data-isolation-v1.json']) {
+    assert.equal(statSync(join(CONFIG_DIR, name)).mode & 0o777, 0o600)
+  }
 })
 
-await check('preferences written under the old name are still read', () => {
-  writeFileSync(
-    join(LEGACY_CONFIG_DIR, 'preferences.json'),
-    JSON.stringify({ composerChip: false, refreshIntervalMs: 120000, favoriteModelIds: ['kept-model'], modelPresets: [{ id: 'legacy-preset', name: 'Legacy', enabledModelIds: ['old-preset-model'], modelOverrides: {} }], enabledModelIds: ['kept-model'], modelOverrides: { 'kept-model': { images: true } } }),
-  )
-  const read = readPreferences()
-  assert.equal(read.composerChip, false)
-  assert.equal(read.refreshIntervalMs, 120000)
-  assert.deepEqual(read.favoriteModelIds, ['kept-model'])
-  assert.deepEqual(preferences.validatePreferences(read), { composerChip: false, refreshIntervalMs: 120000, enabledModelIds: ['kept-model'], modelOverrides: { 'kept-model': { images: true } } })
+test('model choices and claim history migrate, while imported automatic jobs need a new opt-in', () => {
+  const saved = preferences.readPreferences()
+  assert.deepEqual(saved.enabledModelIds, ['kept-model'])
+  assert.deepEqual(saved.modelOverrides, { 'kept-model': { images: true } })
+  assert.equal(saved.composerChip, false)
+  assert.equal(saved.refreshIntervalMs, 120000)
+  assert.equal(saved.dailyCheckinEnabled, false)
+  assert.equal(saved.accountAutoSwitchEnabled, false)
+  assert.equal(readCheckinState().accounts.oldaccount['34'].claimed, true)
+  assert.deepEqual(readJson(join(LEGACY_CONFIG_DIR, 'preferences.json')), legacyPreferences, 'the source is untouched')
 })
 
-await check('the check-in record written under the old name is still read', () => {
-  writeFileSync(
-    join(LEGACY_CONFIG_DIR, 'checkin-state.json'),
-    JSON.stringify({ accounts: { oldaccount: { 34: { day: '2026-11-23', claimed: true, at: 1795400000000 } } } }),
-  )
-  const state = checkin.readCheckinState()
-  assert.ok(state.accounts.oldaccount, 'the claim history follows the rename')
-  assert.equal(state.accounts.oldaccount['34'].claimed, true, 'the recorded outcome is intact')
+test('subsequent original-plugin account, selection, and check-in changes cannot affect Dock', () => {
+  writeFileSync(join(LEGACY_CONFIG_DIR, 'credentials.json'), JSON.stringify({ ak: 'TEST_OTHER_PLUGIN_AK', sk: 'TEST_OTHER_PLUGIN_SK' }))
+  writeFileSync(join(LEGACY_CONFIG_DIR, 'preferences.json'), JSON.stringify({ ...legacyPreferences, enabledModelIds: ['other-plugin-model'], refreshIntervalMs: 60000 }))
+  writeFileSync(join(LEGACY_CONFIG_DIR, 'checkin-state.json'), JSON.stringify({ accounts: {} }))
+  assert.equal(accounts.readStore().accounts[0].ak, 'TEST_LEGACY_AK')
+  assert.equal(readSavedCredentials()?.ak, 'TEST_LEGACY_AK')
+  assert.deepEqual(preferences.readPreferences().enabledModelIds, ['kept-model'])
+  assert.equal(preferences.readPreferences().refreshIntervalMs, 120000)
+  assert.equal(readCheckinState().accounts.oldaccount['34'].claimed, true)
+  for (const name of ['credentials.json', 'preferences.json', 'checkin-state.json']) {
+    const path = join(LEGACY_CONFIG_DIR, name)
+    const source = readFileSync(path, 'utf8')
+    try {
+      rmSync(path)
+      assert.equal(accounts.readStore().accounts[0].ak, 'TEST_LEGACY_AK')
+      assert.deepEqual(preferences.readPreferences().enabledModelIds, ['kept-model'])
+      assert.equal(readCheckinState().accounts.oldaccount['34'].claimed, true)
+    } finally { writeFileSync(path, source) }
+  }
 })
 
-await check('the current directory wins once it exists, so a stale old file cannot shadow a save', async () => {
-  mkdirSync(CONFIG_DIR, { recursive: true })
-  writeFileSync(
-    join(CONFIG_DIR, 'preferences.json'),
-    JSON.stringify({ composerChip: true, refreshIntervalMs: 300000 }),
-  )
-  // The old file still says composerChip:false — it must not win.
-  assert.equal(readPreferences().composerChip, true, 'the newer file is authoritative')
-  assert.equal(readPreferences().refreshIntervalMs, 300000)
-
-  // And a save lands in the new directory, leaving the old file untouched.
-  await preferences.persistPreferences({ refreshIntervalMs: 600000 })
-  const stored = JSON.parse(readFileSync(join(CONFIG_DIR, 'preferences.json'), 'utf8'))
-  assert.equal(stored.refreshIntervalMs, 600000)
-  const legacy = JSON.parse(readFileSync(join(LEGACY_CONFIG_DIR, 'preferences.json'), 'utf8'))
-  assert.equal(legacy.refreshIntervalMs, 120000, 'the old file is never rewritten')
+test('Dock saves and account clearing never write back to the original plugin', async () => {
+  const legacyFiles = Object.fromEntries(['credentials.json', 'preferences.json', 'checkin-state.json'].map(name => [name, readFileSync(join(LEGACY_CONFIG_DIR, name), 'utf8')]))
+  await preferences.persistPreferences({ refreshIntervalMs: 600000, dailyCheckinEnabled: true })
+  await accounts.addAccount({ ak: 'TEST_DOCK_ONLY_AK', sk: 'TEST_DOCK_ONLY_SK' })
+  assert.equal(accounts.readStore().accounts.length, 2)
+  await accounts.clearAccounts()
+  assert.deepEqual(accounts.readStore(), accounts.emptyStore())
+  assert.equal(readSavedCredentials(), null)
+  assert.equal(preferences.readPreferences().dailyCheckinEnabled, true, 'Dock can opt into its own scheduler')
+  for (const [name, content] of Object.entries(legacyFiles)) assert.equal(readFileSync(join(LEGACY_CONFIG_DIR, name), 'utf8'), content)
 })
 
-test('cleanup scratch data', () => {
-  rmSync(scratch, { recursive: true, force: true })
+test('corrupt or deleted current files never revive legacy credentials or scheduling preferences', () => {
+  writeFileSync(CREDENTIAL_PATH, '{ not json')
+  writeFileSync(join(CONFIG_DIR, 'preferences.json'), '{ not json')
+  rmSync(join(CONFIG_DIR, 'checkin-state.json'))
+  assert.deepEqual(accounts.readStore(), accounts.emptyStore())
+  assert.equal(readSavedCredentials(), null)
+  assert.deepEqual(preferences.readPreferences(), {})
+  assert.deepEqual(readCheckinState(), { accounts: {}, readFailures: {} })
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { readStore } = await import('./src/accounts.ts');
+    const { readPreferences } = await import('./src/preferences.ts');
+    const { readCheckinState } = await import('./src/checkin.ts');
+    console.log(JSON.stringify({ count: readStore().accounts.length, preferences: readPreferences(), checkin: readCheckinState() }));
+  `], { cwd: process.cwd(), env: process.env, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.trim()), { count: 0, preferences: {}, checkin: { accounts: {}, readFailures: {} } }, 'the boundary survives a process restart')
+})
+
+test('environment credentials use the Dock namespace exclusively', () => {
+  assert.deepEqual([ENV_AK, ENV_SK, ENV_TOKEN], ['CODEARTS_DOCK_AK', 'CODEARTS_DOCK_SK', 'CODEARTS_DOCK_SECURITY_TOKEN'])
+  const names = ['CODEARTS_AK', 'CODEARTS_SK', 'CODEARTS_SECURITY_TOKEN', ENV_AK, ENV_SK, ENV_TOKEN]
+  const original = new Map(names.map(name => [name, process.env[name]]))
+  try {
+    process.env.CODEARTS_AK = 'TEST_ORIGINAL_PLUGIN_AK'
+    process.env.CODEARTS_SK = 'TEST_ORIGINAL_PLUGIN_SK'
+    process.env.CODEARTS_SECURITY_TOKEN = 'TEST_ORIGINAL_PLUGIN_TOKEN'
+    assert.deepEqual(listCandidates('env'), [], 'the original plugin cannot override Dock selection')
+    process.env[ENV_AK] = 'TEST_DOCK_ENV_AK'
+    process.env[ENV_SK] = 'TEST_DOCK_ENV_SK'
+    process.env[ENV_TOKEN] = 'TEST_DOCK_ENV_TOKEN'
+    assert.equal(listCandidates('env')[0].key.ak, 'TEST_DOCK_ENV_AK')
+  } finally {
+    for (const [name, value] of original) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+test('an existing Dock file wins during an interrupted import, and absent legacy data is frozen empty', () => {
+  const nested = mkdtempSync(join(scratch, 'existing-'))
+  const current = join(nested, 'dsh-codearts-dock')
+  const legacy = join(nested, 'dsh-connect-codearts')
+  mkdirSync(current)
+  mkdirSync(legacy)
+  const existing = { dailyCheckinEnabled: true, accountAutoSwitchEnabled: true, enabledModelIds: ['dock-model'] }
+  writeFileSync(join(current, 'preferences.json'), JSON.stringify(existing))
+  writeFileSync(join(legacy, 'preferences.json'), JSON.stringify(legacyPreferences))
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { readStore } = await import('./src/accounts.ts');
+    const { readPreferences } = await import('./src/preferences.ts');
+    const { readCheckinState } = await import('./src/checkin.ts');
+    const { writeFileSync } = await import('node:fs');
+    console.log(JSON.stringify({ preferences: readPreferences(), count: readStore().accounts.length }));
+    writeFileSync(process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR + '/credentials.json', JSON.stringify({ ak: 'TEST_LATER_AK', sk: 'TEST_LATER_SK' }));
+    writeFileSync(process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR + '/checkin-state.json', JSON.stringify({ accounts: { later: { 34: { day: '2026-11-23', claimed: true, at: 1 } } } }));
+    console.log(JSON.stringify({ count: readStore().accounts.length, checkin: readCheckinState() }));
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const lines = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(lines[0], { preferences: existing, count: 0 }, 'current Dock preferences, including opt-ins, survive')
+  assert.deepEqual(lines[1], { count: 0, checkin: { accounts: {}, readFailures: {} } }, 'later original-plugin additions remain isolated')
+})
+
+test('a pre-account-store pair can still be imported when the old config file is corrupt', () => {
+  const nested = mkdtempSync(join(scratch, 'single-pair-'))
+  const legacy = join(nested, 'legacy')
+  const pair = join(nested, 'legacy-pair.json')
+  mkdirSync(legacy)
+  writeFileSync(join(legacy, 'credentials.json'), '{ invalid json')
+  const source = JSON.stringify({ accessKeyId: 'TEST_OLD_SINGLE_PAIR_AK', secretAccessKey: 'TEST_OLD_SINGLE_PAIR_SK' })
+  writeFileSync(pair, source)
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { readStore } = await import('./src/accounts.ts');
+    const { readSavedCredentials } = await import('./src/credentials.ts');
+    console.log(JSON.stringify({ ak: readStore().accounts[0]?.ak, savedAk: readSavedCredentials()?.ak }));
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy, DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL: pair }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.trim()), { ak: 'TEST_OLD_SINGLE_PAIR_AK', savedAk: 'TEST_OLD_SINGLE_PAIR_AK' })
+  assert.equal(readFileSync(pair, 'utf8'), source)
+})
+
+test('a legacy I/O failure cannot mark the import complete or permanently hide its data', () => {
+  const nested = mkdtempSync(join(scratch, 'retry-import-'))
+  const legacy = join(nested, 'legacy')
+  mkdirSync(join(legacy, 'credentials.json'), { recursive: true })
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { initializeDataIsolation, DATA_ISOLATION_PATH } = await import('./src/paths.ts');
+    const { readStore } = await import('./src/accounts.ts');
+    const { existsSync, rmSync, writeFileSync } = await import('node:fs');
+    let failed = false;
+    try { initializeDataIsolation(); } catch { failed = true; }
+    console.log(JSON.stringify({ failed, completed: existsSync(DATA_ISOLATION_PATH) }));
+    rmSync(process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR + '/credentials.json', { recursive: true });
+    writeFileSync(process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR + '/credentials.json', JSON.stringify({ ak: 'TEST_RECOVERED_IMPORT_AK', sk: 'TEST_RECOVERED_IMPORT_SK' }));
+    console.log(JSON.stringify({ ak: readStore().accounts[0]?.ak, completed: existsSync(DATA_ISOLATION_PATH) }));
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const lines = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(lines[0], { failed: true, completed: false })
+  assert.deepEqual(lines[1], { ak: 'TEST_RECOVERED_IMPORT_AK', completed: true })
+})
+
+test.each(['credentials.json', 'preferences.json', 'checkin-state.json'])('an unreadable legacy %s does not block independent Dock documents', (failedDocument) => {
+  const nested = mkdtempSync(join(scratch, 'partial-import-'))
+  const legacy = join(nested, 'legacy')
+  const documents = { 'credentials.json': legacyAccount, 'preferences.json': legacyPreferences, 'checkin-state.json': legacyCheckin }
+  mkdirSync(legacy)
+  for (const [name, value] of Object.entries(documents)) {
+    const path = join(legacy, name)
+    if (name === failedDocument) mkdirSync(path)
+    else writeFileSync(path, JSON.stringify(value))
+  }
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { readStore } = await import('./src/accounts.ts');
+    const { readPreferences } = await import('./src/preferences.ts');
+    const { readCheckinState } = await import('./src/checkin.ts');
+    const { DATA_ISOLATION_PATH } = await import('./src/paths.ts');
+    const { existsSync, rmSync, writeFileSync } = await import('node:fs');
+    const readers = {
+      'credentials.json': () => readStore().accounts[0]?.ak,
+      'preferences.json': () => readPreferences().enabledModelIds,
+      'checkin-state.json': () => readCheckinState().accounts.oldaccount?.['34']?.claimed,
+    };
+    const failed = process.env.FAILED_DOCUMENT;
+    const readable = Object.fromEntries(Object.entries(readers).filter(([name]) => name !== failed).map(([name, read]) => [name, read()]));
+    let blocked = false;
+    try { readers[failed](); } catch { blocked = true; }
+    console.log(JSON.stringify({ readable, blocked, completed: existsSync(DATA_ISOLATION_PATH) }));
+    const source = process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR + '/' + failed;
+    rmSync(source, { recursive: true });
+    writeFileSync(source, process.env.FAILED_IMPORT_CONTENT);
+    console.log(JSON.stringify({ recovered: readers[failed](), completed: existsSync(DATA_ISOLATION_PATH) }));
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy,
+    FAILED_DOCUMENT: failedDocument, FAILED_IMPORT_CONTENT: JSON.stringify(documents[failedDocument]) }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const expected = { 'credentials.json': 'TEST_LEGACY_AK', 'preferences.json': ['kept-model'], 'checkin-state.json': true }
+  const lines = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(lines[0], {
+    readable: Object.fromEntries(Object.entries(expected).filter(([name]) => name !== failedDocument)),
+    blocked: true, completed: false,
+  })
+  assert.deepEqual(lines[1], { recovered: expected[failedDocument], completed: true })
+})
+
+test('an unrelated legacy failure preserves startup with current Dock accounts and environment credentials', () => {
+  const nested = mkdtempSync(join(scratch, 'startup-import-'))
+  const current = join(nested, 'dsh-codearts-dock')
+  const legacy = join(nested, 'legacy')
+  mkdirSync(current)
+  mkdirSync(join(legacy, 'checkin-state.json'), { recursive: true })
+  writeFileSync(join(current, 'credentials.json'), JSON.stringify({ ak: 'TEST_EXISTING_AK', sk: 'TEST_EXISTING_SK' }))
+  writeFileSync(join(current, 'preferences.json'), JSON.stringify({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false }))
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { apply } = await import('./src/index.ts');
+    const { readStore } = await import('./src/accounts.ts');
+    const { CredentialProvider } = await import('./src/credentials.ts');
+    const { DATA_ISOLATION_PATH } = await import('./src/paths.ts');
+    const { existsSync } = await import('node:fs');
+    let adapters = 0;
+    const cleanups = [];
+    globalThis.fetch = async () => { throw new Error('Offline startup test'); };
+    apply({
+      effect(fn) { const dispose = fn(); if (typeof dispose === 'function') cleanups.push(dispose); },
+      get() {}, emit() {}, inject() {},
+      llm: {
+        registerAdapter() { adapters++; return () => {}; },
+        registerConfigurableProviders() { return () => {}; },
+        registerModelDiscovery() { return () => {}; },
+      },
+    });
+    const credentials = new CredentialProvider();
+    try {
+      const resolved = await credentials.resolve();
+      console.log(JSON.stringify({ adapters, ak: readStore().accounts[0]?.ak, source: resolved.source, completed: existsSync(DATA_ISOLATION_PATH) }));
+    } finally {
+      credentials.dispose();
+      for (const cleanup of cleanups.reverse()) await cleanup();
+    }
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy,
+    CODEARTS_DOCK_AK: 'TEST_DOCK_ENV_AK', CODEARTS_DOCK_SK: 'TEST_DOCK_ENV_SK', CODEARTS_DOCK_SECURITY_TOKEN: 'TEST_DOCK_ENV_TOKEN' }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').find(line => line.startsWith('{'))!), {
+    adapters: 1, ak: 'TEST_EXISTING_AK', source: 'env', completed: false,
+  })
 })

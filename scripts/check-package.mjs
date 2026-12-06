@@ -17,7 +17,7 @@ const rules = [
   ['credential URL', /https?:\/\/[^\s:@/]+:[^\s@/]+@/i],
 ]
 const assignment = /\b(?:accessKey(?:Id)?|secretAccessKey|securityToken|(?:api|auth|access|refresh)?token|secret|password|passwd|privateKey|ak|sk)\b\s*[:=]\s*['"`]([^'"`\r\n]{12,})['"`]/gi
-const envAssignment = /\b(?:CODEARTS_(?:AK|SK|SECURITY_TOKEN)|NPM_TOKEN|GITHUB_TOKEN)\s*=\s*([^\s#]{12,})/g
+const envAssignment = /\b(?:CODEARTS_(?:DOCK_)?(?:AK|SK|SECURITY_TOKEN)|NPM_TOKEN|GITHUB_TOKEN)\s*=\s*([^\s#]{12,})/g
 
 function walk(directory) {
   const files = []

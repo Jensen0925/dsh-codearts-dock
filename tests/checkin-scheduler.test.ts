@@ -11,7 +11,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'dca-checkin-scheduler-'))
 process.env.APPDATA = scratch
 process.env.XDG_CONFIG_HOME = scratch
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'no-legacy.json')
-for (const key of ['CODEARTS_AK', 'CODEARTS_SK', 'CODEARTS_SECURITY_TOKEN']) delete process.env[key]
+for (const key of ['CODEARTS_DOCK_AK', 'CODEARTS_DOCK_SK', 'CODEARTS_DOCK_SECURITY_TOKEN']) delete process.env[key]
 const paths = await import('../src/paths.ts')
 const accounts = await import('../src/accounts.ts')
 const checkin = await import('../src/checkin.ts')

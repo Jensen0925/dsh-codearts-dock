@@ -9,9 +9,9 @@ import { Readable } from 'node:stream'
 const scratch = await mkdtemp(join(tmpdir(), 'dca-features-'))
 process.env.APPDATA = scratch
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'no-legacy.json')
-delete process.env.CODEARTS_AK
-delete process.env.CODEARTS_SK
-delete process.env.CODEARTS_SECURITY_TOKEN
+delete process.env.CODEARTS_DOCK_AK
+delete process.env.CODEARTS_DOCK_SK
+delete process.env.CODEARTS_DOCK_SECURITY_TOKEN
 const { FEATURE_DEFAULTS, validatePreferences, persistPreferences, readPreferences, portablePreferences } = await import('../src/preferences.ts')
 const { accountHealth } = await import('../src/health.ts')
 const { readCredit } = await import('../src/account.ts')
@@ -118,6 +118,7 @@ globalThis.fetch = async (input, init) => {
     return jsonResponse({ metrics: [{ name: 'usageTotalPackageCredit', package_credit_amount: 1000, package_credit_used: 950, package_credit_remain: remain }] })
   }
   if (url.includes('/v1/model/builtin')) return jsonResponse({ builtinModels: catalogModels })
+  if (url.includes('/v1/llm/tenant/settings')) return jsonResponse({ third_party_model_enabled: false })
   if (url.includes('/v1/model/thinking-variants')) return jsonResponse([])
   if (url.includes('/v1/ops/delivery')) { benefitReads += 1; return jsonResponse([]) }
   if (url.includes('/member/roles')) return jsonResponse([])

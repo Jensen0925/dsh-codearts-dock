@@ -4,7 +4,7 @@
  *
  * Responsibilities, in order of importance:
  *
- *   1. Register a native LLM adapter for the `codearts` provider route, so
+ *   1. Register a native LLM adapter for the `codearts-dock` provider route, so
  *      the 码道 models appear in the model selector and answer real traffic.
  *   2. Refresh the model catalog from the gateway, on a timer and on demand.
  *   3. Serve the small read-only HTTP surface the settings page and the
@@ -20,7 +20,8 @@ import { join } from 'node:path'
 import { CredentialProvider, CredentialError } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
-import { MadaoClient, GatewayError, MODELS_PATH } from './gateway.js'
+import { MadaoClient, GatewayError } from './gateway.js'
+import { verifyModelCatalog } from './models.js'
 import { BrowserAuthorization, ProbeError } from './browser-auth.js'
 import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.js'
 import { resolveBrowserAccount } from './browser-credentials.js'
@@ -227,7 +228,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => async () => {
     activityDisposed = true
     await Promise.allSettled([...pendingActivity])
-  }, 'codearts: activity history')
+  }, 'codearts-dock: activity history')
   const credentials = new CredentialProvider()
   const catalog = new Catalog({ log: logger })
   // A restart begins on the fallback table until the first refresh lands. A
@@ -288,7 +289,7 @@ export function apply(ctx, config = {}) {
         return recordActivity({ activity }, 'models.request', 'error', { reason })
       },
     })
-    ctx.effect(() => ctx.llm.registerAdapter([PROVIDER_ID], adapter), 'codearts: llm adapter')
+    ctx.effect(() => ctx.llm.registerAdapter([PROVIDER_ID], adapter), 'codearts-dock: llm adapter')
 
     // The adapter alone is NOT enough. Settings → Models builds its rows by
     // joining the registered routes with this directory and then rendering the
@@ -307,7 +308,7 @@ export function apply(ctx, config = {}) {
             declared: false,
           },
         ]),
-      'codearts: configurable provider directory',
+      'codearts-dock: configurable provider directory',
     )
 
     // Offer model discovery in the shape that settings surface expects, so a
@@ -324,7 +325,7 @@ export function apply(ctx, config = {}) {
             inputModalities: model.supportsImages ? ['text', 'image'] : ['text'],
           }))
         }),
-      'codearts: model discovery',
+      'codearts-dock: model discovery',
     )
   }
 
@@ -390,7 +391,7 @@ export function apply(ctx, config = {}) {
     rescheduleCatalog = schedule
     schedule()
     return () => { disposed = true; clearTimeout(timer); rescheduleCatalog = () => {} }
-  }, 'codearts: catalog refresh timer')
+  }, 'codearts-dock: catalog refresh timer')
 
   // Automatic check-in is opt-in and starts at 09:00 Beijing time. Both startup
   // catch-up and durable retries honour that boundary, regardless of host zone.
@@ -477,7 +478,7 @@ export function apply(ctx, config = {}) {
       clearTimeout(timer)
       rescheduleDailyCheckin = () => {}
     }
-  }, 'codearts: daily check-in timer')
+  }, 'codearts-dock: daily check-in timer')
 
   // ── HTTP surface for the settings page and the chip ──────────────────────
   ctx.inject(['webServer'], (webCtx) => {
@@ -496,7 +497,7 @@ export function apply(ctx, config = {}) {
               void handleRoute(req, res, handler)
             },
           }),
-        `codearts: route ${path}`,
+        `codearts-dock: route ${path}`,
       )
     }
 
@@ -507,9 +508,7 @@ export function apply(ctx, config = {}) {
       const temporary = { ak: grant.ak, sk: grant.sk, securityToken: grant.securityToken }
       const verifier = new MadaoClient({ credentials: temporary, gateway: settings.gateway,
         fetch: (input, init) => fetch(input, { ...init, redirect: 'error', signal }) })
-      const result = await verifier.getJson(MODELS_PATH)
-      const models = result?.builtinModels ?? result?.data?.builtinModels
-      if (!Array.isArray(models) || models.length === 0) throw new Error('浏览器授权账号的模型目录验证失败，请重试。')
+      await verifyModelCatalog(verifier, { signal })
       signal.throwIfAborted()
       let identity
       try { identity = await readAccountIdentity(verifier) }
@@ -539,7 +538,7 @@ export function apply(ctx, config = {}) {
       const active = [...isolatedBrowsers.keys()]
       browserAuth.dispose()
       await Promise.allSettled([...active.map(closeIsolatedBrowser), ...isolatedCleanup.values()])
-    }, 'codearts: browser authorization')
+    }, 'codearts-dock: browser authorization')
     route('/auth/browser/start', async (req) => {
       const body = await readJsonBody(req)
       if (body.mode !== undefined && body.mode !== 'isolated') throw new HttpError(400, '授权模式无效')
@@ -597,6 +596,18 @@ export function apply(ctx, config = {}) {
 
     route('/status', () => buildStatus(deps))
     route('/models', () => buildModels(deps))
+    // A legacy `codearts` selection is ambiguous when both plugins are installed.
+    // Advertise whether the same model can be explicitly selected through Dock;
+    // the Host selection API owns the actual session/default write.
+    route('/models/migration', (_req, url) => {
+      const requested = url.searchParams.get('model')
+      const model = typeof requested === 'string' ? catalog.find(requested) : undefined
+      const effective = catalog.effective(model)
+      const available = settings.registerProvider !== false && Boolean(model
+        && catalog.visible().some(candidate => candidate.id === model.id)
+        && effective?.context >= MIN_CONTEXT_WINDOW)
+      return { ok: true, provider: PROVIDER_ID, available }
+    })
     route('/models/test', (req) => recordOperation(deps, 'models.test', () => handleModelTest(req, deps)))
     route('/account', () => buildAccount(deps))
     route('/save', (req) => recordOperation(deps, 'credentials.save', () => handleSave(req, deps)))
@@ -632,7 +643,7 @@ export function apply(ctx, config = {}) {
   })
 
   // Release the renewal timer when the plugin unloads.
-  ctx.effect(() => () => credentials.dispose(), 'codearts: credential renewal')
+  ctx.effect(() => () => credentials.dispose(), 'codearts-dock: credential renewal')
 
   logger(`已注册 provider "${PROVIDER_ID}"；目录来源：${catalog.source}`)
 }

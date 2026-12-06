@@ -43,6 +43,8 @@ export const CHAT_PATH = '/api/v2/chat/completions'
 export const KEY_EXCHANGE_PATH = '/api/v1/security/key-exchange'
 /** Plain (unsealed) JSON reads. */
 export const MODELS_PATH = '/v1/model/builtin'
+export const TENANT_SETTINGS_PATH = '/v1/llm/tenant/settings'
+export const THIRD_PARTY_MODELS_PATH = '/v1/third-party-model/model/list'
 export const THINKING_VARIANTS_PATH = '/v1/model/thinking-variants'
 export const CREDIT_STATISTICS_PATH = '/snap-manager/v1/statistics/plugin'
 export const ROLES_PATH = '/snap-manager/v1/member/roles'

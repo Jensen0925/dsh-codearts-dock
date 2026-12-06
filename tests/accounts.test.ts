@@ -6,12 +6,17 @@
  */
 
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { afterAll, test, vi } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const check = (name: string, fn: () => void | Promise<void>) => test(name, fn)
+// The fixture campaigns expire after this day. Date.now(), default dates, and
+// explicit check-in dates must agree; leave timer scheduling real.
+vi.useFakeTimers({ toFake: ['Date'] })
+vi.setSystemTime(new Date('2026-11-18T10:00:00+08:00'))
+afterAll(() => vi.useRealTimers())
 
 // Each module reads its directory at import time, so point it at a scratch home
 // before importing.

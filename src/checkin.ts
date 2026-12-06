@@ -238,8 +238,7 @@ function normaliseAttemptDay(attempt) {
 
 /** Read the record; a missing or corrupt file is an empty record. */
 export function readCheckinState(): { accounts: Record<string, Record<string, any>>; readFailures: Record<string, any> } {
-  // Newest location first, so the claim history follows a rename instead of
-  // looking like "nothing was ever claimed" on the next start.
+  // Import claim history once, then keep attempts private to this plugin.
   for (const path of configCandidates('checkin-state.json')) {
     if (!existsSync(path)) continue
     try {

@@ -11,8 +11,9 @@
 ## 凭证存储
 
 - 默认配置目录：`~/.config/dsh-codearts-dock/`；设置 `APPDATA` 时，使用 `$APPDATA/dsh-codearts-dock/`。当前实现不读取 `XDG_CONFIG_HOME`。
-- 账号池文件：`credentials.json`。从旧版升级时，读取顺序为当前目录 → 旧目录 `~/.config/dsh-connect-codearts/` → `~/.dsh-connect-codearts/credentials.json` 中的单条旧凭证；写入只发生在当前目录，旧文件不会被改写或删除。
+- 账号池文件：`credentials.json`。从旧版升级时，只在首次读取时从旧目录 `~/.config/dsh-connect-codearts/` 或更早的 `~/.dsh-connect-codearts/credentials.json` 复制缺少的文件；已有 Dock 文件优先。迁移后只读取 Dock 文件，旧文件不会被改写或删除。`data-isolation-v1.json` 记录迁移边界，后续不会因 Dock 文件缺失而重新读取另一插件的数据。
 - 账号池文件保存明文 AK/SK、账号元数据，以及浏览器登录账号使用的 STS 临时密钥和令牌。支持续期的浏览器授权还会保存刷新令牌与 DPoP 私钥；文件写入时指定权限 `0600`。权限保护的实际效果取决于操作系统和文件系统，不能防止同一用户下的恶意进程、磁盘泄露或不当备份。
+- 环境凭证专用名称为 `CODEARTS_DOCK_AK`、`CODEARTS_DOCK_SK`、`CODEARTS_DOCK_SECURITY_TOKEN`；不读取其他插件使用的 `CODEARTS_*`。账号、浏览器续期令牌、签到和定时调度独立维护。
 - 普通账号导出包含明文密钥；不要把导出文件放进公开仓库、同步共享目录或问题反馈。
 - 本机活动记录：`activity.json`，最多保留 200 条，写入权限为 `0600`。只保存固定操作名、时间、结果、数量及错误分类，不保存账号备注、AK/SK、令牌、网关、路径、对话或原始错误文本；可在活动记录页清空。
 

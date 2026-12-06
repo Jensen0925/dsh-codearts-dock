@@ -10,7 +10,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'dca-browser-credentials-'))
 process.env.APPDATA = scratch
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'legacy')
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'legacy.json')
-delete process.env.CODEARTS_AK; delete process.env.CODEARTS_SK; delete process.env.CODEARTS_SECURITY_TOKEN
+delete process.env.CODEARTS_DOCK_AK; delete process.env.CODEARTS_DOCK_SK; delete process.env.CODEARTS_DOCK_SECURITY_TOKEN
 const accounts = await import('../src/accounts.ts')
 const { resolveBrowserAccount } = await import('../src/browser-credentials.ts')
 const { CredentialProvider } = await import('../src/credentials.ts')

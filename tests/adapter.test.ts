@@ -73,6 +73,18 @@ function adapterWith(chunks: GatewayEvent[], credential = { key:{ ak:'AK', sk:'S
   return { adapter, sent };
 }
 
+test('Dock never resolves or streams a model owned by the original codearts provider', async () => {
+  const { adapter, sent } = adapterWith([{ text: 'Dock response' }, { done: true }]);
+  assert.equal(PROVIDER_ID, 'codearts-dock');
+  assert.deepEqual(await adapter.listModels('codearts'), []);
+  await assert.rejects(adapter.resolveModel('codearts', 'm1'), /不服务于/);
+  await assert.rejects(adapter.prepareCall('codearts', 'm1'), /不服务于/);
+  await assert.rejects(async () => {
+    for await (const _chunk of adapter.stream({ provider: 'codearts', model: 'm1', messages: [] })) {}
+  }, /不服务于/);
+  assert.deepEqual(sent, [], 'a foreign route cannot consume Dock credentials or reach its gateway');
+});
+
 function adapterWithPendingAccountSwitch() {
   const controller = new AbortController();
   const primary = { key: { ak: 'primary', sk: 'TEST_SK', securityToken: 'FAKE_PRIMARY_TOKEN' } };

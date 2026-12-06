@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
         /** Route root served by the plugin's Host half. */
         const ROUTE = '/plugins/dsh-codearts-dock';
         /** Provider route this plugin owns; the chip only shows for these models. */
-        const PROVIDER_ID = 'codearts';
+        const PROVIDER_ID = 'codearts-dock';
         /** Replaced by scripts/build-client.mjs with package.json's version. */
         const PACKAGE_VERSION = '1.8.5';
         /**
@@ -225,7 +225,7 @@ window.__ModuleLoader__.load({
             'diag.catalogCached': ['正在使用缓存目录', 'Using cached catalog'],
             'diag.errors': ['最近错误', 'Recent errors'],
             'diag.noErrors': ['暂无错误记录', 'No errors reported'],
-            'nav.label': ['码道', 'CodeArts'],
+            'nav.label': ['码道驿站', 'CodeArts Dock'],
             'brand.title': ['码道驿站', 'CodeArts Dock'],
             'brand.subtitle': ['华为云码道模型 · 账号与积分管理', 'Huawei Cloud CodeArts models · accounts and credits'],
             'brand.encourage': ['点个 Star', 'Star this project'],
@@ -323,8 +323,8 @@ window.__ModuleLoader__.load({
             'account.roles': ['企业角色', 'Enterprise roles'],
             'models.title': ['模型目录', 'Model catalog'],
             'models.pickerHint': [
-                '这些模型会出现在输入框的模型选择器里，分组名是「码道 CodeArts」。若选择器里看不到，先确认本页目录不是「兜底清单」——兜底清单只在连不上网关时使用。',
-                'These models appear in the composer model picker under the group 码道 CodeArts. If the picker does not show them, check this page is not on the fallback list — the fallback is only used when the gateway cannot be reached.',
+                '这些模型会出现在输入框的模型选择器里，分组名是「码道驿站 CodeArts Dock」。若选择器里看不到，先确认本页目录不是「兜底清单」——兜底清单只在连不上网关时使用。',
+                'These models appear in the composer model picker under the group 码道驿站 CodeArts Dock. If the picker does not show them, check this page is not on the fallback list — the fallback is only used when the gateway cannot be reached.',
             ],
             'models.hint': [
                 '目录每次刷新都从网关重新读取，上游上新或调价会自动跟上；下面看到的倍率就是上游此刻给出的。',
@@ -476,7 +476,7 @@ window.__ModuleLoader__.load({
             'pool.checkinNeedsCondition': ['需先满足条件', 'needs a prerequisite'],
             'chip.loading': ['读取中…', 'Reading…'],
             'chip.credits': ['积分', 'credits'],
-            'chip.panelTitle': ['码道账号与积分', 'CodeArts accounts and credits'],
+            'chip.panelTitle': ['码道驿站账号与积分', 'CodeArts Dock accounts and credits'],
             'chip.refreshHint': ['重新读取所有账号的积分', 'Re-read every account\'s credits'],
             'chip.settings': ['设置', 'Settings'],
             'chip.switchTo': ['切换到 {account}', 'Switch to {account}'],
@@ -486,9 +486,13 @@ window.__ModuleLoader__.load({
             'chip.updatedAt': ['更新于 {time}', 'Updated {time}'],
             'chip.noCredential': ['未配置凭证', 'No credentials'],
             'chip.noCredentialHint': [
-                '还没有可用的码道凭证。到「设置 → 码道」填 AK/SK，或登录码道客户端。',
-                'No usable 码道 credential yet. Add an AK/SK in Settings → 码道, or sign in to the CodeArts client.',
+                '还没有可用的码道凭证。到「设置 → 码道驿站」添加账号。',
+                'No usable CodeArts Dock credentials yet. Add an account in Settings → CodeArts Dock.',
             ],
+            'migration.switch': ['切换至码道驿站', 'Switch to CodeArts Dock'],
+            'migration.hint': ['保留当前模型与推理强度，切换到码道驿站。两个插件的账号、凭据、签到和调度分别管理；同一账号日常推荐主用一个插件。', 'Keep the current model and reasoning effort and switch to CodeArts Dock. Each plugin manages its own accounts, credentials, check-ins and schedules. For daily use with one account, use one plugin as your primary.'],
+            'migration.unavailable': ['此模型在码道驿站中不可用，请从模型选择器重新选择。', 'This model is unavailable in CodeArts Dock. Choose a model from the picker.'],
+            'migration.failed': ['切换失败，请重试或从模型选择器选择码道驿站模型。', 'Could not switch. Try again or choose a CodeArts Dock model from the picker.'],
         };
         /**
          * Resolve a string for the active locale.
@@ -572,12 +576,12 @@ window.__ModuleLoader__.load({
         function ModelPromoLabel({ provider, model, placement, selected }) {
             const [promo, setPromo] = useState(null);
             useEffect(() => {
+                if (!selected || provider?.id !== PROVIDER_ID || !model?.id) {
+                    setPromo(null);
+                    return undefined;
+                }
                 let live = true;
                 const update = async (force = false) => {
-                    if (!selected || provider?.id !== PROVIDER_ID || !model?.id) {
-                        setPromo(null);
-                        return;
-                    }
                     try {
                         const promotions = await loadPromoCatalog(force);
                         if (live)
@@ -599,7 +603,7 @@ window.__ModuleLoader__.load({
                 ? badgeTextValue
                 : badgeTextValue && (badgeTextValue[isChinese() ? 'zh' : 'en'] ?? badgeTextValue.en ?? badgeTextValue.zh) || '';
             const providerBadgeNode = providerBadge && badgeText
-                ? h('span', { className: `dca-picker-badge dca-picker-badge-${providerBadge.tone ?? 'info'}`, title: badgeText, 'aria-label': badgeText }, badgeText)
+                ? h('span', { className: `dcad-picker-badge dcad-picker-badge-${providerBadge.tone ?? 'info'}`, title: badgeText, 'aria-label': badgeText }, badgeText)
                 : null;
             const promoText = promo
                 ? placement === 'option' || placement === 'menu'
@@ -607,16 +611,16 @@ window.__ModuleLoader__.load({
                     : (isChinese() ? promo.label : promo.labelEn) || promo.label
                 : '';
             const promoTitle = promo?.tooltip?.[isChinese() ? 'zh' : 'en'] || promo?.tooltip?.zh || promo?.tooltip?.en || promoText;
-            const promoNode = promo && promoText
+            const promoNode = isCodearts && selected && promo && promoText
                 ? h('span', {
-                    className: 'dca-picker-promo',
+                    className: 'dcad-picker-promo',
                     style: promoColorStyle(promo.color),
                     title: promoTitle,
                     role: 'img',
                     'aria-label': promoText,
                 }, promoText)
                 : null;
-            return h('span', { className: 'dca-picker-model-label', title: provider?.name }, placement === 'trigger' ? providerBadgeNode : null, model?.name ?? model?.id ?? '', promoNode, placement !== 'trigger' ? providerBadgeNode : null);
+            return h('span', { className: 'dcad-picker-model-label', title: provider?.name }, placement === 'trigger' ? providerBadgeNode : null, model?.name ?? model?.id ?? '', promoNode, placement !== 'trigger' ? providerBadgeNode : null);
         }
         /** Format an epoch-ms instant in the browser's own zone. */
         function formatTime(ms) {
@@ -677,7 +681,7 @@ window.__ModuleLoader__.load({
         function CreditStatus({ account, now = Date.now() }) {
             if (!account?.creditStale)
                 return null;
-            return h('span', { className: 'dca-credit-status', title: t('credit.refreshFailed') }, t('credit.lastResult'), account.creditCheckedAt ? h('time', { dateTime: new Date(account.creditCheckedAt).toISOString(), title: `${t('credit.updated')} ${formatTime(account.creditCheckedAt)}` }, ` · ${relativeTime(account.creditCheckedAt, now)}`) : null);
+            return h('span', { className: 'dcad-credit-status', title: t('credit.refreshFailed') }, t('credit.lastResult'), account.creditCheckedAt ? h('time', { dateTime: new Date(account.creditCheckedAt).toISOString(), title: `${t('credit.updated')} ${formatTime(account.creditCheckedAt)}` }, ` · ${relativeTime(account.creditCheckedAt, now)}`) : null);
         }
         /**
          * Render a credit balance.
@@ -712,7 +716,7 @@ window.__ModuleLoader__.load({
          * model rows are taken from dsh-connect-workbuddy (MIT, Copyright (c) 2026
          * LaoDing, https://github.com/dingminhua/dsh-connect-workbuddy) so that the
          * two connector cards read as siblings in the same settings panel. Class
-         * names are this plugin's own (`dca-` prefix); the declarations, the values
+         * names are this plugin's own (`dcad-` prefix); the declarations, the values
          * and the reasoning behind them are that project's.
          *
          * Shipped through the Client `styles` builtin rather than as inline style
@@ -728,94 +732,94 @@ window.__ModuleLoader__.load({
 /* The app ships no global reset, so a padded, bordered element with width:100%
    overflows its container by exactly its padding plus border. Every box here
    opts in explicitly. */
-.dca-page,.dca-page *{box-sizing:border-box}
+.dcad-page,.dcad-page *{box-sizing:border-box}
 
 /* ---- shared shell ------------------------------------------------------ */
-.dca-page,.dca-chip{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
-.dca-settings{container:dca-settings / inline-size;width:100%;min-width:0;max-width:100%}
-.dca-page{min-width:0;max-width:100%;display:flex;flex-direction:column;gap:18px;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;line-height:1.6}
-.dca-head{display:flex;flex-direction:column;gap:4px}
-.dca-title{margin:0;font-size:16px;font-weight:500;line-height:24px}
-.dca-hint{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
-.dca-brand{display:flex;align-items:center;justify-content:space-between;gap:18px;min-width:0;padding:8px 0 10px}
-.dca-brand-main{display:flex;align-items:center;gap:18px;min-width:0}
-.dca-brand-icon{display:block;width:72px;height:72px;flex:none;object-fit:cover;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:16px}
-.dca-brand-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-.dca-brand-title{margin:0;font-size:20px;font-weight:650;line-height:1.4;color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-brand-subtitle{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
-.dca-brand-actions{display:flex;align-items:center;gap:20px;flex:none}
-.dca-brand-encourage{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;font-weight:500;text-decoration:none;white-space:nowrap}
-.dca-brand-encourage:hover{text-decoration:underline}
-.dca-brand-star{font-size:14px;line-height:1;color:#f5b942}
-.dca-brand-version{padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;color:var(--dsw-alias-label-secondary,#b6b8be);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:18px;white-space:nowrap}
-.dca-card{
+.dcad-page,.dcad-chip{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+.dcad-settings{container:dcad-settings / inline-size;width:100%;min-width:0;max-width:100%}
+.dcad-page{min-width:0;max-width:100%;display:flex;flex-direction:column;gap:18px;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;line-height:1.6}
+.dcad-head{display:flex;flex-direction:column;gap:4px}
+.dcad-title{margin:0;font-size:16px;font-weight:500;line-height:24px}
+.dcad-hint{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dcad-brand{display:flex;align-items:center;justify-content:space-between;gap:18px;min-width:0;padding:8px 0 10px}
+.dcad-brand-main{display:flex;align-items:center;gap:18px;min-width:0}
+.dcad-brand-icon{display:block;width:72px;height:72px;flex:none;object-fit:cover;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:16px}
+.dcad-brand-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dcad-brand-title{margin:0;font-size:20px;font-weight:650;line-height:1.4;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-brand-subtitle{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dcad-brand-actions{display:flex;align-items:center;gap:20px;flex:none}
+.dcad-brand-encourage{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;font-weight:500;text-decoration:none;white-space:nowrap}
+.dcad-brand-encourage:hover{text-decoration:underline}
+.dcad-brand-star{font-size:14px;line-height:1;color:#f5b942}
+.dcad-brand-version{padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;color:var(--dsw-alias-label-secondary,#b6b8be);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:18px;white-space:nowrap}
+.dcad-card{
   box-sizing:border-box;
   border:1px solid var(--dsw-alias-border-l2,#36373b);
   border-radius:12px;background:var(--dsw-alias-bg-layer-3,#202126);
   padding:14px 16px;display:flex;flex-direction:column;gap:12px;
 }
 
-.dca-pool-member{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer}
-.dca-pool-member:disabled{cursor:default}
-.dca-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
-.dca-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
-.dca-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-auth-methods .dca-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.08)}
-.dca-auth-pending{display:flex;flex-direction:column;gap:12px}
-.dca-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
-.dca-auth-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-model-batch{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.dca-catalog-changes{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;padding:10px 12px}
-.dca-catalog-change{font-size:12px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);overflow-wrap:anywhere}
-.dca-checkin-details{font-size:12px}.dca-checkin-detail-item{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);padding-top:9px;display:flex;flex-direction:column;gap:4px}
+.dcad-pool-member{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer}
+.dcad-pool-member:disabled{cursor:default}
+.dcad-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
+.dcad-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
+.dcad-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-auth-methods .dcad-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.08)}
+.dcad-auth-pending{display:flex;flex-direction:column;gap:12px}
+.dcad-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
+.dcad-auth-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-model-batch{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dcad-catalog-changes{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;padding:10px 12px}
+.dcad-catalog-change{font-size:12px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);overflow-wrap:anywhere}
+.dcad-checkin-details{font-size:12px}.dcad-checkin-detail-item{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);padding-top:9px;display:flex;flex-direction:column;gap:4px}
 
 /* ---- account pool rows ------------------------------------------------
    One row per account, two lines each: identity on the first, what the account
    can do right now on the second. The reference lays its pool out this way, so
    a long account name never pushes the figures out of alignment. */
-.dca-pool-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
-.dca-pool-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.dca-pool-card-title{margin:0;font-size:15px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-pool-actions-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-pool-modebar{display:flex;flex-direction:column;padding:12px 14px;gap:8px;border:1px solid rgba(86,134,254,.36);border-radius:12px;background:linear-gradient(180deg,rgba(86,134,254,.10),rgba(86,134,254,.02)),var(--dsw-alias-bg-layer-2,#24262c)}
-.dca-pool-modebar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.dca-pool-modebar-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-pool-modebar-note{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-pool-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-account-tools{display:flex;flex-direction:column;gap:10px}
-.dca-account-tools-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px dashed var(--dsw-alias-border-l2,#3a3d45);border-radius:12px;padding:6px 10px}
-.dca-add-tools:not([open]){display:none}
-.dca-add-tools>summary{display:none}
-.dca-switch{
+.dcad-pool-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.dcad-pool-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dcad-pool-card-title{margin:0;font-size:15px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-pool-actions-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-pool-modebar{display:flex;flex-direction:column;padding:12px 14px;gap:8px;border:1px solid rgba(86,134,254,.36);border-radius:12px;background:linear-gradient(180deg,rgba(86,134,254,.10),rgba(86,134,254,.02)),var(--dsw-alias-bg-layer-2,#24262c)}
+.dcad-pool-modebar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dcad-pool-modebar-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-pool-modebar-note{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-pool-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-account-tools{display:flex;flex-direction:column;gap:10px}
+.dcad-account-tools-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px dashed var(--dsw-alias-border-l2,#3a3d45);border-radius:12px;padding:6px 10px}
+.dcad-add-tools:not([open]){display:none}
+.dcad-add-tools>summary{display:none}
+.dcad-switch{
   appearance:none;position:relative;flex:none;width:38px;height:22px;margin:0;padding:0;
   border:0;border-radius:999px;background:var(--dsw-alias-border-l2,#3a3d45);cursor:pointer;
   transition:background .18s;
 }
-.dca-switch::after{
+.dcad-switch::after{
   content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;
   border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);
   transition:transform .18s;
 }
-.dca-switch-on{background:var(--dsw-alias-brand-primary,#5686fe)}
-.dca-switch-on::after{transform:translateX(16px)}
-.dca-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-.dca-switch:disabled{cursor:default;opacity:.4}
-.dca-pool-account-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
-.dca-pool-account-name{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-.dca-account-name-dialog{
+.dcad-switch-on{background:var(--dsw-alias-brand-primary,#5686fe)}
+.dcad-switch-on::after{transform:translateX(16px)}
+.dcad-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dcad-switch:disabled{cursor:default;opacity:.4}
+.dcad-pool-account-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.dcad-pool-account-name{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.dcad-account-name-dialog{
   box-sizing:border-box;width:400px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);
   padding:24px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:12px;
   background:var(--dsw-alias-bg-overlay,#26282e);color:var(--dsw-alias-label-primary,#e6e6e6);
   box-shadow:0 16px 48px rgba(0,0,0,.24);font:inherit;
 }
-.dca-account-name-dialog::backdrop{background:rgba(0,0,0,.45)}
-.dca-account-name-form{display:flex;flex-direction:column;gap:20px}
-.dca-account-name-title{margin:0;font-size:16px;line-height:24px;font-weight:600}
-.dca-account-name-field{display:flex;flex-direction:column;gap:8px;font-size:13px}
-.dca-account-name-dialog .dca-account-name-input{box-sizing:border-box;width:100%;min-width:0;font-family:inherit}
-.dca-account-name-actions{display:flex;justify-content:flex-end;gap:8px}
-.dca-pool-switching{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-pool-probe{
+.dcad-account-name-dialog::backdrop{background:rgba(0,0,0,.45)}
+.dcad-account-name-form{display:flex;flex-direction:column;gap:20px}
+.dcad-account-name-title{margin:0;font-size:16px;line-height:24px;font-weight:600}
+.dcad-account-name-field{display:flex;flex-direction:column;gap:8px;font-size:13px}
+.dcad-account-name-dialog .dcad-account-name-input{box-sizing:border-box;width:100%;min-width:0;font-family:inherit}
+.dcad-account-name-actions{display:flex;justify-content:flex-end;gap:8px}
+.dcad-pool-switching{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-pool-probe{
   grid-area:probe;
   display:flex;align-items:center;gap:7px 12px;flex-wrap:wrap;
   font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999);
@@ -824,44 +828,44 @@ window.__ModuleLoader__.load({
 /* The check-in status spans both text rows of its column: a "1/2 个活动已签"
    line would otherwise sit on the probe row while its header sits on the name
    row. */
-.dca-pool-probe-cell{grid-area:checkin;min-width:0;align-self:center;justify-self:start;text-align:left}
-.dca-checkin-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border:1px solid transparent;border-radius:999px;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap}
-.dca-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.3);background:rgba(63,185,80,.08)}
-.dca-checkin-pending,.dca-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b);border-color:rgba(210,153,34,.34);background:rgba(210,153,34,.08)}
-.dca-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b);border-color:rgba(229,83,75,.3);background:rgba(229,83,75,.08)}
-.dca-checkin-none,.dca-checkin-unknown{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
-.dca-pool-probe-main{
+.dcad-pool-probe-cell{grid-area:checkin;min-width:0;align-self:center;justify-self:start;text-align:left}
+.dcad-checkin-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border:1px solid transparent;border-radius:999px;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap}
+.dcad-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.3);background:rgba(63,185,80,.08)}
+.dcad-checkin-pending,.dcad-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b);border-color:rgba(210,153,34,.34);background:rgba(210,153,34,.08)}
+.dcad-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b);border-color:rgba(229,83,75,.3);background:rgba(229,83,75,.08)}
+.dcad-checkin-none,.dcad-checkin-unknown{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+.dcad-pool-probe-main{
   display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;
   font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999);
   min-width:0;overflow-wrap:anywhere;
 }
-.dca-checkin-details{max-width:100%}
-.dca-checkin-details>summary{display:list-item;cursor:pointer}
-.dca-checkin-details>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-.dca-checkin-details-body{max-width:260px;font-size:11px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;margin-top:6px;color:var(--dsw-alias-label-secondary,#b6b8be)}
-.dca-pool-credits-row{
+.dcad-checkin-details{max-width:100%}
+.dcad-checkin-details>summary{display:list-item;cursor:pointer}
+.dcad-checkin-details>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dcad-checkin-details-body{max-width:260px;font-size:11px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;margin-top:6px;color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-pool-credits-row{
   grid-area:credits;align-self:center;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 6px;
   justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
   display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;
   justify-content:flex-end;gap:2px 6px;min-width:0;
   justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
 }
-.dca-pool-credit-label{font-size:12px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
+.dcad-pool-credit-label{font-size:12px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
 /* The chip gets its own line rather than sharing the amount's, so the figures
    stay flush right. */
-.dca-pool-credits-row .dca-tag-row{
+.dcad-pool-credits-row .dcad-tag-row{
   /* Forced onto its own line: flex-wrap alone only wraps when the row is full,
      and a short balance left the chip sitting beside it, which moved the number
      off the header's edge. */
   flex:0 0 100%;display:flex;justify-content:flex-end;margin-top:2px;
 }
 /* A small state chip on the name line, and a filled pill for "current". */
-.dca-pool-tag{
+.dcad-pool-tag{
   flex:none;padding:1px 7px;border-radius:6px;
   background:var(--dsw-alias-bg-layer-3,#2a2c33);
   font-size:10px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999);
 }
-.dca-badge{
+.dcad-badge{
   flex:none;padding:2px 9px;border-radius:999px;
   font-size:12px;line-height:18px;font-weight:500;
   color:var(--dsw-alias-brand-primary,#5686fe);
@@ -876,46 +880,46 @@ window.__ModuleLoader__.load({
 /* The file input is visually hidden, not display:none: a display:none input
    cannot be opened by script in every engine, and this one is clicked by the
    button above it. */
-.dca-file-input{
+.dcad-file-input{
   position:absolute;width:1px;height:1px;padding:0;margin:-1px;
   overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
 }
-.dca-transfer-dialog{
+.dcad-transfer-dialog{
   margin-top:8px;padding:10px 12px;
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
   border-radius:10px;background:var(--dsw-alias-bg-secondary,transparent);
 }
-.dca-transfer-list{
+.dcad-transfer-list{
   list-style:none;margin:0 0 8px;padding:0;
   max-height:180px;overflow-y:auto;
 }
-.dca-transfer-list li{
+.dcad-transfer-list li{
   font-size:12px;color:var(--dsw-alias-label-primary,#e8e9ed);
   padding:2px 0;overflow-wrap:anywhere;
 }
-.dca-transfer-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.dcad-transfer-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 /* ---- model rows -------------------------------------------------------
    Line one: enable box, name, ratio on the left; image/thinking flags on
    the right. Line two: facts, indented to the name (22px = the box plus its
    8px gap) so the two lines read as one block. */
-.dca-model-head{
+.dcad-model-head{
   display:flex;align-items:center;justify-content:space-between;
   flex-wrap:wrap;gap:12px;row-gap:8px;min-width:0;
 }
-.dca-model-controls{
+.dcad-model-controls{
   display:flex;align-items:center;flex-wrap:wrap;
   gap:8px;row-gap:6px;min-width:0;flex:none;margin-inline-start:auto;
 }
-.dca-model-details{
+.dcad-model-details{
   display:flex;align-items:center;justify-content:space-between;
   gap:12px;min-width:0;padding-inline-start:22px;
 }
-.dca-model-check{
+.dcad-model-check{
   margin:0;flex:none;width:16px;height:16px;
   accent-color:var(--dsw-alias-brand-primary,#5686fe);
 }
-.dca-model-ratio{color:var(--dsw-alias-label-tertiary,#999);font-size:11px;font-weight:400;line-height:16px;flex:none}
-.dca-model-flag{
+.dcad-model-ratio{color:var(--dsw-alias-label-tertiary,#999);font-size:11px;font-weight:400;line-height:16px;flex:none}
+.dcad-model-flag{
   display:inline-flex;align-items:center;gap:5px;flex:none;
   font-size:11px;line-height:16px;
   color:var(--dsw-alias-label-secondary,#c6c9d0);
@@ -923,27 +927,27 @@ window.__ModuleLoader__.load({
   border-radius:6px;background:var(--dsw-alias-bg-layer-1,#1c1d21);
   cursor:pointer;transition:border-color .15s,background .15s;
 }
-.dca-model-flag:hover:not(:has(input:disabled)){
+.dcad-model-flag:hover:not(:has(input:disabled)){
   border-color:var(--dsw-alias-label-dimmed,#777);
 }
-.dca-model-flag input[type="checkbox"]{
+.dcad-model-flag input[type="checkbox"]{
   margin:0;width:13px;height:13px;flex:none;
   accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer;
 }
-.dca-model-flag input[type="checkbox"]:disabled{cursor:default;opacity:.6}
-.dca-model-flag-on{
+.dcad-model-flag input[type="checkbox"]:disabled{cursor:default;opacity:.6}
+.dcad-model-flag-on{
   background:rgba(86,134,254,.08);
   color:var(--dsw-alias-brand-primary,#5686fe);
 }
-.dca-card-plain{border-color:transparent;background:transparent;padding:0}
-.dca-card-title{margin:0;font-size:13px;font-weight:600;line-height:20px}
-.dca-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-fields{display:flex;gap:8px;flex-wrap:wrap}
+.dcad-card-plain{border-color:transparent;background:transparent;padding:0}
+.dcad-card-title{margin:0;font-size:13px;font-weight:600;line-height:20px}
+.dcad-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-fields{display:flex;gap:8px;flex-wrap:wrap}
 /* Every field grows equally and may shrink: a fixed 220px basis forced the row to
    wrap on a narrow card even when the inputs would have fitted. */
-.dca-fields .dca-input{flex:1 1 160px;min-width:120px}
-.dca-label{font-size:12px;color:var(--dsw-alias-label-tertiary,#999);line-height:18px}
-.dca-input{
+.dcad-fields .dcad-input{flex:1 1 160px;min-width:120px}
+.dcad-label{font-size:12px;color:var(--dsw-alias-label-tertiary,#999);line-height:18px}
+.dcad-input{
   box-sizing:border-box;width:100%;
   font-size:12px;line-height:20px;
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -953,13 +957,13 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-primary,#e8e9ed);
   transition:border-color .15s;
 }
-.dca-input:hover{border-color:var(--dsw-alias-label-dimmed,#777)}
-.dca-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;border-color:var(--dsw-alias-brand-primary,#5686fe)}
+.dcad-input:hover{border-color:var(--dsw-alias-label-dimmed,#777)}
+.dcad-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;border-color:var(--dsw-alias-brand-primary,#5686fe)}
 
 /* ---- buttons -----------------------------------------------------------
    A shared base plus one modifier per weight, so a row of buttons has one
    height, one radius and one transition instead of three copies. */
-.dca-btn{
+.dcad-btn{
   box-sizing:border-box;appearance:none;font:inherit;font-size:12px;line-height:20px;
   padding:5px 14px;border-radius:8px;min-height:32px;font-weight:500;cursor:pointer;
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
@@ -968,10 +972,10 @@ window.__ModuleLoader__.load({
   transition:background .15s,border-color .15s,opacity .15s;
   white-space:nowrap;
 }
-.dca-btn:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
-.dca-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
-.dca-btn:disabled{opacity:.55;cursor:default}
-.dca-btn-primary{
+.dcad-btn:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
+.dcad-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dcad-btn:disabled{opacity:.55;cursor:default}
+.dcad-btn-primary{
   border-color:transparent;
   /* An INVERTED surface, not a brand fill — the reference's primary is
      label-primary on bg-layer-3, two tokens that are opposite by definition in
@@ -980,14 +984,14 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-bg-layer-3,#2a2c33);
   font-weight:600;
 }
-.dca-btn-primary:hover:not(:disabled){opacity:.9}
+.dcad-btn-primary:hover:not(:disabled){opacity:.9}
 /* If a host omits bg-base, the fallback must follow the theme too, or the
    light theme turns this into dark-on-dark. Inert when the token exists. */
 @media (prefers-color-scheme: light){
-  .dca-btn-primary{color:var(--dsw-alias-bg-base,#fff)}
+  .dcad-btn-primary{color:var(--dsw-alias-bg-base,#fff)}
 }
-.dca-btn-quiet{background:transparent;border-color:transparent;color:var(--dsw-alias-label-tertiary,#999)}
-.dca-btn-quiet:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-btn-quiet{background:transparent;border-color:transparent;color:var(--dsw-alias-label-tertiary,#999)}
+.dcad-btn-quiet:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
 
 /* ---- tabs -------------------------------------------------------------
    A TABS STRIP pinned above scrolling content, matched to the reference: 7px
@@ -997,13 +1001,13 @@ window.__ModuleLoader__.load({
    load-bearing — without it rows slide under the strip and show through the
    gaps between labels. (An earlier revision drew card-shaped cells here; the
    reference does not, and at four sections the cards read as buttons.) */
-.dca-tabs{
+.dcad-tabs{
   position:sticky;top:-1px;z-index:2;
   display:flex;align-items:stretch;gap:2px;margin:0;max-width:100%;overflow-x:auto;
   border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
   background:var(--dsw-alias-bg-layer-1,#17181b);
 }
-.dca-tab{
+.dcad-tab{
   appearance:none;font:inherit;cursor:pointer;border:0;background:transparent;
   padding:7px 11px;margin-bottom:-1px;
   border-bottom:2px solid transparent;
@@ -1011,17 +1015,17 @@ window.__ModuleLoader__.load({
   font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;
   transition:color .15s,border-color .15s;
 }
-.dca-tab:hover:not(.dca-tab-on){color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
-.dca-tab-on{
+.dcad-tab:hover:not(.dcad-tab-on){color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dcad-tab-on{
   color:var(--dsw-alias-label-primary,#e6e6e6);
   border-bottom-color:var(--dsw-alias-brand-primary,#5686fe);
 }
-.dca-tab-content{display:inline-flex;align-items:center;gap:10px}
-.dca-tab-icon{display:block;width:18px;height:18px;flex:none;color:currentColor}
-.dca-tab-count{font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}
-.dca-picker-model-label{display:inline-flex;align-items:center;gap:4px;min-width:0}
-.dca-picker-promo{display:inline-flex;align-items:center;flex:none;padding:0 6px;border:1px solid currentColor;border-radius:999px;font-size:10px;line-height:15px;white-space:nowrap}
+.dcad-tab-content{display:inline-flex;align-items:center;gap:10px}
+.dcad-tab-icon{display:block;width:18px;height:18px;flex:none;color:currentColor}
+.dcad-tab-count{font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}
+.dcad-picker-model-label{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.dcad-picker-promo{display:inline-flex;align-items:center;flex:none;padding:0 6px;border:1px solid currentColor;border-radius:999px;font-size:10px;line-height:15px;white-space:nowrap}
 
 /* ---- data table -------------------------------------------------------
    Tabular figures so the multiplier column lines up digit for digit. */
@@ -1030,23 +1034,23 @@ window.__ModuleLoader__.load({
    bg-layer-2, its facts on one 11px meta line, exactly like the reference. */
 /* One bordered box; its first and last rows receive their own corner radii so
    contextual row menus can extend beyond the table without being clipped. */
-.dca-model-page{min-height:100%;padding-bottom:60px;gap:12px}
-.dca-models{
+.dcad-model-page{min-height:100%;padding-bottom:60px;gap:12px}
+.dcad-models{
   display:flex;flex-direction:column;
   border:1px solid var(--dsw-alias-border-l2,#36373b);
   border-radius:10px;overflow:hidden;
 }
-.dca-model{
+.dcad-model{
   box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:7px;
   padding:10px 12px;background:var(--dsw-alias-bg-layer-2,#232529);
   transition:background-color .16s;
 }
-.dca-model + .dca-model{border-top:1px solid var(--dsw-alias-border-l2,#36373b)}
+.dcad-model + .dcad-model{border-top:1px solid var(--dsw-alias-border-l2,#36373b)}
 /* An unticked model stays visible but recedes: it is still a thing you can
    enable, so hiding it would make the catalog feel arbitrary. */
-.dca-model-off{background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+.dcad-model-off{background:var(--dsw-alias-bg-layer-1,#1c1d21)}
 /* The model panel's action bar: always present, disabled when clean. */
-.dca-model-actions{
+.dcad-model-actions{
   display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
   position:sticky;bottom:0;z-index:3;flex-shrink:0;
   gap:12px;row-gap:8px;
@@ -1055,57 +1059,57 @@ window.__ModuleLoader__.load({
   border-top:1px solid var(--dsw-alias-border-l2,#36373b);
   padding:12px 0;
 }
-.dca-model-actions-buttons{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-.dca-dirty{
+.dcad-model-actions-buttons{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.dcad-dirty{
   margin-left:8px;padding:0 6px;border-radius:6px;
   font-size:10px;line-height:16px;font-weight:600;
   color:var(--dsw-alias-state-warn-primary,#e8b34b);
   border:1px solid currentColor;
 }
-.dca-model-controls label{cursor:pointer}
-.dca-model-controls input[type="checkbox"]:disabled{cursor:default}
-.dca-model-name{
+.dcad-model-controls label{cursor:pointer}
+.dcad-model-controls input[type="checkbox"]:disabled{cursor:default}
+.dcad-model-name{
   display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;
   color:var(--dsw-alias-label-primary,#e6e6e6);
   font-size:13px;font-weight:500;line-height:19px;
   min-width:0;
 }
-.dca-model-name b{font-size:13px;font-weight:500;min-width:0;overflow-wrap:anywhere}
-.dca-model-signals{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
-.dca-model-promo{
+.dcad-model-name b{font-size:13px;font-weight:500;min-width:0;overflow-wrap:anywhere}
+.dcad-model-signals{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.dcad-model-promo{
   display:inline-flex;align-items:center;gap:4px;flex:none;
   border:1px solid transparent;border-radius:999px;padding:1px 7px;
   font-size:10px;font-weight:500;line-height:15px;white-space:nowrap;
 }
-.dca-model-promo{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.35);background:rgba(63,185,80,.1)}
-.dca-model-promo-half{color:#ef4444;border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.1)}
-.dca-model-promo-info{color:var(--dsw-alias-brand-primary,#5686fe);border-color:rgba(86,134,254,.35);background:rgba(86,134,254,.1)}
-.dca-model-promo-warning{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:rgba(210,153,34,.38);background:rgba(210,153,34,.1)}
-.dca-model-promo-neutral{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
-.dca-effort{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.dcad-model-promo{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.35);background:rgba(63,185,80,.1)}
+.dcad-model-promo-half{color:#ef4444;border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.1)}
+.dcad-model-promo-info{color:var(--dsw-alias-brand-primary,#5686fe);border-color:rgba(86,134,254,.35);background:rgba(86,134,254,.1)}
+.dcad-model-promo-warning{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:rgba(210,153,34,.38);background:rgba(210,153,34,.1)}
+.dcad-model-promo-neutral{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
+.dcad-effort{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
 /* A quiet pill, not a boxed form control: the row already carries two checkboxes,
    and a third bordered control would make a settings table look like a form. */
-.dca-effort-select{
+.dcad-effort-select{
   font:inherit;font-size:11px;line-height:15px;
   color:var(--dsw-alias-label-secondary,#c6c9d0);
   background:rgba(174,179,187,.11);
   border:1px solid transparent;border-radius:999px;
   padding:1px 6px;cursor:pointer;max-width:180px;
 }
-.dca-effort-select:hover:not(:disabled){border-color:var(--dsw-alias-border-l2,#3a3d45)}
-.dca-effort-select:focus-visible{
+.dcad-effort-select:hover:not(:disabled){border-color:var(--dsw-alias-border-l2,#3a3d45)}
+.dcad-effort-select:focus-visible{
   outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;
 }
-.dca-effort-select:disabled{opacity:.55;cursor:default}
-.dca-model-meta{
+.dcad-effort-select:disabled{opacity:.55;cursor:default}
+.dcad-model-meta{
   display:flex;align-items:center;gap:7px 12px;flex-wrap:wrap;
   color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px;
 }
-.dca-model-meta .dca-num{font-variant-numeric:tabular-nums}
-.dca-model-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;min-width:0;padding-inline-start:22px}
-.dca-model-context{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-model-test{flex:none;white-space:nowrap}
-.dca-model-feedback{margin:0;padding-inline-start:22px;overflow-wrap:anywhere;font-size:12px;line-height:18px}
+.dcad-model-meta .dcad-num{font-variant-numeric:tabular-nums}
+.dcad-model-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;min-width:0;padding-inline-start:22px}
+.dcad-model-context{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-model-test{flex:none;white-space:nowrap}
+.dcad-model-feedback{margin:0;padding-inline-start:22px;overflow-wrap:anywhere;font-size:12px;line-height:18px}
 
 /* ---- pills, key/value, messages --------------------------------------- */
 
@@ -1113,27 +1117,27 @@ window.__ModuleLoader__.load({
    actually read, so a bug report can quote a line instead of paraphrasing the
    UI. No control lives here on purpose — a diagnostics panel that can change
    settings is a settings panel with a worse name. */
-.dca-diag{
+.dcad-diag{
   display:flex;flex-direction:column;
   border:1px solid var(--dsw-alias-border-l2,#36373b);
   border-radius:10px;overflow:hidden;
   background:var(--dsw-alias-bg-layer-2,#232529);
 }
-.dca-diag-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:8px 12px}
-.dca-diag-row + .dca-diag-row{border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24))}
-.dca-diag-label{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
-.dca-diag-value{
+.dcad-diag-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:8px 12px}
+.dcad-diag-row + .dcad-diag-row{border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24))}
+.dcad-diag-label{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dcad-diag-value{
   min-width:0;color:var(--dsw-alias-label-primary,#e6e6e6);
   font-size:12px;line-height:18px;text-align:right;overflow-wrap:anywhere;
 }
-.dca-diag-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.dca-diag-bad{color:var(--dsw-alias-state-warn-primary,#e8b34b)}
-.dca-diag-hint{margin:10px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
-.dca-msg{font-size:12px;line-height:18px;margin:0;white-space:pre-wrap}
-.dca-msg-error{color:var(--dsw-alias-state-error-primary,#e5534b)}
-.dca-msg-ok{color:var(--dsw-alias-state-success-primary,#3fb950)}
-.dca-msg-warn{color:var(--dsw-alias-state-warn-primary,#d29922)}
-.dca-pre{
+.dcad-diag-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.dcad-diag-bad{color:var(--dsw-alias-state-warn-primary,#e8b34b)}
+.dcad-diag-hint{margin:10px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
+.dcad-msg{font-size:12px;line-height:18px;margin:0;white-space:pre-wrap}
+.dcad-msg-error{color:var(--dsw-alias-state-error-primary,#e5534b)}
+.dcad-msg-ok{color:var(--dsw-alias-state-success-primary,#3fb950)}
+.dcad-msg-warn{color:var(--dsw-alias-state-warn-primary,#d29922)}
+.dcad-pre{
   margin:0;padding:10px;border-radius:8px;
   background:var(--dsw-alias-bg-base,#121317);
   border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
@@ -1146,16 +1150,16 @@ window.__ModuleLoader__.load({
    A table of accounts, styled like the settings tables around it: one row per
    account, aligned columns, the current one marked rather than reordered.
    Every row is the same height so the check-in buttons line up. */
-.dca-pool{display:flex;flex-direction:column;gap:12px;margin:0;padding:0 0 4px}
+.dcad-pool{display:flex;flex-direction:column;gap:12px;margin:0;padding:0 0 4px}
 /* Rows carry their own labels: identity and credits first, then health,
    check-in and actions, matching WorkBuddy's account module. */
-.dca-pool-table{
+.dcad-pool-table{
   box-sizing:border-box;
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
   border-radius:12px;
   background:var(--dsw-alias-bg-layer-2,#24262c);
 }
-.dca-pool-row{
+.dcad-pool-row{
   display:grid;
   grid-template-columns:minmax(0,1fr) minmax(0,auto) 160px;
   grid-template-areas:
@@ -1166,23 +1170,23 @@ window.__ModuleLoader__.load({
   border-top:1px solid var(--dsw-alias-border-l1,#2c2d31);
   font-size:13px;
 }
-.dca-pool-row:first-of-type{border-top:0}
+.dcad-pool-row:first-of-type{border-top:0}
 /* The serving row, findable at a glance: a left accent bar plus a faint tint.
    The bar is what distinguishes it in a long table — a 7% wash alone reads as
    an alternating-row stripe. */
-.dca-pool-row-current{
+.dcad-pool-row-current{
   /* The ONLY marker for the serving account now: a tint strong enough to read at
      a glance plus the accent bar. A 7% wash alone reads as an alternating-row
      stripe in a long table. */
   background:rgba(86,134,254,.07);
   box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#5686fe);
 }
-.dca-pool-col-account{grid-area:account;min-width:0}
-.dca-pool-col-actions{grid-area:actions;justify-self:end;align-self:center}
+.dcad-pool-col-account{grid-area:account;min-width:0}
+.dcad-pool-col-actions{grid-area:actions;justify-self:end;align-self:center}
 
-.dca-pool-sub{display:block;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
-.dca-pool-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center}
-.dca-btn-xs{
+.dcad-pool-sub{display:block;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
+.dcad-pool-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center}
+.dcad-btn-xs{
   box-sizing:border-box;appearance:none;font:inherit;font-size:12px;line-height:20px;font-weight:500;
   padding:3px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
@@ -1191,92 +1195,92 @@ window.__ModuleLoader__.load({
   transition:background .15s,border-color .15s,opacity .15s;
 }
 /* One height for the small button, whichever spelling is used. The base button
-   sets min-height:32px, so "dca-btn dca-btn-xs" stood 6px taller than a plain
-   dca-btn-xs and a row mixing both looked misaligned. */
-.dca-btn-xs{min-height:26px}
-.dca-btn-xs:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
-.dca-btn-xs:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
-.dca-btn-xs:disabled{opacity:.5;cursor:default}
+   sets min-height:32px, so "dcad-btn dcad-btn-xs" stood 6px taller than a plain
+   dcad-btn-xs and a row mixing both looked misaligned. */
+.dcad-btn-xs{min-height:26px}
+.dcad-btn-xs:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
+.dcad-btn-xs:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dcad-btn-xs:disabled{opacity:.5;cursor:default}
 
-.dca-tag{
+.dcad-tag{
   display:inline-flex;align-items:center;padding:1px 8px;border-radius:var(--dsw-radius-xl,20px);
   font-size:11px;line-height:16px;white-space:nowrap;
   border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
   color:var(--dsw-alias-label-tertiary,#999);
 }
-.dca-tag-ok{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:currentColor}
-.dca-tag-warn{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:currentColor}
+.dcad-tag-ok{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:currentColor}
+.dcad-tag-warn{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:currentColor}
 
 /* Compact controls share the host's colors in either theme. */
-.dca-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dca-search{flex:1 1 200px;min-width:140px}
-.dca-filter-group{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:9px}
-.dca-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-filter[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-1,#17181b)}
-.dca-filter:focus-visible,.dca-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-.dca-sort{width:auto;max-width:100%;min-height:32px;font-family:inherit}
-.dca-catalog-meta{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-model-meta{color:var(--dsw-alias-label-secondary,#b6b8be)}
-.dca-model-off .dca-model-controls,.dca-model-off .dca-effort{color:var(--dsw-alias-label-secondary,#b6b8be)}
-.dca-model-controls input:disabled,.dca-effort-select:disabled,.dca-model-off .dca-model-flag{opacity:.75}
-.dca-save-feedback{display:flex;flex-direction:column;gap:4px;flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
-.dca-save-status{font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-pool-feedback{grid-column:1 / -1;min-width:0;overflow-wrap:anywhere}
-.dca-empty{padding:24px 16px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
-.dca-details > summary{cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0);border-radius:4px}
-.dca-details[open] > summary{margin-bottom:12px}
+.dcad-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-search{flex:1 1 200px;min-width:140px}
+.dcad-filter-group{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:9px}
+.dcad-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-filter[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-1,#17181b)}
+.dcad-filter:focus-visible,.dcad-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dcad-sort{width:auto;max-width:100%;min-height:32px;font-family:inherit}
+.dcad-catalog-meta{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-model-meta{color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-model-off .dcad-model-controls,.dcad-model-off .dcad-effort{color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-model-controls input:disabled,.dcad-effort-select:disabled,.dcad-model-off .dcad-model-flag{opacity:.75}
+.dcad-save-feedback{display:flex;flex-direction:column;gap:4px;flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.dcad-save-status{font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-pool-feedback{grid-column:1 / -1;min-width:0;overflow-wrap:anywhere}
+.dcad-empty{padding:24px 16px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.dcad-details > summary{cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0);border-radius:4px}
+.dcad-details[open] > summary{margin-bottom:12px}
 /* A collapsed <details> still lays out its card padding, so a closed section
    renders as a tall empty box — the collapsed sections at the bottom of the
    account page read as blanks rather than as things you can open. The padding
    belongs to the content, so it is applied only while open. */
-.dca-card.dca-details:not([open]){padding-block:10px}
-.dca-card.dca-details[open]{padding-block:14px}
-.dca-details-body{display:flex;flex-direction:column;gap:12px;min-width:0}
-.dca-add-tools > summary{font-size:13px;font-weight:500;color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-form-field{display:flex;flex-direction:column;gap:5px;flex:1 1 180px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-.dca-form-field .dca-input{width:100%;min-width:0;flex:none}
-.dca-secret-field{display:flex;align-items:center;gap:6px}
-.dca-secret-field .dca-input{flex:1;min-width:0}
-.dca-form{display:flex;flex-direction:column;gap:12px}
-.dca-form .dca-fields{align-items:flex-start}
-.dca-danger{color:var(--dsw-alias-state-error-primary,#ef4444)}
-.dca-pool-row:first-child{border-radius:11px 11px 0 0}
-.dca-pool-row:last-child{border-radius:0 0 11px 11px}
-.dca-current-tag{display:inline-flex;font-size:11px;font-weight:500;color:var(--dsw-alias-brand-primary,#5686fe)}
-.dca-diagnostic-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
-.dca-summary-item{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:5px;min-width:0}
-.dca-summary-item strong{font-size:13px;font-weight:500}
-.dca-summary-item p{overflow-wrap:anywhere}
-.dca-section-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.dca-section-error .dca-msg{flex:1;min-width:0}
-@container dca-settings (max-width:640px){
-  .dca-brand{gap:12px}
-  .dca-brand-main{gap:12px}
-  .dca-brand-icon{width:58px;height:58px;border-radius:13px}
-  .dca-brand-title{font-size:18px}
-  .dca-brand-actions{gap:12px}
-  .dca-model-head{align-items:flex-start;gap:8px}
-  .dca-model-controls{flex:none;margin-inline-start:0;flex-wrap:wrap;gap:6px}
-  .dca-toolbar .dca-search{flex-basis:100%}
-  .dca-pool-col-actions{max-width:100%}
-  .dca-model-actions{gap:8px}
-  .dca-model-actions-buttons{margin-inline-start:auto}
-  .dca-model-meta{gap:4px 10px}
-  .dca-pool-row{
+.dcad-card.dcad-details:not([open]){padding-block:10px}
+.dcad-card.dcad-details[open]{padding-block:14px}
+.dcad-details-body{display:flex;flex-direction:column;gap:12px;min-width:0}
+.dcad-add-tools > summary{font-size:13px;font-weight:500;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-form-field{display:flex;flex-direction:column;gap:5px;flex:1 1 180px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-form-field .dcad-input{width:100%;min-width:0;flex:none}
+.dcad-secret-field{display:flex;align-items:center;gap:6px}
+.dcad-secret-field .dcad-input{flex:1;min-width:0}
+.dcad-form{display:flex;flex-direction:column;gap:12px}
+.dcad-form .dcad-fields{align-items:flex-start}
+.dcad-danger{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dcad-pool-row:first-child{border-radius:11px 11px 0 0}
+.dcad-pool-row:last-child{border-radius:0 0 11px 11px}
+.dcad-current-tag{display:inline-flex;font-size:11px;font-weight:500;color:var(--dsw-alias-brand-primary,#5686fe)}
+.dcad-diagnostic-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
+.dcad-summary-item{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.dcad-summary-item strong{font-size:13px;font-weight:500}
+.dcad-summary-item p{overflow-wrap:anywhere}
+.dcad-section-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dcad-section-error .dcad-msg{flex:1;min-width:0}
+@container dcad-settings (max-width:640px){
+  .dcad-brand{gap:12px}
+  .dcad-brand-main{gap:12px}
+  .dcad-brand-icon{width:58px;height:58px;border-radius:13px}
+  .dcad-brand-title{font-size:18px}
+  .dcad-brand-actions{gap:12px}
+  .dcad-model-head{align-items:flex-start;gap:8px}
+  .dcad-model-controls{flex:none;margin-inline-start:0;flex-wrap:wrap;gap:6px}
+  .dcad-toolbar .dcad-search{flex-basis:100%}
+  .dcad-pool-col-actions{max-width:100%}
+  .dcad-model-actions{gap:8px}
+  .dcad-model-actions-buttons{margin-inline-start:auto}
+  .dcad-model-meta{gap:4px 10px}
+  .dcad-pool-row{
     column-gap:8px;row-gap:3px;padding:9px 12px;
   }
 }
 
-@container dca-settings (max-width:420px){
-  .dca-brand{align-items:flex-start;flex-wrap:wrap}
-  .dca-brand-main{flex:1 1 100%}
-  .dca-brand-actions{margin-inline-start:auto}
-  .dca-brand-title{font-size:18px}
-  .dca-brand-subtitle{font-size:12px}
-  .dca-tab{padding-inline:8px}
-  .dca-tab-content{gap:6px}
-  .dca-tab-icon{width:16px;height:16px}
-  .dca-pool-row{
+@container dcad-settings (max-width:420px){
+  .dcad-brand{align-items:flex-start;flex-wrap:wrap}
+  .dcad-brand-main{flex:1 1 100%}
+  .dcad-brand-actions{margin-inline-start:auto}
+  .dcad-brand-title{font-size:18px}
+  .dcad-brand-subtitle{font-size:12px}
+  .dcad-tab{padding-inline:8px}
+  .dcad-tab-content{gap:6px}
+  .dcad-tab-icon{width:16px;height:16px}
+  .dcad-pool-row{
     grid-template-columns:minmax(0,1fr) minmax(60px,auto);
     grid-template-areas:
       "account credits"
@@ -1284,50 +1288,50 @@ window.__ModuleLoader__.load({
       "checkin actions";
     row-gap:8px;
   }
-  .dca-pool-probe-cell{justify-self:start}
-  .dca-pool-account-row{gap:4px 8px}
-  .dca-model-name{white-space:normal;flex-wrap:wrap;overflow-wrap:anywhere}
-  .dca-model-actions-buttons{width:100%}
-  .dca-form-field{max-width:100%}
+  .dcad-pool-probe-cell{justify-self:start}
+  .dcad-pool-account-row{gap:4px 8px}
+  .dcad-model-name{white-space:normal;flex-wrap:wrap;overflow-wrap:anywhere}
+  .dcad-model-actions-buttons{width:100%}
+  .dcad-form-field{max-width:100%}
 }
-@container dca-settings (max-width:360px){
-  .dca-tab{padding-inline:5px;font-size:12px}
-  .dca-tab-content{gap:4px}
-  .dca-tab-icon{width:14px;height:14px}
+@container dcad-settings (max-width:360px){
+  .dcad-tab{padding-inline:5px;font-size:12px}
+  .dcad-tab-content{gap:4px}
+  .dcad-tab-icon{width:14px;height:14px}
 }
-.dca-credit-status{display:block;flex-basis:100%;font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#d49937)}
-.dca-pop-notice{margin:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dcad-credit-status{display:block;flex-basis:100%;font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dcad-pop-notice{margin:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#d49937)}
 /* The balance is the one number on the row, but at 16px it outranked the
    account name it belongs to and the two read as parallel headings. The
    reference keeps it at the row's own size and leans on weight alone; matching
    that puts the name back in front, which is what the row is about. */
-.dca-account-credits{font-size:14px;font-weight:600;line-height:20px}
-.dca-account-error{max-width:100%;font-size:12px}
-.dca-account-error > summary{color:var(--dsw-alias-state-error-primary,#ef4444)}
-.dca-account-error p{margin:6px 0 0;padding:8px 10px;border-inline-start:2px solid currentColor;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#b6b8be)}
-.dca-capability-filters{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;font-size:12px}
-.dca-capability-filters label{cursor:pointer;min-height:28px}
-.dca-pop-dot-warn{background:var(--dsw-alias-state-warn-primary,#d49937)}
+.dcad-account-credits{font-size:14px;font-weight:600;line-height:20px}
+.dcad-account-error{max-width:100%;font-size:12px}
+.dcad-account-error > summary{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dcad-account-error p{margin:6px 0 0;padding:8px 10px;border-inline-start:2px solid currentColor;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-capability-filters{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;font-size:12px}
+.dcad-capability-filters label{cursor:pointer;min-height:28px}
+.dcad-pop-dot-warn{background:var(--dsw-alias-state-warn-primary,#d49937)}
 
-.dca-feature-stack{display:flex;flex-direction:column;gap:12px;min-width:0;padding-top:12px}
-.dca-subtitle{font-size:13px;font-weight:600;margin:0}
-.dca-health{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary,#b6b8be)}
-.dca-health-bad{color:var(--dsw-alias-state-warn-primary,#d49937)}
-.dca-activity-filters{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
-.dca-activity-filters label{display:flex;align-items:center;gap:8px;font-size:12px}
-.dca-activity-filters .dca-input{width:auto;max-width:100%;font-family:inherit}
-.dca-activity-list{list-style:none;margin:0;padding:0;max-height:560px;overflow:auto}
-.dca-activity-item{padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2,#36373b)}
-.dca-activity-item:last-child{border-bottom:0}
-.dca-activity-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;line-height:20px}
-.dca-activity-time{margin-inline-start:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
-.dca-activity-result{font-size:11px;line-height:16px;color:var(--dsw-alias-state-success-primary,#6fbd88)}
-.dca-activity-result-warning{color:var(--dsw-alias-state-warn-primary,#d49937)}
-.dca-activity-result-error{color:var(--dsw-alias-state-error-primary,#ef4444)}
-.dca-activity-detail{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere}
+.dcad-feature-stack{display:flex;flex-direction:column;gap:12px;min-width:0;padding-top:12px}
+.dcad-subtitle{font-size:13px;font-weight:600;margin:0}
+.dcad-health{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-health-bad{color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dcad-activity-filters{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.dcad-activity-filters label{display:flex;align-items:center;gap:8px;font-size:12px}
+.dcad-activity-filters .dcad-input{width:auto;max-width:100%;font-family:inherit}
+.dcad-activity-list{list-style:none;margin:0;padding:0;max-height:560px;overflow:auto}
+.dcad-activity-item{padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2,#36373b)}
+.dcad-activity-item:last-child{border-bottom:0}
+.dcad-activity-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;line-height:20px}
+.dcad-activity-time{margin-inline-start:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
+.dcad-activity-result{font-size:11px;line-height:16px;color:var(--dsw-alias-state-success-primary,#6fbd88)}
+.dcad-activity-result-warning{color:var(--dsw-alias-state-warn-primary,#d49937)}
+.dcad-activity-result-error{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dcad-activity-detail{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere}
 
 @media(prefers-reduced-motion:reduce){
-  .dca-page *,.dca-pop *{animation:none!important;transition:none!important}
+  .dcad-page *,.dcad-pop *{animation:none!important;transition:none!important}
 }
 
 /* ---- composer pill ----------------------------------------------------
@@ -1338,21 +1342,23 @@ window.__ModuleLoader__.load({
    without a positioned owner here it anchors to the nearest positioned ancestor
    — the composer card — so it appeared at the card's far-left edge rather than
    above the trigger the user just clicked. */
-.dca-chip{position:relative;display:inline-flex;align-items:center;min-width:0}
-.dca-chip-trigger{
+.dcad-chip{position:relative;display:inline-flex;align-items:center;min-width:0}
+.dcad-chip-trigger{
   appearance:none;display:inline-flex;align-items:center;align-self:stretch;gap:5px;
   padding:2px 6px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;
   font-family:inherit;font-size:12px;line-height:18px;
   color:var(--dsw-alias-label-tertiary,#999);
   white-space:nowrap;cursor:pointer;font-variant-numeric:tabular-nums;
 }
-.dca-chip-trigger:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}
-.dca-chip-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
-.dca-chip-trigger-on{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-chip-mark{opacity:.75;font-size:11px}
-/* Anchored to .dca-chip. Right-aligned rather than left so a trigger sitting at
+.dcad-chip-trigger:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}
+.dcad-chip-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dcad-chip-trigger-on{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-chip-mark{opacity:.75;font-size:11px}
+.dcad-migration{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.dcad-migration-error{font-size:12px;color:var(--dsw-alias-state-error-primary,#e5534b);overflow-wrap:anywhere}
+/* Anchored to .dcad-chip. Right-aligned rather than left so a trigger sitting at
    the right edge of the composer does not push the panel off-screen. */
-.dca-pop{
+.dcad-pop{
   position:absolute;bottom:calc(100% + 8px);right:0;z-index:20;
   box-sizing:border-box;width:360px;max-width:calc(100vw - 32px);max-height:min(480px,70vh);overflow:auto;
   padding:16px;border-radius:12px;
@@ -1370,43 +1376,43 @@ window.__ModuleLoader__.load({
   display:flex;flex-direction:column;gap:0;
   font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary,#e6e6e6);
 }
-.dca-pop-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-.dca-pop-title{
+.dcad-pop-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.dcad-pop-title{
   margin:0;min-width:0;font-size:16px;line-height:22px;font-weight:600;
   color:var(--dsw-alias-label-primary,#e6e6e6);
 }
-.dca-pop-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex:none}
-.dca-pop-refresh,.dca-pop-settings{
+.dcad-pop-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex:none}
+.dcad-pop-refresh,.dcad-pop-settings{
   appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;
   min-height:28px;padding:4px;border:0;border-radius:6px;background:transparent;
   color:var(--dsw-alias-label-secondary,#b6b8be);
   font:inherit;font-size:12px;line-height:20px;white-space:nowrap;cursor:pointer;
   transition:background-color .12s ease,color .12s ease;
 }
-.dca-pop-refresh:hover:not(:disabled),.dca-pop-settings:hover{
+.dcad-pop-refresh:hover:not(:disabled),.dcad-pop-settings:hover{
   background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.10));
   color:var(--dsw-alias-label-primary,#e6e6e6);
 }
-.dca-pop-refresh:focus-visible,.dca-pop-settings:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-.dca-pop-refresh:disabled{cursor:default;opacity:.6}
-.dca-pop-refresh-icon,.dca-pop-settings-icon{flex:none;width:14px;height:14px}
-.dca-pop-refresh-icon-spin{animation:dca-spin .9s linear infinite}
-@keyframes dca-spin{to{transform:rotate(360deg)}}
-.dca-pop-settings{color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-pop-refresh:focus-visible,.dcad-pop-settings:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dcad-pop-refresh:disabled{cursor:default;opacity:.6}
+.dcad-pop-refresh-icon,.dcad-pop-settings-icon{flex:none;width:14px;height:14px}
+.dcad-pop-refresh-icon-spin{animation:dcad-spin .9s linear infinite}
+@keyframes dcad-spin{to{transform:rotate(360deg)}}
+.dcad-pop-settings{color:var(--dsw-alias-label-primary,#e6e6e6)}
 /* A real table so every balance lands in one right-aligned column. */
-.dca-pop-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:20px}
-.dca-pop-table thead th{
+.dcad-pop-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:20px}
+.dcad-pop-table thead th{
   padding:0 0 6px;font-weight:500;text-align:left;font-size:12px;line-height:18px;
   color:var(--dsw-alias-label-secondary,#b6b8be);
   border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);
 }
-.dca-pop-table thead th.dca-pop-num{text-align:right}
-.dca-pop-table tbody td{padding:10px 0;vertical-align:top}
-.dca-pop-num{width:43%;text-align:right;font-variant-numeric:tabular-nums}
-.dca-pop-balance{display:block;font-size:14px;line-height:20px;font-weight:400;overflow-wrap:anywhere}
+.dcad-pop-table thead th.dcad-pop-num{text-align:right}
+.dcad-pop-table tbody td{padding:10px 0;vertical-align:top}
+.dcad-pop-num{width:43%;text-align:right;font-variant-numeric:tabular-nums}
+.dcad-pop-balance{display:block;font-size:14px;line-height:20px;font-weight:400;overflow-wrap:anywhere}
 /* The row body is a button so switching accounts is one click, but it must read
    as a row: no border, no fill at rest, the whole cell as the target. */
-.dca-pop-switch{
+.dcad-pop-switch{
   appearance:none;display:flex;align-items:flex-start;gap:8px;width:100%;box-sizing:border-box;
   /* Negative inline margin so the hover fill reaches the panel's edge while the
      text stays aligned with the header above it — the padding does the inset. */
@@ -1417,40 +1423,40 @@ window.__ModuleLoader__.load({
 }
 /* Hover belongs to the SWITCH, not the row: the credits cell is not clickable, so
    lighting it up would promise an action it cannot perform. */
-.dca-pop-switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}
-.dca-pop-switch:active:not(:disabled){background:var(--dsw-alias-interactive-bg-pressed,rgba(127,127,127,.20))}
+.dcad-pop-switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}
+.dcad-pop-switch:active:not(:disabled){background:var(--dsw-alias-interactive-bg-pressed,rgba(127,127,127,.20))}
 /* Keyboard gets the same affordance as the pointer, plus an outline: tabbing to a
    row must show which one is about to be switched. */
-.dca-pop-switch:focus-visible{
+.dcad-pop-switch:focus-visible{
   outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:-1px;
   background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));
 }
-.dca-pop-switch:disabled{cursor:default}
+.dcad-pop-switch:disabled{cursor:default}
 /* The serving row is already in use, so it is the one row that must NOT look
    clickable: it keeps the underline-free quiet treatment. */
-.dca-pop-row-current .dca-pop-name{font-weight:600}
-.dca-pop-dot{flex:none;width:6px;height:6px;border-radius:50%;margin-top:7px}
-.dca-pop-dot-ok{background:var(--dsw-alias-state-success-primary,#22a06b)}
-.dca-pop-dot-bad{background:var(--dsw-alias-state-error-primary,#ef4444)}
-.dca-pop-who{display:flex;flex-direction:column;min-width:0}
-.dca-pop-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.dcad-pop-row-current .dcad-pop-name{font-weight:600}
+.dcad-pop-dot{flex:none;width:6px;height:6px;border-radius:50%;margin-top:7px}
+.dcad-pop-dot-ok{background:var(--dsw-alias-state-success-primary,#22a06b)}
+.dcad-pop-dot-bad{background:var(--dsw-alias-state-error-primary,#ef4444)}
+.dcad-pop-who{display:flex;flex-direction:column;min-width:0}
+.dcad-pop-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 /* Keep state details under the name so long reasons can wrap independently. */
-.dca-pop-mark{display:flex;flex-direction:column;gap:2px;margin-top:2px;font-size:11px;line-height:16px}
-.dca-pop-mark-current{color:var(--dsw-alias-state-success-primary,#22a06b)}
-.dca-pop-mark-reason{color:var(--dsw-alias-state-warn-primary,#f59e0b);min-width:0;overflow-wrap:anywhere}
+.dcad-pop-mark{display:flex;flex-direction:column;gap:2px;margin-top:2px;font-size:11px;line-height:16px}
+.dcad-pop-mark-current{color:var(--dsw-alias-state-success-primary,#22a06b)}
+.dcad-pop-mark-reason{color:var(--dsw-alias-state-warn-primary,#f59e0b);min-width:0;overflow-wrap:anywhere}
 /* Keep the expiry detail below the balance, allowing it to wrap on a narrow panel. */
-.dca-pop-soon{
+.dcad-pop-soon{
   display:block;margin-top:2px;overflow-wrap:anywhere;
   font-size:11px;line-height:16px;font-weight:400;
   color:var(--dsw-alias-state-warn-primary,#f59e0b);
 }
-.dca-pop-empty{margin:0;padding:6px 0;color:var(--dsw-alias-label-secondary,#b6b8be);font-size:13px;line-height:20px}
-.dca-pop-meta{display:flex;flex-wrap:wrap;gap:0 5px;margin:8px 0 0;color:var(--dsw-alias-label-secondary,#b6b8be);font-size:11px;line-height:16px}
-.dca-pop-meta time::before{content:'·';margin-inline-end:5px}
-.dca-pop .dca-pop-notice{margin:0 0 8px}
+.dcad-pop-empty{margin:0;padding:6px 0;color:var(--dsw-alias-label-secondary,#b6b8be);font-size:13px;line-height:20px}
+.dcad-pop-meta{display:flex;flex-wrap:wrap;gap:0 5px;margin:8px 0 0;color:var(--dsw-alias-label-secondary,#b6b8be);font-size:11px;line-height:16px}
+.dcad-pop-meta time::before{content:'·';margin-inline-end:5px}
+.dcad-pop .dcad-pop-notice{margin:0 0 8px}
 @media(max-width:480px){
-  .dca-pop{padding:14px}
-  .dca-pop-head{margin-bottom:10px}
+  .dcad-pop{padding:14px}
+  .dcad-pop-head{margin-bottom:10px}
 }
 `;
         /**
@@ -1462,9 +1468,9 @@ window.__ModuleLoader__.load({
          */
         function Pending({ error, onRetry }) {
             if (error) {
-                return h('div', { className: 'dca-card' }, h('p', { className: 'dca-msg dca-msg-error' }, `${t('common.retryHint')}（${error}）`), h('div', { className: 'dca-row' }, h('button', { type: 'button', className: 'dca-btn', onClick: onRetry }, t('common.retry'))));
+                return h('div', { className: 'dcad-card' }, h('p', { className: 'dcad-msg dcad-msg-error' }, `${t('common.retryHint')}（${error}）`), h('div', { className: 'dcad-row' }, h('button', { type: 'button', className: 'dcad-btn', onClick: onRetry }, t('common.retry'))));
             }
-            return h('div', { className: 'dca-card' }, h('p', { className: 'dca-hint' }, t('common.loading')));
+            return h('div', { className: 'dcad-card' }, h('p', { className: 'dcad-hint' }, t('common.loading')));
         }
         /** Share only known diagnostic fields. Error strings and labels can contain secrets or paths. */
         function diagnosticReport(status, account) {
@@ -1505,7 +1511,7 @@ window.__ModuleLoader__.load({
         }
         /** A small labelled value row. */
         function KV({ name, children }) {
-            return h(React.Fragment, null, h('span', { className: 'dca-diag-label' }, name), h('span', { className: 'dca-diag-value' }, children));
+            return h(React.Fragment, null, h('span', { className: 'dcad-diag-label' }, name), h('span', { className: 'dcad-diag-value' }, children));
         }
         /**
          * Add one account, import many, and export the pool.
@@ -1815,41 +1821,41 @@ window.__ModuleLoader__.load({
                     setBusy(null);
                 }
             }, [onChanged, onResult]);
-            return h('div', { className: 'dca-account-tools' }, h('div', { className: 'dca-account-tools-bar' }, h('button', {
-                type: 'button', className: 'dca-btn', disabled: actionBusy,
-                'aria-expanded': expanded, 'aria-controls': 'dca-add-account',
+            return h('div', { className: 'dcad-account-tools' }, h('div', { className: 'dcad-account-tools-bar' }, h('button', {
+                type: 'button', className: 'dcad-btn', disabled: actionBusy,
+                'aria-expanded': expanded, 'aria-controls': 'dcad-add-account',
                 onClick: () => setExpanded((current) => !current),
             }, t('pool.addTitle')), h('button', {
-                type: 'button', className: 'dca-btn', disabled: actionBusy,
+                type: 'button', className: 'dcad-btn', disabled: actionBusy,
                 onClick: () => fileInput.current?.click(),
             }, busy === 'import' ? t('pool.importing') : t('pool.import')), hasAccounts ? h('button', {
-                type: 'button', className: 'dca-btn', onClick: onExport, disabled: actionBusy,
+                type: 'button', className: 'dcad-btn', onClick: onExport, disabled: actionBusy,
                 title: t('pool.exportHint'),
             }, exportBusy ? t('pool.exporting') : t('pool.export')) : null), h('details', {
-                id: 'dca-add-account', className: 'dca-card dca-details dca-add-tools',
+                id: 'dcad-add-account', className: 'dcad-card dcad-details dcad-add-tools',
                 open: expanded, onToggle: (event) => setExpanded(event.currentTarget.open),
-            }, h('summary', null, t('pool.addTitle')), h('div', { className: 'dca-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') }, ...[['keys', 'auth.keys'], ['browser', 'auth.browser']].map(([mode, label]) => h('button', { type: 'button', className: 'dca-btn-xs', 'aria-pressed': authMode === mode, onClick: () => setAuthMode(mode) }, t(label)))), authMode === 'browser' ? h('div', { className: 'dca-auth-pending' }, h('p', { className: 'dca-hint' }, t('auth.hint')), browserAuth.stage !== 'idle' ? h('p', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null, browserAuth.blocked && browserAuth.url ? h('p', { className: 'dca-hint' }, t('auth.blocked')) : null, browserAuth.url ? h('a', { className: 'dca-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null, ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
-                ? h('button', { type: 'button', className: 'dca-btn', onClick: cancelBrowser }, t('auth.cancel'))
-                : h('div', { className: 'dca-auth-actions' }, h('button', { type: 'button', className: 'dca-btn dca-btn-primary', disabled: actionBusy, 'aria-describedby': 'dca-auth-switch-hint', onClick: startBrowser }, t('auth.open'))), h('p', { id: 'dca-auth-switch-hint', className: 'dca-hint' }, t(browserAuth.stage === 'waiting_browser' ? 'auth.switchPendingHint' : 'auth.switchAccountHint')), h('a', { className: 'dca-link', href: 'https://auth.huaweicloud.com/authui/login.html?locale=zh-cn&service=https%3A%2F%2Fwww.huaweicloud.com%2F#/login', target: '_blank', rel: 'noopener noreferrer' }, t('auth.openSignIn'))) : null, authMode === 'keys' && updateTarget ? h('p', { className: 'dca-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, authMode === 'keys' ? h('form', { className: 'dca-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
-                    void add(); } }, h('div', { className: 'dca-fields' }, h('label', { className: 'dca-form-field', htmlFor: 'dca-ak2' }, t('account.ak'), h('input', {
-                ref: akInput, id: 'dca-ak2', className: 'dca-input', value: ak, autoComplete: 'off',
+            }, h('summary', null, t('pool.addTitle')), h('div', { className: 'dcad-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') }, ...[['keys', 'auth.keys'], ['browser', 'auth.browser']].map(([mode, label]) => h('button', { type: 'button', className: 'dcad-btn-xs', 'aria-pressed': authMode === mode, onClick: () => setAuthMode(mode) }, t(label)))), authMode === 'browser' ? h('div', { className: 'dcad-auth-pending' }, h('p', { className: 'dcad-hint' }, t('auth.hint')), browserAuth.stage !== 'idle' ? h('p', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null, browserAuth.blocked && browserAuth.url ? h('p', { className: 'dcad-hint' }, t('auth.blocked')) : null, browserAuth.url ? h('a', { className: 'dcad-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null, ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
+                ? h('button', { type: 'button', className: 'dcad-btn', onClick: cancelBrowser }, t('auth.cancel'))
+                : h('div', { className: 'dcad-auth-actions' }, h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', disabled: actionBusy, 'aria-describedby': 'dcad-auth-switch-hint', onClick: startBrowser }, t('auth.open'))), h('p', { id: 'dcad-auth-switch-hint', className: 'dcad-hint' }, t(browserAuth.stage === 'waiting_browser' ? 'auth.switchPendingHint' : 'auth.switchAccountHint')), h('a', { className: 'dcad-link', href: 'https://auth.huaweicloud.com/authui/login.html?locale=zh-cn&service=https%3A%2F%2Fwww.huaweicloud.com%2F#/login', target: '_blank', rel: 'noopener noreferrer' }, t('auth.openSignIn'))) : null, authMode === 'keys' && updateTarget ? h('p', { className: 'dcad-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, authMode === 'keys' ? h('form', { className: 'dcad-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
+                    void add(); } }, h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field', htmlFor: 'dcad-ak2' }, t('account.ak'), h('input', {
+                ref: akInput, id: 'dcad-ak2', className: 'dcad-input', value: ak, autoComplete: 'off',
                 placeholder: t('account.placeholderAk'), disabled: actionBusy,
                 'aria-label': t('account.ak'), onChange: (event) => setAk(event.target.value),
-            })), h('label', { className: 'dca-form-field', htmlFor: 'dca-sk2' }, t('account.sk'), h('span', { className: 'dca-secret-field' }, h('input', {
-                id: 'dca-sk2', className: 'dca-input', type: showSecret ? 'text' : 'password',
+            })), h('label', { className: 'dcad-form-field', htmlFor: 'dcad-sk2' }, t('account.sk'), h('span', { className: 'dcad-secret-field' }, h('input', {
+                id: 'dcad-sk2', className: 'dcad-input', type: showSecret ? 'text' : 'password',
                 value: sk, autoComplete: 'off', placeholder: t('account.placeholderSk'),
                 disabled: actionBusy, 'aria-label': t('account.sk'),
                 onChange: (event) => setSk(event.target.value),
             }), h('button', {
-                type: 'button', className: 'dca-btn-xs', 'aria-controls': 'dca-sk2',
+                type: 'button', className: 'dcad-btn-xs', 'aria-controls': 'dcad-sk2',
                 'aria-pressed': showSecret, 'aria-label': t(showSecret ? 'pool.hideSecret' : 'pool.showSecret'), disabled: actionBusy,
                 onClick: () => setShowSecret((current) => !current),
-            }, t(showSecret ? 'pool.hideSecret' : 'pool.showSecret'))))), h('div', { className: 'dca-pool-actions-group' }, h('button', {
-                type: 'submit', className: 'dca-btn dca-btn-primary',
+            }, t(showSecret ? 'pool.hideSecret' : 'pool.showSecret'))))), h('div', { className: 'dcad-pool-actions-group' }, h('button', {
+                type: 'submit', className: 'dcad-btn dcad-btn-primary',
                 disabled: actionBusy || !ak.trim() || !sk.trim(),
-            }, busy === 'add' ? t('account.saving') : t('pool.add')))) : null, authMode === 'keys' ? h('details', { className: 'dca-details' }, h('summary', null, t('account.whereToGet')), h('p', { className: 'dca-hint' }, t('account.whereToGetBody'))) : null), h('input', {
+            }, busy === 'add' ? t('account.saving') : t('pool.add')))) : null, authMode === 'keys' ? h('details', { className: 'dcad-details' }, h('summary', null, t('account.whereToGet')), h('p', { className: 'dcad-hint' }, t('account.whereToGetBody'))) : null), h('input', {
                 ref: fileInput, type: 'file', accept: 'application/json,.json,.csv,.txt',
-                className: 'dca-file-input',
+                className: 'dcad-file-input',
                 onChange: (event) => {
                     const file = event.target.files?.[0];
                     event.target.value = '';
@@ -1857,11 +1863,11 @@ window.__ModuleLoader__.load({
                         void readFile(file);
                 },
             }), preview !== null
-                ? h('div', { className: 'dca-transfer-dialog', role: 'dialog', 'aria-label': t('pool.import') }, h('p', { className: 'dca-hint' }, t('pool.previewTotal').replace('{count}', preview.accounts.length)), h('ul', { className: 'dca-transfer-list' }, ...preview.accounts.map((entry) => h('li', { key: entry.index }, entry.label ?? entry.akMasked ?? `#${entry.index}`))), h('div', { className: 'dca-transfer-actions' }, h('button', {
+                ? h('div', { className: 'dcad-transfer-dialog', role: 'dialog', 'aria-label': t('pool.import') }, h('p', { className: 'dcad-hint' }, t('pool.previewTotal').replace('{count}', preview.accounts.length)), h('ul', { className: 'dcad-transfer-list' }, ...preview.accounts.map((entry) => h('li', { key: entry.index }, entry.label ?? entry.akMasked ?? `#${entry.index}`))), h('div', { className: 'dcad-transfer-actions' }, h('button', {
                     type: 'button',
-                    className: 'dca-btn',
+                    className: 'dcad-btn',
                     onClick: () => { setPreview(null); importText.current = ''; },
-                }, t('pool.cancel')), h('button', { type: 'button', className: 'dca-btn dca-btn-primary', onClick: confirmImport, disabled: actionBusy }, busy === 'import'
+                }, t('pool.cancel')), h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', onClick: confirmImport, disabled: actionBusy }, busy === 'import'
                     ? t('pool.importing')
                     : t('pool.importConfirm').replace('{count}', preview.accounts.length))))
                 : null);
@@ -2026,7 +2032,7 @@ window.__ModuleLoader__.load({
                 }
             }
             return h('dialog', {
-                ref: dialog, className: 'dca-account-name-dialog',
+                ref: dialog, className: 'dcad-account-name-dialog',
                 'aria-labelledby': titleId, 'aria-modal': true, 'aria-busy': busy,
                 onCancel: (event) => {
                     event.preventDefault();
@@ -2037,13 +2043,13 @@ window.__ModuleLoader__.load({
                     if (event.key === 'Escape')
                         event.stopPropagation();
                 },
-            }, h('form', { className: 'dca-account-name-form', onSubmit: submit }, h('h3', { id: titleId, className: 'dca-account-name-title' }, t('pool.editName')), h('div', { className: 'dca-account-name-field' }, h('label', { htmlFor: inputId }, t('pool.namePlaceholder')), h('input', {
+            }, h('form', { className: 'dcad-account-name-form', onSubmit: submit }, h('h3', { id: titleId, className: 'dcad-account-name-title' }, t('pool.editName')), h('div', { className: 'dcad-account-name-field' }, h('label', { htmlFor: inputId }, t('pool.namePlaceholder')), h('input', {
                 ref: input, id: inputId, type: 'text', autoFocus: true,
-                className: 'dca-input dca-account-name-input',
+                className: 'dcad-input dcad-account-name-input',
                 value: draftName, placeholder: t('pool.namePlaceholder'),
                 'aria-label': t('pool.namePlaceholder'), disabled: busy,
                 onChange: (event) => { setDraftName(event.target.value); setSubmitted(false); },
-            })), submitted && notice?.kind === 'error' ? h(FeatureNotice, { notice }) : null, h('div', { className: 'dca-account-name-actions' }, h('button', { type: 'button', className: 'dca-btn', disabled: busy, onClick: dismiss }, t('pool.cancelName')), h('button', { type: 'submit', className: 'dca-btn dca-btn-primary', disabled: busy }, busy ? t('pool.savingName') : t('pool.saveName')))));
+            })), submitted && notice?.kind === 'error' ? h(FeatureNotice, { notice }) : null, h('div', { className: 'dcad-account-name-actions' }, h('button', { type: 'button', className: 'dcad-btn', disabled: busy, onClick: dismiss }, t('pool.cancelName')), h('button', { type: 'submit', className: 'dcad-btn dcad-btn-primary', disabled: busy }, busy ? t('pool.savingName') : t('pool.saveName')))));
         }
         /**
          * The account pool.
@@ -2071,53 +2077,53 @@ window.__ModuleLoader__.load({
             const active = accounts.find((account) => account.active || account.id === pool?.activeId);
             const poolMembers = accounts.filter(account => routingPreferences.memberIds.includes(account.id));
             const hasPoolMember = poolMembers.length > 0;
-            return h('div', { className: 'dca-pool' }, h('div', { className: 'dca-pool-card-head' }, h('div', { className: 'dca-pool-head' }, h('h2', { className: 'dca-pool-card-title' }, t('pool.title')), routingPreferences.enabled ? h('span', { className: 'dca-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(poolMembers.length)).replace('{total}', String(accounts.length))) : null), h('div', { className: 'dca-pool-auto-control' }, h('span', null, t('pool.autoSwitch')), h('button', { type: 'button', className: `dca-switch${routingPreferences.enabled ? ' dca-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dca-pool-routing-description dca-pool-routing-hint', disabled: anyBusy || busyId !== null || !accounts.length || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange(routingPreferences.enabled
+            return h('div', { className: 'dcad-pool' }, h('div', { className: 'dcad-pool-card-head' }, h('div', { className: 'dcad-pool-head' }, h('h2', { className: 'dcad-pool-card-title' }, t('pool.title')), routingPreferences.enabled ? h('span', { className: 'dcad-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(poolMembers.length)).replace('{total}', String(accounts.length))) : null), h('div', { className: 'dcad-pool-auto-control' }, h('span', null, t('pool.autoSwitch')), h('button', { type: 'button', className: `dcad-switch${routingPreferences.enabled ? ' dcad-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint', disabled: anyBusy || busyId !== null || !accounts.length || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange(routingPreferences.enabled
                     ? { accountAutoSwitchEnabled: false }
-                    : { accountAutoSwitchEnabled: true, ...(!hasPoolMember ? { accountPoolIds: [(active ?? accounts[0]).id] } : { accountPoolIds: poolMembers.map(account => account.id) }) }) }))), h('p', { id: 'dca-pool-routing-description', className: 'dca-hint' }, t('pool.autoWhat')), h('p', { id: 'dca-pool-routing-hint', className: `dca-hint${routingPreferences.enabled && !hasPoolMember ? ' dca-msg-warn' : ''}`, role: 'status' }, routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !accounts.length ? t('pool.autoNoAccounts') : !routingPreferences.enabled ? t('pool.autoOff') : !hasPoolMember ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')), pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dca-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null, h('div', { className: 'dca-pool-modebar' }, h('div', { className: 'dca-pool-modebar-row' }, h('button', {
+                    : { accountAutoSwitchEnabled: true, ...(!hasPoolMember ? { accountPoolIds: [(active ?? accounts[0]).id] } : { accountPoolIds: poolMembers.map(account => account.id) }) }) }))), h('p', { id: 'dcad-pool-routing-description', className: 'dcad-hint' }, t('pool.autoWhat')), h('p', { id: 'dcad-pool-routing-hint', className: `dcad-hint${routingPreferences.enabled && !hasPoolMember ? ' dcad-msg-warn' : ''}`, role: 'status' }, routingSaving ? t('pool.autoSaving') : pool?.routing?.environmentOverride ? t('pool.autoEnvironment') : !accounts.length ? t('pool.autoNoAccounts') : !routingPreferences.enabled ? t('pool.autoOff') : !hasPoolMember ? t('pool.autoEmpty') : !routingPreferences.memberIds.includes(active?.id) ? t('pool.autoExcluded') : t('pool.autoOn')), pool?.routing?.lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(pool.routing.lastSwitch.reason) ? h('p', { className: 'dcad-hint', role: 'status', title: formatTime(pool.routing.lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', accounts.find(a => a.id === pool.routing.lastSwitch.fromId)?.label ?? t('pool.unknownAccount')).replace('{to}', accounts.find(a => a.id === pool.routing.lastSwitch.toId)?.label ?? t('pool.unknownAccount')).replace('{reason}', t(`pool.reason.${pool.routing.lastSwitch.reason}`))) : null, h('div', { className: 'dcad-pool-modebar' }, h('div', { className: 'dcad-pool-modebar-row' }, h('button', {
                 type: 'button',
-                className: `dca-switch${dailyCheckinEnabled === true ? ' dca-switch-on' : ''}`,
+                className: `dcad-switch${dailyCheckinEnabled === true ? ' dcad-switch-on' : ''}`,
                 role: 'switch',
                 'aria-checked': dailyCheckinEnabled === true,
                 'aria-busy': dailyCheckinSaving,
-                'aria-describedby': 'dca-daily-checkin-hint',
+                'aria-describedby': 'dcad-daily-checkin-hint',
                 disabled: anyBusy || busyId !== null,
                 'aria-label': t('pool.dailyCheckin'),
                 onClick: () => onDailyCheckinChange(dailyCheckinEnabled !== true),
-            }), h('b', { className: 'dca-pool-modebar-label' }, t('pool.dailyCheckin')), dailyCheckinSaving ? h('span', { className: 'dca-pool-modebar-note', role: 'status' }, t('pool.dailyCheckinSaving')) : null), h('p', { id: 'dca-daily-checkin-hint', className: 'dca-pool-modebar-note' }, t('pool.dailyCheckinHint'))), accounts.length > 0 ? h('div', { className: 'dca-pool-toolbar' }, h('button', {
-                type: 'button', className: 'dca-btn dca-btn-xs',
+            }), h('b', { className: 'dcad-pool-modebar-label' }, t('pool.dailyCheckin')), dailyCheckinSaving ? h('span', { className: 'dcad-pool-modebar-note', role: 'status' }, t('pool.dailyCheckinSaving')) : null), h('p', { id: 'dcad-daily-checkin-hint', className: 'dcad-pool-modebar-note' }, t('pool.dailyCheckinHint'))), accounts.length > 0 ? h('div', { className: 'dcad-pool-toolbar' }, h('button', {
+                type: 'button', className: 'dcad-btn dcad-btn-xs',
                 disabled: anyBusy || busyId !== null,
                 onClick: onCheckAll,
             }, busy === 'check-all' ? t('pool.checkAllLoading') : t('pool.checkAll')), h('button', {
-                type: 'button', className: 'dca-btn dca-btn-xs',
+                type: 'button', className: 'dcad-btn dcad-btn-xs',
                 disabled: anyBusy || busyId !== null || !anyClaimable,
                 title: anyClaimable ? t('pool.checkinAllHint') : t('pool.checkinNoneToday'),
                 onClick: onCheckinAll,
             }, busy === 'checkin' ? t('pool.checkinClaiming') : allSigned ? t('pool.allSigned') : t('pool.checkinAll')), onTest ? h('button', {
-                type: 'button', className: 'dca-btn dca-btn-xs',
+                type: 'button', className: 'dcad-btn dcad-btn-xs',
                 onClick: onTest, disabled: anyBusy || busyId !== null,
             }, busy === 'test' ? t('account.testing') : t('account.test')) : null) : null, accounts.length === 0
-                ? h('p', { className: 'dca-hint' }, t('pool.empty'))
-                : h('div', { className: 'dca-pool-table' }, ...accounts.map((account) => {
+                ? h('p', { className: 'dcad-hint' }, t('pool.empty'))
+                : h('div', { className: 'dcad-pool-table' }, ...accounts.map((account) => {
                     const rowBusy = busyId === account.id;
                     const checkin = account.checkin;
                     const checkinState = checkinCellState(checkin, now);
                     const checkinDetail = checkinTitle(checkin, t, now);
-                    const checkinBadge = h('span', { className: `dca-checkin-badge dca-checkin-${checkinState}` }, checkinState === 'done' ? h('span', { 'aria-hidden': true }, '✓') : null, checkinCellText(checkin, t, now));
+                    const checkinBadge = h('span', { className: `dcad-checkin-badge dcad-checkin-${checkinState}` }, checkinState === 'done' ? h('span', { 'aria-hidden': true }, '✓') : null, checkinCellText(checkin, t, now));
                     return h('div', {
                         key: account.id,
-                        className: `dca-pool-row${account.active ? ' dca-pool-row-current' : ''}`,
+                        className: `dcad-pool-row${account.active ? ' dcad-pool-row-current' : ''}`,
                         'aria-busy': rowBusy,
-                    }, h('div', { className: 'dca-pool-col-account' }, h('div', { className: 'dca-pool-account-row' }, routingPreferences.enabled ? h('input', { type: 'checkbox', className: 'dca-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true || (poolMembers.length === 1 && routingPreferences.memberIds.includes(account.id)), 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dca-pool-routing-description dca-pool-routing-hint', onChange: (event) => {
+                    }, h('div', { className: 'dcad-pool-col-account' }, h('div', { className: 'dcad-pool-account-row' }, routingPreferences.enabled ? h('input', { type: 'checkbox', className: 'dcad-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true || (poolMembers.length === 1 && routingPreferences.memberIds.includes(account.id)), 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint', onChange: (event) => {
                             const nextIds = event.target.checked ? [...new Set([...routingPreferences.memberIds, account.id])] : routingPreferences.memberIds.filter(id => id !== account.id);
                             if (!accounts.some(candidate => nextIds.includes(candidate.id)))
                                 return;
                             onRoutingChange({ accountPoolIds: nextIds });
-                        } }) : null, account.active ? h('span', { className: 'dca-current-tag' }, t('pool.current')) : null, h('b', { className: 'dca-pool-account-name' }, account.label), h('button', {
-                        type: 'button', className: 'dca-btn-xs',
+                        } }) : null, account.active ? h('span', { className: 'dcad-current-tag' }, t('pool.current')) : null, h('b', { className: 'dcad-pool-account-name' }, account.label), h('button', {
+                        type: 'button', className: 'dcad-btn-xs',
                         disabled: rowBusy || anyBusy || busyId !== null,
                         'aria-label': `${t('pool.editName')}：${account.label}`,
                         onClick: () => setEditingId(account.id),
-                    }, t('pool.editName')))), h('div', { className: 'dca-pool-probe' }, h('div', { className: `dca-health${account.health?.state && account.health.state !== 'available' ? ' dca-health-bad' : ''}` }, h('span', null, t(`health.${account.health?.state ?? 'unknown'}`)), account.health?.checkedAt ? h('time', {
+                    }, t('pool.editName')))), h('div', { className: 'dcad-pool-probe' }, h('div', { className: `dcad-health${account.health?.state && account.health.state !== 'available' ? ' dcad-health-bad' : ''}` }, h('span', null, t(`health.${account.health?.state ?? 'unknown'}`)), account.health?.checkedAt ? h('time', {
                         dateTime: new Date(account.health.checkedAt).toISOString(),
                         title: `${t('health.checked')} ${formatTime(account.health.checkedAt)}`,
                     }, relativeTime(account.health.checkedAt, now)) : null),
@@ -2129,33 +2135,33 @@ window.__ModuleLoader__.load({
                         ? h('span', null, account.akMasked)
                         : account.accountName && account.accountName !== account.label
                             ? h('span', null, account.accountName)
-                            : null, account.error ? h('details', { className: 'dca-details dca-account-error' }, h('summary', null, t('health.details')), h('p', null, account.error)) : null), h('div', { className: 'dca-pool-credits-row' }, h('span', { className: 'dca-pool-credit-label' }, t('pool.colCredits')), h('span', { className: 'dca-account-credits' }, account.credit ? formatCredits(account.credit.remain) : '—'), h(CreditStatus, { account, now }), account.credit?.plan ? h('span', { className: 'dca-pool-sub' }, account.credit.plan) : null,
+                            : null, account.error ? h('details', { className: 'dcad-details dcad-account-error' }, h('summary', null, t('health.details')), h('p', null, account.error)) : null), h('div', { className: 'dcad-pool-credits-row' }, h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')), h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : '—'), h(CreditStatus, { account, now }), account.credit?.plan ? h('span', { className: 'dcad-pool-sub' }, account.credit.plan) : null,
                     // Warn about credits that lapse. The amount is real; the
                     // deadline is not knowable from this gateway, so the chip
                     // states the amount and never a date it would have to invent.
                     // It sits on its own line so the amount keeps the header's
                     // right edge.
                     account.credit?.expiring > 0
-                        ? h('span', { className: 'dca-tag-row' }, h('span', {
-                            className: 'dca-tag dca-tag-warn',
+                        ? h('span', { className: 'dcad-tag-row' }, h('span', {
+                            className: 'dcad-tag dcad-tag-warn',
                             title: t('pool.expiringHint'),
                         }, t('pool.expiring').replace('{amount}', Number(account.credit.expiring).toLocaleString())))
-                        : null), h('div', { className: 'dca-pool-probe-cell' }, checkinDetail === null
-                        ? h('div', { className: 'dca-pool-probe-main' }, checkinBadge)
-                        : h('details', { className: 'dca-checkin-details' }, h('summary', { className: 'dca-pool-probe-main', title: checkinDetail, 'aria-label': t('pool.checkinDetails').replace('{name}', account.label) }, checkinBadge), h('div', { className: 'dca-checkin-details-body' }, checkinDetail))), h('div', { className: 'dca-pool-col-actions' }, h('div', { className: 'dca-pool-actions' }, account.health?.state === 'credentials' ? h('button', { type: 'button', className: 'dca-btn-xs', disabled: rowBusy || anyBusy || busyId !== null, onClick: () => onUpdateCredentials(account) }, t('health.update')) : null, account.health?.state === 'insufficient' ? h('span', { className: 'dca-hint' }, t('health.switch')) : null, h('button', {
-                        type: 'button', className: 'dca-btn-xs',
+                        : null), h('div', { className: 'dcad-pool-probe-cell' }, checkinDetail === null
+                        ? h('div', { className: 'dcad-pool-probe-main' }, checkinBadge)
+                        : h('details', { className: 'dcad-checkin-details' }, h('summary', { className: 'dcad-pool-probe-main', title: checkinDetail, 'aria-label': t('pool.checkinDetails').replace('{name}', account.label) }, checkinBadge), h('div', { className: 'dcad-checkin-details-body' }, checkinDetail))), h('div', { className: 'dcad-pool-col-actions' }, h('div', { className: 'dcad-pool-actions' }, account.health?.state === 'credentials' ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: rowBusy || anyBusy || busyId !== null, onClick: () => onUpdateCredentials(account) }, t('health.update')) : null, account.health?.state === 'insufficient' ? h('span', { className: 'dcad-hint' }, t('health.switch')) : null, h('button', {
+                        type: 'button', className: 'dcad-btn-xs',
                         disabled: account.id === active?.id || anyBusy || busyId !== null,
                         'aria-busy': rowBusy && rowAction?.kind === 'activate',
                         'aria-label': t('chip.switchTo').replace('{account}', account.label),
                         onClick: () => onActivate(account),
                     }, t('pool.activate')), h('button', {
-                        type: 'button', className: 'dca-btn-xs dca-danger',
+                        type: 'button', className: 'dcad-btn-xs dcad-danger',
                         disabled: rowBusy || anyBusy || busyId !== null,
                         onClick: () => void onRemove(account),
                     }, t('pool.remove')))), rowBusy && rowAction?.kind === 'activate'
-                        ? h('div', { className: 'dca-pool-feedback dca-pool-switching', role: 'status' }, t('pool.switching'))
+                        ? h('div', { className: 'dcad-pool-feedback dcad-pool-switching', role: 'status' }, t('pool.switching'))
                         : rowNotice?.id === account.id
-                            ? h('div', { className: 'dca-pool-feedback' }, h(FeatureNotice, { notice: rowNotice }))
+                            ? h('div', { className: 'dcad-pool-feedback' }, h(FeatureNotice, { notice: rowNotice }))
                             : null);
                 })), editingAccount ? h(AccountNameDialog, {
                 key: editingAccount.id, account: editingAccount,
@@ -2399,11 +2405,11 @@ window.__ModuleLoader__.load({
                 }
             };
             const accounts = pool?.accounts ?? [];
-            return h('div', { className: 'dca-page' },
+            return h('div', { className: 'dcad-page' },
             // One line for every outcome of every action on this tab, announced.
             notice
                 ? h('p', {
-                    className: `dca-msg dca-msg-${notice.kind === 'error' ? 'error' : notice.kind === 'success' ? 'ok' : 'warn'}`,
+                    className: `dcad-msg dcad-msg-${notice.kind === 'error' ? 'error' : notice.kind === 'success' ? 'ok' : 'warn'}`,
                     role: notice.kind === 'error' ? 'alert' : 'status',
                     'aria-live': notice.kind === 'error' ? 'assertive' : 'polite',
                 }, notice.text)
@@ -2438,7 +2444,7 @@ window.__ModuleLoader__.load({
         function FeatureNotice({ notice }) {
             if (!notice)
                 return null;
-            return h('p', { className: `dca-msg dca-msg-${notice.kind === 'error' ? 'error' : 'ok'}`, role: notice.kind === 'error' ? 'alert' : 'status' }, notice.text);
+            return h('p', { className: `dcad-msg dcad-msg-${notice.kind === 'error' ? 'error' : 'ok'}`, role: notice.kind === 'error' ? 'alert' : 'status' }, notice.text);
         }
         // ── models tab ─────────────────────────────────────────────────────────
         /**
@@ -2501,7 +2507,7 @@ window.__ModuleLoader__.load({
                 return null;
             const added = changes.added ?? [], removed = changes.removed ?? [], changed = changes.changed ?? [];
             const value = item => item === null || item === undefined ? '—' : typeof item === 'boolean' ? t(item ? 'changes.yes' : 'changes.no') : Array.isArray(item) ? item.join(' / ') || '—' : String(item);
-            return h('details', { className: 'dca-details dca-catalog-changes' }, h('summary', null, t('changes.title').replace('{added}', String(added.length)).replace('{removed}', String(removed.length)).replace('{changed}', String(changed.length)), changes.at ? ` · ${formatTime(changes.at)}` : ''), h('div', { className: 'dca-details-body' }, h('p', { className: 'dca-hint' }, t('changes.hint')), ...added.map(model => h('p', { key: `add:${model.id}`, className: 'dca-catalog-change' }, `${t('changes.added')} · ${model.name}`)), ...removed.map(model => h('p', { key: `remove:${model.id}`, className: 'dca-catalog-change' }, `${t('changes.removed')} · ${model.name}`)), ...changed.map(model => h('div', { key: `change:${model.id}`, className: 'dca-catalog-change' }, h('b', null, model.name), ...(model.fields ?? []).map(field => h('p', { key: field.field, className: 'dca-hint' }, `${t(`changes.${field.field}`)}：${value(field.before)} → ${value(field.after)}`))))));
+            return h('details', { className: 'dcad-details dcad-catalog-changes' }, h('summary', null, t('changes.title').replace('{added}', String(added.length)).replace('{removed}', String(removed.length)).replace('{changed}', String(changed.length)), changes.at ? ` · ${formatTime(changes.at)}` : ''), h('div', { className: 'dcad-details-body' }, h('p', { className: 'dcad-hint' }, t('changes.hint')), ...added.map(model => h('p', { key: `add:${model.id}`, className: 'dcad-catalog-change' }, `${t('changes.added')} · ${model.name}`)), ...removed.map(model => h('p', { key: `remove:${model.id}`, className: 'dcad-catalog-change' }, `${t('changes.removed')} · ${model.name}`)), ...changed.map(model => h('div', { key: `change:${model.id}`, className: 'dcad-catalog-change' }, h('b', null, model.name), ...(model.fields ?? []).map(field => h('p', { key: field.field, className: 'dcad-hint' }, `${t(`changes.${field.field}`)}：${value(field.before)} → ${value(field.after)}`))))));
         }
         function ModelsTab({ models, onRefresh, onSaved, active }) {
             const [busy, setBusy] = useState(null);
@@ -2717,18 +2723,18 @@ window.__ModuleLoader__.load({
             }, [onRefresh]);
             const source = catalogSourceLabel(models.source);
             const testableModels = list.filter(model => isEnabled(model.id) && (modelContextLimit(model) === null || modelContextLimit(model) >= modelContextMinimum(model)));
-            return h('div', { className: 'dca-page dca-model-page' }, h('div', { className: 'dca-pool-card-head' }, h('div', null, h('h2', { className: 'dca-title' }, t('models.title'), dirty ? h('span', { className: 'dca-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dca-pool-actions-group' }, models.source !== 'gateway' ? h('span', { className: 'dca-pool-tag' }, source) : null, h('button', { type: 'button', className: 'dca-btn', disabled: busy !== null || testableModels.length === 0, title: t('models.testHint'), onClick: () => runTests(testableModels, true) }, t('cap.batch')), h('button', { type: 'button', className: 'dca-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dca-catalog-meta' }, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), h('p', { className: 'dca-hint' }, t('models.saveHint')), batch ? h('div', { className: 'dca-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running }, h('span', { className: 'dca-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`), batch.running ? h('button', { type: 'button', className: 'dca-btn', onClick: stopTests }, t('cap.stop')) : null) : null, h(CatalogChanges, { changes: models.changes }), h('p', { className: 'dca-hint' }, t('models.contextHint')), h('div', { className: 'dca-toolbar' }, h('input', {
-                type: 'search', className: 'dca-input dca-search', value: query,
+            return h('div', { className: 'dcad-page dcad-model-page' }, h('div', { className: 'dcad-pool-card-head' }, h('div', null, h('h2', { className: 'dcad-title' }, t('models.title'), dirty ? h('span', { className: 'dcad-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dcad-pool-actions-group' }, models.source !== 'gateway' ? h('span', { className: 'dcad-pool-tag' }, source) : null, h('button', { type: 'button', className: 'dcad-btn', disabled: busy !== null || testableModels.length === 0, title: t('models.testHint'), onClick: () => runTests(testableModels, true) }, t('cap.batch')), h('button', { type: 'button', className: 'dcad-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dcad-catalog-meta' }, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), h('p', { className: 'dcad-hint' }, t('models.saveHint')), batch ? h('div', { className: 'dcad-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running }, h('span', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`), batch.running ? h('button', { type: 'button', className: 'dcad-btn', onClick: stopTests }, t('cap.stop')) : null) : null, h(CatalogChanges, { changes: models.changes }), h('p', { className: 'dcad-hint' }, t('models.contextHint')), h('div', { className: 'dcad-toolbar' }, h('input', {
+                type: 'search', className: 'dcad-input dcad-search', value: query,
                 placeholder: t('models.search'), 'aria-label': t('models.search'),
                 onChange: (event) => setQuery(event.target.value),
-            }), h('div', { className: 'dca-filter-group', role: 'group', 'aria-label': t('models.title') }, ...[['all', 'models.all'], ['enabled', 'models.enabledOnly']].map(([value, key]) => h('button', { type: 'button', key: value, className: 'dca-filter',
+            }), h('div', { className: 'dcad-filter-group', role: 'group', 'aria-label': t('models.title') }, ...[['all', 'models.all'], ['enabled', 'models.enabledOnly']].map(([value, key]) => h('button', { type: 'button', key: value, className: 'dcad-filter',
                 'aria-pressed': filter === value, onClick: () => setFilter(value),
-            }, t(key)))), h('select', { className: 'dca-input dca-sort', value: sort, 'aria-label': t('models.sort'),
+            }, t(key)))), h('select', { className: 'dcad-input dcad-sort', value: sort, 'aria-label': t('models.sort'),
                 onChange: (event) => setSort(event.target.value),
-            }, ...[['default', 'models.sortDefault'], ['ratio', 'models.sortRatio'], ['name', 'models.sortName']].map(([value, key]) => h('option', { key: value, value }, t(key))))), h('div', { className: 'dca-capability-filters' }, h('label', { className: 'dca-row' }, h('input', { type: 'checkbox', checked: imagesOnly, onChange: (event) => setImagesOnly(event.target.checked) }), t('models.imagesOnly')), h('label', { className: 'dca-row' }, h('input', { type: 'checkbox', checked: reasoningOnly, onChange: (event) => setReasoningOnly(event.target.checked) }), t('models.reasoningOnly'))), h('details', { className: 'dca-details' }, h('summary', null, t('models.about')), h('div', { className: 'dca-details-body' }, h('p', { className: 'dca-hint' }, t('models.hint')), h('p', { className: 'dca-hint' }, t('models.pickerHint')))), models?.error ? h('p', { className: 'dca-msg dca-msg-warn' }, models.error) : null, h('div', { className: 'dca-models' }, list.length === 0
-                ? h('p', { className: 'dca-hint' }, t('models.empty'))
+            }, ...[['default', 'models.sortDefault'], ['ratio', 'models.sortRatio'], ['name', 'models.sortName']].map(([value, key]) => h('option', { key: value, value }, t(key))))), h('div', { className: 'dcad-capability-filters' }, h('label', { className: 'dcad-row' }, h('input', { type: 'checkbox', checked: imagesOnly, onChange: (event) => setImagesOnly(event.target.checked) }), t('models.imagesOnly')), h('label', { className: 'dcad-row' }, h('input', { type: 'checkbox', checked: reasoningOnly, onChange: (event) => setReasoningOnly(event.target.checked) }), t('models.reasoningOnly'))), h('details', { className: 'dcad-details' }, h('summary', null, t('models.about')), h('div', { className: 'dcad-details-body' }, h('p', { className: 'dcad-hint' }, t('models.hint')), h('p', { className: 'dcad-hint' }, t('models.pickerHint')))), models?.error ? h('p', { className: 'dcad-msg dcad-msg-warn' }, models.error) : null, h('div', { className: 'dcad-models' }, list.length === 0
+                ? h('p', { className: 'dcad-hint' }, t('models.empty'))
                 : visibleModels.length === 0
-                    ? h('div', { className: 'dca-empty', role: 'status' }, h('p', { className: 'dca-hint' }, t('models.noMatches')), h('button', { type: 'button', className: 'dca-btn', onClick: () => { setQuery(''); setFilter('all'); setImagesOnly(false); setReasoningOnly(false); } }, t('models.clearFilters')))
+                    ? h('div', { className: 'dcad-empty', role: 'status' }, h('p', { className: 'dcad-hint' }, t('models.noMatches')), h('button', { type: 'button', className: 'dcad-btn', onClick: () => { setQuery(''); setFilter('all'); setImagesOnly(false); setReasoningOnly(false); } }, t('models.clearFilters')))
                     : h(React.Fragment, null, ...visibleModels.map((model) => {
                         const on = isEnabled(model.id);
                         const override = normalizeModelOverride(model, overrides[model.id]);
@@ -2756,72 +2762,72 @@ window.__ModuleLoader__.load({
                             ? t('models.promo.halfPrice')
                             : isChinese() ? promo?.label : (promo?.labelEn || promo?.label);
                         const promoTitle = promo?.tooltip?.[isChinese() ? 'zh' : 'en'] || promo?.tooltip?.zh || promo?.tooltip?.en || promoLabel;
-                        return h('div', { key: model.id, className: `dca-model${on ? '' : ' dca-model-off'}`, 'aria-busy': busy === `test:${model.id}` }, h('div', { className: 'dca-model-head' }, h('div', { className: 'dca-model-name' }, h('input', {
+                        return h('div', { key: model.id, className: `dcad-model${on ? '' : ' dcad-model-off'}`, 'aria-busy': busy === `test:${model.id}` }, h('div', { className: 'dcad-model-head' }, h('div', { className: 'dcad-model-name' }, h('input', {
                             type: 'checkbox',
                             checked: on,
                             'aria-label': model.name,
-                            className: 'dca-model-check',
+                            className: 'dcad-model-check',
                             disabled: busy !== null,
                             onChange: (event) => toggle(model.id, event.target.checked),
                         }), h('b', null, model.name), model.ratio
-                            ? h('span', { className: 'dca-model-ratio' }, `x${String(model.ratio).replace(/x$/i, '')}`)
-                            : null, promo ? h('span', { className: 'dca-model-signals' }, h('span', {
-                            className: `dca-model-promo dca-model-promo-${promoTone}${promoIsHalfPrice ? ' dca-model-promo-half' : ''}`,
+                            ? h('span', { className: 'dcad-model-ratio' }, `x${String(model.ratio).replace(/x$/i, '')}`)
+                            : null, promo ? h('span', { className: 'dcad-model-signals' }, h('span', {
+                            className: `dcad-model-promo dcad-model-promo-${promoTone}${promoIsHalfPrice ? ' dcad-model-promo-half' : ''}`,
                             style: promoColorStyle(promo.color),
                             title: promoTitle,
-                        }, promoLabel)) : null), h('div', { className: 'dca-model-controls' }, h('label', { className: `dca-model-flag${images === true ? ' dca-model-flag-on' : ''}` }, h('input', {
+                        }, promoLabel)) : null), h('div', { className: 'dcad-model-controls' }, h('label', { className: `dcad-model-flag${images === true ? ' dcad-model-flag-on' : ''}` }, h('input', {
                             type: 'checkbox',
                             checked: images === true,
                             disabled: !on || busy !== null,
                             onChange: (event) => setOverride(model.id, { images: event.target.checked }),
                         }), t('models.images')), strengths.length
-                            ? h('label', { className: `dca-model-flag${(override.allowOff ?? model.allowOff) !== false ? ' dca-model-flag-on' : ''}` }, h('input', {
+                            ? h('label', { className: `dcad-model-flag${(override.allowOff ?? model.allowOff) !== false ? ' dcad-model-flag-on' : ''}` }, h('input', {
                                 type: 'checkbox',
                                 checked: (override.allowOff ?? model.allowOff) !== false,
                                 disabled: !on || busy !== null,
                                 onChange: (event) => setOverride(model.id, { allowOff: event.target.checked }),
                             }), t('models.allowOff'))
-                            : null)), h('div', { className: 'dca-model-details' }, h('div', { className: 'dca-model-meta' }, h('span', { className: 'dca-num' }, `${t('models.colContext')} ${formatTokens(model.context)}`), h('span', { className: 'dca-num' }, `${t('models.colOutput')} ${formatTokens(model.maxOutput)}`),
+                            : null)), h('div', { className: 'dcad-model-details' }, h('div', { className: 'dcad-model-meta' }, h('span', { className: 'dcad-num' }, `${t('models.colContext')} ${formatTokens(model.context)}`), h('span', { className: 'dcad-num' }, `${t('models.colOutput')} ${formatTokens(model.maxOutput)}`),
                         // The default thinking level is a CHOICE, not a caption:
                         // a user running a reasoning model wants to decide how
                         // much it thinks before each request, and the picker
                         // cannot express a per-model default on its own.
                         strengths.length
-                            ? h('label', { className: 'dca-effort' }, h('span', null, t('models.effort')), h('select', {
-                                className: 'dca-effort-select',
+                            ? h('label', { className: 'dcad-effort' }, h('span', null, t('models.effort')), h('select', {
+                                className: 'dcad-effort-select',
                                 value: defaultStrength,
                                 disabled: !on || busy !== null,
                                 'aria-label': `${t('models.effort')} — ${model.name}`,
                                 onChange: (event) => setOverride(model.id, { defaultStrength: event.target.value }),
                             }, ...strengths.map((level) => h('option', { key: level, value: level }, effortLabel(level)))))
-                            : null)), h('div', { className: 'dca-model-tools' }, h('label', { className: 'dca-model-context' }, h('span', null, t('models.contextLength')), h('select', {
-                            className: 'dca-effort-select',
+                            : null)), h('div', { className: 'dcad-model-tools' }, h('label', { className: 'dcad-model-context' }, h('span', null, t('models.contextLength')), h('select', {
+                            className: 'dcad-effort-select',
                             value: override.context ?? '',
                             'aria-label': `${t('models.contextLength')} — ${model.name}`,
                             disabled: busy !== null || !contextSupported,
                             onChange: (event) => setOverride(model.id, { context: event.target.value === '' ? null : Number(event.target.value) }),
                         }, h('option', { value: '' }, contextLimit === null ? t('models.contextDefault') : `${t('models.contextDefault')}（${formatTokens(contextLimit)}）`), ...contextOptions.map(([value, label]) => h('option', { key: value, value }, label)))), h('button', {
-                            type: 'button', className: 'dca-btn dca-model-test',
+                            type: 'button', className: 'dcad-btn dcad-model-test',
                             'aria-label': `${t('models.test')} — ${model.name}`,
                             title: t(contextSupported ? 'models.testHint' : 'models.contextUnsupported'),
                             disabled: busy !== null || !contextSupported,
                             onClick: () => runTests([model]),
-                        }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')), busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dca-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null), !contextSupported ? h('p', { className: 'dca-hint' }, t('models.contextUnsupported')) : null, busy === `test:${model.id}` ? h('p', { className: 'dca-model-feedback dca-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
-                            className: `dca-model-feedback dca-msg-${testResult.ok ? 'ok' : 'error'}`,
+                        }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')), busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dcad-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null), !contextSupported ? h('p', { className: 'dcad-hint' }, t('models.contextUnsupported')) : null, busy === `test:${model.id}` ? h('p', { className: 'dcad-model-feedback dcad-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
+                            className: `dcad-model-feedback dcad-msg-${testResult.ok ? 'ok' : 'error'}`,
                             role: testResult.ok ? 'status' : 'alert',
                         }, modelTestSummary(testResult)) : null);
-                    }))), h('p', { className: 'dca-hint' }, t('models.footnote')),
+                    }))), h('p', { className: 'dcad-hint' }, t('models.footnote')),
             // The action bar is ALWAYS present and merely disabled when there is
             // nothing to save. A bar that appears only once something is dirty moves
             // under the pointer exactly when the user is looking for it.
-            h('div', { className: 'dca-model-actions' }, h('div', { className: 'dca-save-feedback' }, h('span', { className: 'dca-save-status', role: 'status', 'aria-live': 'polite' }, busy === 'save' ? t('account.saving') : selectedCount === 0 ? t('models.needOne') : t(dirty ? 'models.unsaved' : 'models.clean')), h(FeatureNotice, { notice })), h('div', { className: 'dca-model-actions-buttons' }, h('button', {
+            h('div', { className: 'dcad-model-actions' }, h('div', { className: 'dcad-save-feedback' }, h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' }, busy === 'save' ? t('account.saving') : selectedCount === 0 ? t('models.needOne') : t(dirty ? 'models.unsaved' : 'models.clean')), h(FeatureNotice, { notice })), h('div', { className: 'dcad-model-actions-buttons' }, h('button', {
                 type: 'button',
-                className: 'dca-btn',
+                className: 'dcad-btn',
                 disabled: !dirty || busy !== null,
                 onClick: discard,
             }, t('models.discard')), h('button', {
                 type: 'button',
-                className: 'dca-btn dca-btn-primary',
+                className: 'dcad-btn dcad-btn-primary',
                 // Never let the last enabled model be removed: an empty picker
                 // has no model to select and no way back from inside the picker.
                 disabled: !dirty || busy !== null || selectedCount === 0,
@@ -2908,10 +2914,10 @@ window.__ModuleLoader__.load({
                     parts.push(t(`health.${details.reason}`));
                 return parts.join(' · ');
             };
-            return h('div', { className: 'dca-page' }, h('div', { className: 'dca-pool-card-head' }, h('h2', { className: 'dca-title' }, t('activity.title')), h('div', { className: 'dca-row' }, h('button', { type: 'button', className: 'dca-btn', disabled: busy !== null, onClick: load }, busy === 'refresh' ? t('common.loading') : t('activity.refresh')), h('button', { type: 'button', className: 'dca-btn dca-danger', disabled: busy !== null || !records?.length, onClick: clear }, busy === 'clear' ? t('common.loading') : t('activity.clear')))), h('p', { className: 'dca-hint' }, t('activity.hint').replace('{limit}', String(limit))), h(FeatureNotice, { notice }), records === null ? h(Pending, { error, onRetry: load }) : h(React.Fragment, null, error ? h('p', { className: 'dca-msg dca-msg-error', role: 'alert' }, error) : null, h('div', { className: 'dca-activity-filters' }, h('label', null, t('activity.category'), h('select', { className: 'dca-input', value: category, onChange: (event) => setCategory(event.target.value) }, ...['all', 'account', 'models', 'checkin', 'system'].map((value) => h('option', { key: value, value }, t(`activity.${value}`))))), h('label', null, t('activity.status'), h('select', { className: 'dca-input', value: result, onChange: (event) => setResult(event.target.value) }, ...['all', 'success', 'warning', 'error'].map((value) => h('option', { key: value, value }, t(`activity.${value}`)))))), h('p', { className: 'dca-hint', role: 'status' }, t('activity.count').replace('{shown}', String(visible.length)).replace('{total}', String(records.length))), visible.length ? h('ol', { className: 'dca-activity-list', 'aria-label': t('activity.title'), 'aria-busy': busy === 'refresh' }, ...visible.map((entry) => {
+            return h('div', { className: 'dcad-page' }, h('div', { className: 'dcad-pool-card-head' }, h('h2', { className: 'dcad-title' }, t('activity.title')), h('div', { className: 'dcad-row' }, h('button', { type: 'button', className: 'dcad-btn', disabled: busy !== null, onClick: load }, busy === 'refresh' ? t('common.loading') : t('activity.refresh')), h('button', { type: 'button', className: 'dcad-btn dcad-danger', disabled: busy !== null || !records?.length, onClick: clear }, busy === 'clear' ? t('common.loading') : t('activity.clear')))), h('p', { className: 'dcad-hint' }, t('activity.hint').replace('{limit}', String(limit))), h(FeatureNotice, { notice }), records === null ? h(Pending, { error, onRetry: load }) : h(React.Fragment, null, error ? h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error) : null, h('div', { className: 'dcad-activity-filters' }, h('label', null, t('activity.category'), h('select', { className: 'dcad-input', value: category, onChange: (event) => setCategory(event.target.value) }, ...['all', 'account', 'models', 'checkin', 'system'].map((value) => h('option', { key: value, value }, t(`activity.${value}`))))), h('label', null, t('activity.status'), h('select', { className: 'dcad-input', value: result, onChange: (event) => setResult(event.target.value) }, ...['all', 'success', 'warning', 'error'].map((value) => h('option', { key: value, value }, t(`activity.${value}`)))))), h('p', { className: 'dcad-hint', role: 'status' }, t('activity.count').replace('{shown}', String(visible.length)).replace('{total}', String(records.length))), visible.length ? h('ol', { className: 'dcad-activity-list', 'aria-label': t('activity.title'), 'aria-busy': busy === 'refresh' }, ...visible.map((entry) => {
                 const detail = detailText(entry.details);
-                return h('li', { key: entry.id, className: 'dca-activity-item' }, h('div', { className: 'dca-activity-head' }, h('strong', null, t(STRINGS[`activity.action.${entry.action}`] ? `activity.action.${entry.action}` : 'activity.unknown')), h('span', { className: `dca-activity-result dca-activity-result-${entry.status}` }, t(`activity.${entry.status}`)), h('time', { className: 'dca-activity-time', dateTime: new Date(entry.at).toISOString() }, formatTime(entry.at))), detail ? h('p', { className: 'dca-activity-detail' }, detail) : null);
-            })) : h('p', { className: 'dca-hint' }, t(records.length ? 'activity.noMatch' : 'activity.empty'))));
+                return h('li', { key: entry.id, className: 'dcad-activity-item' }, h('div', { className: 'dcad-activity-head' }, h('strong', null, t(STRINGS[`activity.action.${entry.action}`] ? `activity.action.${entry.action}` : 'activity.unknown')), h('span', { className: `dcad-activity-result dcad-activity-result-${entry.status}` }, t(`activity.${entry.status}`)), h('time', { className: 'dcad-activity-time', dateTime: new Date(entry.at).toISOString() }, formatTime(entry.at))), detail ? h('p', { className: 'dcad-activity-detail' }, detail) : null);
+            })) : h('p', { className: 'dcad-hint' }, t(records.length ? 'activity.noMatch' : 'activity.empty'))));
         }
         // ── diagnostics tab ────────────────────────────────────────────────────
         function DiagnosticsTab({ status, account, accountError }) {
@@ -2967,7 +2973,7 @@ window.__ModuleLoader__.load({
                     mono: status?.registration?.configSchema === true,
                 },
             ];
-            return h('div', { className: 'dca-page' }, h('div', { className: 'dca-pool-card-head' }, h('h2', { className: 'dca-title' }, t('diag.title')), h('button', { type: 'button', className: 'dca-btn', onClick: copyReport }, t('diag.copy'))), copyNotice ? h('p', { className: `dca-msg dca-msg-${copyNotice.kind === 'error' ? 'error' : 'ok'}`, role: 'status' }, copyNotice.text) : null, h('div', { className: 'dca-diagnostic-summary' }, h('div', { className: 'dca-summary-item' }, h('strong', null, t(status?.credential?.error ? 'diag.credentialIssue' : status?.credential?.configured ? 'diag.configured' : 'diag.notConfigured')), h('p', { className: 'dca-hint' }, status?.credential?.sourceLabel ?? t('account.sourceNone'))), h('div', { className: 'dca-summary-item' }, h('strong', null, t(catalogSummary)), h('p', { className: 'dca-hint' }, `${t('models.count')}：${status?.catalog?.models ?? 0}`), h('p', { className: 'dca-hint' }, `${t('models.refreshedAt')}：${formatTime(status?.catalog?.refreshedAt)}`)), h('div', { className: 'dca-summary-item' }, h('strong', null, t('diag.errors')), h('p', { className: errors.length ? 'dca-hint dca-danger' : 'dca-hint' }, errors.join('；') || t(account || accountError ? 'diag.noErrors' : 'common.loading')))), h('details', { className: 'dca-card dca-details' }, h('summary', null, t('diag.details')), h('div', { className: 'dca-diag' }, ...rows.map((row) => h('div', { key: row.label, className: 'dca-diag-row' }, h('span', { className: 'dca-diag-label' }, row.label), h('span', { className: `dca-diag-value${row.mono ? ' dca-diag-mono' : ''}${row.bad ? ' dca-diag-bad' : ''}` }, row.value))))), h('details', { className: 'dca-card dca-details', open: reportOpen, onToggle: (event) => setReportOpen(event.currentTarget.open) }, h('summary', null, t('diag.reportTitle')), h('p', { className: 'dca-hint' }, t('diag.reportHint')), h('pre', { className: 'dca-pre', tabIndex: 0 }, reportText)));
+            return h('div', { className: 'dcad-page' }, h('div', { className: 'dcad-pool-card-head' }, h('h2', { className: 'dcad-title' }, t('diag.title')), h('button', { type: 'button', className: 'dcad-btn', onClick: copyReport }, t('diag.copy'))), copyNotice ? h('p', { className: `dcad-msg dcad-msg-${copyNotice.kind === 'error' ? 'error' : 'ok'}`, role: 'status' }, copyNotice.text) : null, h('div', { className: 'dcad-diagnostic-summary' }, h('div', { className: 'dcad-summary-item' }, h('strong', null, t(status?.credential?.error ? 'diag.credentialIssue' : status?.credential?.configured ? 'diag.configured' : 'diag.notConfigured')), h('p', { className: 'dcad-hint' }, status?.credential?.sourceLabel ?? t('account.sourceNone'))), h('div', { className: 'dcad-summary-item' }, h('strong', null, t(catalogSummary)), h('p', { className: 'dcad-hint' }, `${t('models.count')}：${status?.catalog?.models ?? 0}`), h('p', { className: 'dcad-hint' }, `${t('models.refreshedAt')}：${formatTime(status?.catalog?.refreshedAt)}`)), h('div', { className: 'dcad-summary-item' }, h('strong', null, t('diag.errors')), h('p', { className: errors.length ? 'dcad-hint dcad-danger' : 'dcad-hint' }, errors.join('；') || t(account || accountError ? 'diag.noErrors' : 'common.loading')))), h('details', { className: 'dcad-card dcad-details' }, h('summary', null, t('diag.details')), h('div', { className: 'dcad-diag' }, ...rows.map((row) => h('div', { key: row.label, className: 'dcad-diag-row' }, h('span', { className: 'dcad-diag-label' }, row.label), h('span', { className: `dcad-diag-value${row.mono ? ' dcad-diag-mono' : ''}${row.bad ? ' dcad-diag-bad' : ''}` }, row.value))))), h('details', { className: 'dcad-card dcad-details', open: reportOpen, onToggle: (event) => setReportOpen(event.currentTarget.open) }, h('summary', null, t('diag.reportTitle')), h('p', { className: 'dcad-hint' }, t('diag.reportHint')), h('pre', { className: 'dcad-pre', tabIndex: 0 }, reportText)));
         }
         // ── the settings nav glyph ────────────────────────────────────────────
         /**
@@ -3014,7 +3020,7 @@ window.__ModuleLoader__.load({
                     h('path', { d: 'M12 8v5m0 3h.01', ...common }),
                 ],
             };
-            return h('svg', { className: 'dca-tab-icon', viewBox: '0 0 24 24', 'aria-hidden': true }, ...(shapes[kind] ?? []));
+            return h('svg', { className: 'dcad-tab-icon', viewBox: '0 0 24 24', 'aria-hidden': true }, ...(shapes[kind] ?? []));
         }
         // ── the settings page ──────────────────────────────────────────────────
         function SettingsPage() {
@@ -3081,7 +3087,7 @@ window.__ModuleLoader__.load({
                 { id: 'activity', count: null, paths: [], content: h(ActivityTab, { active: tab === 'activity' }) },
                 { id: 'diagnostics', count: null, paths: ['/status', '/account'], content: status && h(DiagnosticsTab, { status, account, accountError: errors['/account'] }) },
             ];
-            return h('div', { className: 'dca-page dca-settings' }, h('header', { className: 'dca-brand' }, h('div', { className: 'dca-brand-main' }, h('img', { className: 'dca-brand-icon', src: NAV_ICON, alt: '' }), h('div', { className: 'dca-brand-copy' }, h('h1', { className: 'dca-brand-title' }, t('brand.title')), h('p', { className: 'dca-brand-subtitle' }, t('brand.subtitle')))), h('div', { className: 'dca-brand-actions' }, h('a', { className: 'dca-brand-encourage', href: 'https://github.com/Jensen0925/dsh-codearts-dock', target: '_blank', rel: 'noopener noreferrer' }, t('brand.encourage'), h('span', { className: 'dca-brand-star', 'aria-hidden': true }, '★')), h('span', { className: 'dca-brand-version' }, t('brand.version')))), h('div', { role: 'tablist', className: 'dca-tabs', 'aria-label': t('nav.label') }, ...tabs.map(({ id, count }, index) => h('button', {
+            return h('div', { className: 'dcad-page dcad-settings' }, h('header', { className: 'dcad-brand' }, h('div', { className: 'dcad-brand-main' }, h('img', { className: 'dcad-brand-icon', src: NAV_ICON, alt: '' }), h('div', { className: 'dcad-brand-copy' }, h('h1', { className: 'dcad-brand-title' }, t('brand.title')), h('p', { className: 'dcad-brand-subtitle' }, t('brand.subtitle')))), h('div', { className: 'dcad-brand-actions' }, h('a', { className: 'dcad-brand-encourage', href: 'https://github.com/Jensen0925/dsh-codearts-dock', target: '_blank', rel: 'noopener noreferrer' }, t('brand.encourage'), h('span', { className: 'dcad-brand-star', 'aria-hidden': true }, '★')), h('span', { className: 'dcad-brand-version' }, t('brand.version')))), h('div', { role: 'tablist', className: 'dcad-tabs', 'aria-label': t('nav.label') }, ...tabs.map(({ id, count }, index) => h('button', {
                 key: id,
                 type: 'button',
                 role: 'tab',
@@ -3090,7 +3096,7 @@ window.__ModuleLoader__.load({
                 'aria-selected': tab === id,
                 'aria-controls': `${panelId}-panel-${id}`,
                 tabIndex: tab === id ? 0 : -1,
-                className: `dca-tab${tab === id ? ' dca-tab-on' : ''}`,
+                className: `dcad-tab${tab === id ? ' dcad-tab-on' : ''}`,
                 onClick: () => setTab(id),
                 onKeyDown: (event) => {
                     let nextIndex;
@@ -3114,12 +3120,12 @@ window.__ModuleLoader__.load({
                     setTab(next);
                     tabButtons.current[next]?.focus();
                 },
-            }, h('span', { className: 'dca-tab-content' }, h(SettingsTabIcon, { kind: id }), h('span', null, t(`tab.${id}`)), count !== null ? h('span', { className: 'dca-tab-count' }, String(count)) : null)))),
+            }, h('span', { className: 'dcad-tab-content' }, h(SettingsTabIcon, { kind: id }), h('span', null, t(`tab.${id}`)), count !== null ? h('span', { className: 'dcad-tab-count' }, String(count)) : null)))),
             // Keep the panels mounted so navigation preserves edits and filters.
             ...tabs.map(({ id, paths, content }) => {
                 const error = paths.map((path) => errors[path]).filter(Boolean).join('；');
                 const retry = () => Promise.all(paths.filter((path) => !data[path] || errors[path]).map((path) => loadRoute(path)));
-                return h('div', { key: id, role: 'tabpanel', id: `${panelId}-panel-${id}`, 'aria-labelledby': `${panelId}-tab-${id}`, hidden: tab !== id, tabIndex: 0 }, content ?? h(Pending, { error, onRetry: retry }), content && error ? h('div', { className: 'dca-section-error' }, h('p', { className: 'dca-msg dca-msg-error', role: 'alert' }, error), h('button', { type: 'button', className: 'dca-btn', onClick: retry }, t('common.retry'))) : null);
+                return h('div', { key: id, role: 'tabpanel', id: `${panelId}-panel-${id}`, 'aria-labelledby': `${panelId}-tab-${id}`, hidden: tab !== id, tabIndex: 0 }, content ?? h(Pending, { error, onRetry: retry }), content && error ? h('div', { className: 'dcad-section-error' }, h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error), h('button', { type: 'button', className: 'dcad-btn', onClick: retry }, t('common.retry'))) : null);
             }));
         }
         // ── the composer chip ──────────────────────────────────────────────────
@@ -3167,10 +3173,10 @@ window.__ModuleLoader__.load({
         function dotTone(account) {
             const state = account.health?.state;
             if (state === 'credentials' || state === 'insufficient')
-                return ' dca-pop-dot-bad';
+                return ' dcad-pop-dot-bad';
             if (account.creditStale || account.error || (state && state !== 'available'))
-                return ' dca-pop-dot-warn';
-            return ' dca-pop-dot-ok';
+                return ' dcad-pop-dot-warn';
+            return ' dcad-pop-dot-ok';
         }
         function ComposerChip(props) {
             const [accountInfo, setAccountInfo] = useState(null);
@@ -3183,6 +3189,9 @@ window.__ModuleLoader__.load({
             const [now, setNow] = useState(Date.now());
             const [actionNotice, setActionNotice] = useState(null);
             const [switchingId, setSwitchingId] = useState(null);
+            const [migrationBusy, setMigrationBusy] = useState(false);
+            const [migrationError, setMigrationError] = useState(null);
+            const migrationPending = useRef(false);
             const openSettings = props?.openSettings;
             // Only speak up when this session is actually pointed at a 码道 model.
             // Without this the readout would sit in every session's composer,
@@ -3202,6 +3211,49 @@ window.__ModuleLoader__.load({
             const selected = modelDirectory ? directory?.current : projection?.next ?? projection?.lastUsed;
             const selectedProvider = typeof selected?.provider === 'string' ? selected.provider : undefined;
             const ownsSelection = selectedProvider === PROVIDER_ID;
+            const latestSelection = useRef(selected);
+            latestSelection.current = selected;
+            const canMigrateSelection = selectedProvider === 'codearts' && typeof selected?.model === 'string' && selected.model.length > 0 && typeof props?.selectModel === 'function'
+                && !directory?.pending && directory?.status !== 'selecting';
+            useEffect(() => { setMigrationError(null); }, [selectedProvider, selected?.model, selected?.reasoningEffort]);
+            const migrateSelection = useCallback(async () => {
+                if (!canMigrateSelection || migrationPending.current)
+                    return;
+                const initialDirectory = props.modelDirectory?.getSnapshot();
+                if (initialDirectory?.pending || initialDirectory?.status === 'selecting')
+                    return;
+                const previous = { ...selected };
+                migrationPending.current = true;
+                setMigrationBusy(true);
+                setMigrationError(null);
+                try {
+                    const migration = await getRoute(`/models/migration?model=${encodeURIComponent(previous.model)}`);
+                    // The Host keeps current unchanged while a newer selection is pending.
+                    // A slower catalog check must not submit over that selection either.
+                    const currentDirectory = props.modelDirectory?.getSnapshot();
+                    if (currentDirectory?.pending || currentDirectory?.status === 'selecting')
+                        return;
+                    const current = props.modelDirectory ? currentDirectory?.current : latestSelection.current;
+                    if (!current || current.provider !== previous.provider || current.model !== previous.model || current.reasoningEffort !== previous.reasoningEffort)
+                        return;
+                    if (migration.ok !== true || migration.provider !== PROVIDER_ID)
+                        throw new Error('migration unavailable');
+                    if (migration.available !== true) {
+                        setMigrationError(t('migration.unavailable'));
+                        return;
+                    }
+                    const result = await props.selectModel({ ...previous, provider: PROVIDER_ID });
+                    if (result?.ok === false)
+                        throw new Error('selection rejected');
+                }
+                catch {
+                    setMigrationError(t('migration.failed'));
+                }
+                finally {
+                    migrationPending.current = false;
+                    setMigrationBusy(false);
+                }
+            }, [canMigrateSelection, selected, props?.modelDirectory, props?.selectModel]);
             const load = useCallback(async () => {
                 const sequence = ++loadSequence.current;
                 const [accountR, poolR] = await Promise.allSettled([getRoute('/account'), getRoute('/accounts')]);
@@ -3325,6 +3377,9 @@ window.__ModuleLoader__.load({
             const accounts = accountInfo?.pool?.accounts ?? [];
             const refreshing = busy && switchingId === null;
             const refreshFailed = accountInfo?.accountReadFailed || accountInfo?.poolReadFailed || accountInfo?.creditStale || accounts.some((account) => account.creditStale);
+            if (canMigrateSelection) {
+                return h('div', { className: 'dcad-migration' }, h('button', { type: 'button', className: 'dcad-chip-trigger', title: t('migration.hint'), disabled: migrationBusy, onClick: migrateSelection }, migrationBusy ? t('pool.switching') : t('migration.switch')), migrationError ? h('span', { className: 'dcad-migration-error', role: 'alert' }, migrationError) : null);
+            }
             // Nothing to show until the Host answers, and nothing to show when no
             // credential is configured: an empty pill on every composer would be
             // noise for anyone not using this provider.
@@ -3338,15 +3393,15 @@ window.__ModuleLoader__.load({
             const hasCredential = accountInfo?.ok === true || accountInfo?.source || accountInfo?.account || accountInfo?.stage === 'gateway';
             if (!hasCredential) {
                 const body = [
-                    h('span', { key: 'm', 'aria-hidden': true, className: 'dca-chip-mark' }, '◈'),
+                    h('span', { key: 'm', 'aria-hidden': true, className: 'dcad-chip-mark' }, '◈'),
                     h('span', { key: 'l' }, t('chip.noCredential')),
                 ];
                 // No credential: the pill becomes the way to fix that. The jump is
                 // soft-probed at press time, so it works whenever the settings shell is
                 // present and does nothing when it is not.
-                return h('div', { className: 'dca-chip' }, h('button', {
+                return h('div', { className: 'dcad-chip' }, h('button', {
                     type: 'button',
-                    className: 'dca-chip-trigger',
+                    className: 'dcad-chip-trigger',
                     title: accountInfo?.error ?? t('chip.noCredentialHint'),
                     onClick: openSettings,
                 }, ...body));
@@ -3360,33 +3415,33 @@ window.__ModuleLoader__.load({
             const updatedAt = creditReadings.length
                 ? Math.min(...creditReadings.map((account) => account.creditCheckedAt))
                 : null;
-            return h('div', { ref: container, className: 'dca-chip' }, h('button', {
+            return h('div', { ref: container, className: 'dcad-chip' }, h('button', {
                 type: 'button',
                 title: accountInfo.creditStale ? t('credit.refreshFailed') : t('chip.panelTitle'),
                 'aria-haspopup': 'dialog',
                 'aria-expanded': open,
                 onClick: () => setOpen((value) => !value),
-                // Borderless at rest (see .dca-chip-trigger): this row is a strip of
+                // Borderless at rest (see .dcad-chip-trigger): this row is a strip of
                 // compact controls, and a boxed pill among them reads as a form
                 // field. Hover and focus come from the stylesheet, which inline
                 // styles cannot express.
-                className: `dca-chip-trigger${open ? ' dca-chip-trigger-on' : ''}`,
-            }, h('span', { 'aria-hidden': true, className: 'dca-chip-mark' }, '◈'), h('span', null, label)), open
+                className: `dcad-chip-trigger${open ? ' dcad-chip-trigger-on' : ''}`,
+            }, h('span', { 'aria-hidden': true, className: 'dcad-chip-mark' }, '◈'), h('span', null, label)), open
                 ? h('div', {
                     role: 'dialog',
                     'aria-label': t('chip.panelTitle'),
-                    className: 'dca-pop',
+                    className: 'dcad-pop',
                     ref: panel,
                     style: panelOffset ? { transform: `translateX(${panelOffset}px)` } : undefined,
-                }, h('div', { className: 'dca-pop-head' }, h('h2', { className: 'dca-pop-title' }, t('chip.panelTitle')), h('div', { className: 'dca-pop-actions' }, h('button', {
+                }, h('div', { className: 'dcad-pop-head' }, h('h2', { className: 'dcad-pop-title' }, t('chip.panelTitle')), h('div', { className: 'dcad-pop-actions' }, h('button', {
                     type: 'button',
-                    className: 'dca-pop-refresh',
+                    className: 'dcad-pop-refresh',
                     disabled: busy,
                     title: t('chip.refreshHint'),
                     'aria-label': t('chip.refreshHint'),
                     onClick: refresh,
                 }, h('svg', {
-                    className: `dca-pop-refresh-icon${refreshing ? ' dca-pop-refresh-icon-spin' : ''}`,
+                    className: `dcad-pop-refresh-icon${refreshing ? ' dcad-pop-refresh-icon-spin' : ''}`,
                     viewBox: '0 0 16 16',
                     width: 16,
                     height: 16,
@@ -3406,42 +3461,42 @@ window.__ModuleLoader__.load({
                     strokeLinejoin: 'round',
                 })), refreshFailed ? t('common.retry') : t('chip.refresh')), h('button', {
                     type: 'button',
-                    className: 'dca-pop-settings',
+                    className: 'dcad-pop-settings',
                     onClick: () => {
                         openSettings();
                         setOpen(false);
                     },
-                }, h('svg', { className: 'dca-pop-settings-icon', viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm9.5 3-.6 2.2-2 .9-2-.6-2.4 4.1 1.5 1.6v2l-1.5 1.6 2.4 4.1 2-.6 2 .9.6 2.2h5l.6-2.2 2-.9 2 .6 2.4-4.1-1.5-1.6v-2l1.5-1.6-2.4-4.1-2 .6-2-.9-.6-2.2h-5Z' }), h('circle', { cx: 12, cy: 12.2, r: 3 })), t('chip.settings')))), h(FeatureNotice, { notice: actionNotice }), refreshFailed ? h('p', { className: 'dca-pop-notice', role: 'status' }, accountInfo.credit || accounts.some((account) => account.credit) ? t('credit.refreshFailed') : t('credit.unavailable')) : null, accounts.length === 0 ? h(CreditStatus, { account: accountInfo, now }) : null,
+                }, h('svg', { className: 'dcad-pop-settings-icon', viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm9.5 3-.6 2.2-2 .9-2-.6-2.4 4.1 1.5 1.6v2l-1.5 1.6 2.4 4.1 2-.6 2 .9.6 2.2h5l.6-2.2 2-.9 2 .6 2.4-4.1-1.5-1.6v-2l1.5-1.6-2.4-4.1-2 .6-2-.9-.6-2.2h-5Z' }), h('circle', { cx: 12, cy: 12.2, r: 3 })), t('chip.settings')))), h(FeatureNotice, { notice: actionNotice }), refreshFailed ? h('p', { className: 'dcad-pop-notice', role: 'status' }, accountInfo.credit || accounts.some((account) => account.credit) ? t('credit.refreshFailed') : t('credit.unavailable')) : null, accounts.length === 0 ? h(CreditStatus, { account: accountInfo, now }) : null,
                 // One row per account, in a real table so the balances line up in a
                 // single right-aligned column. The serving account is a row, not a
                 // header: "which account" and "how many credits" are the same fact
                 // about the same thing, and splitting them made the panel read as
                 // two unrelated blocks.
                 accounts.length === 0
-                    ? h('p', { className: 'dca-pop-empty' }, accountInfo.credit ? formatBalance(accountInfo.credit) : t('account.creditUnread'))
-                    : h('table', { className: 'dca-pop-table' }, h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pool.colAccount')), h('th', { scope: 'col', className: 'dca-pop-num' }, t('pool.colCredits')))), h('tbody', null, ...accounts.map((account) => h('tr', {
+                    ? h('p', { className: 'dcad-pop-empty' }, accountInfo.credit ? formatBalance(accountInfo.credit) : t('account.creditUnread'))
+                    : h('table', { className: 'dcad-pop-table' }, h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pool.colAccount')), h('th', { scope: 'col', className: 'dcad-pop-num' }, t('pool.colCredits')))), h('tbody', null, ...accounts.map((account) => h('tr', {
                         key: account.id,
                         // The serving row: bold name, and its switch is
                         // disabled, so it never takes the hover fill either.
-                        className: account.active ? 'dca-pop-row-current' : undefined,
+                        className: account.active ? 'dcad-pop-row-current' : undefined,
                     }, h('td', null, h('button', {
                         type: 'button',
-                        className: 'dca-pop-switch',
+                        className: 'dcad-pop-switch',
                         disabled: busy || account.active,
                         'aria-busy': switchingId === account.id,
                         title: t('chip.switchTo').replace('{account}', account.label),
                         'aria-label': t('chip.switchTo').replace('{account}', account.label),
                         onClick: () => void activateAccount(account),
                     }, h('span', {
-                        className: `dca-pop-dot${dotTone(account)}`,
+                        className: `dcad-pop-dot${dotTone(account)}`,
                         'aria-hidden': 'true',
-                    }), h('span', { className: 'dca-pop-who' }, h('span', { className: 'dca-pop-name', title: account.label }, account.label), switchingId === account.id || account.active || account.error || (account.health?.state && account.health.state !== 'available')
-                        ? h('span', { className: 'dca-pop-mark' }, switchingId === account.id ? h('span', { role: 'status' }, t('pool.switching')) : null, account.active ? h('span', { className: 'dca-pop-mark-current' }, t('chip.current')) : null, account.error || (account.health?.state && account.health.state !== 'available')
-                            ? h('span', { className: 'dca-pop-mark-reason', title: account.error || undefined }, t(`health.${account.health?.state && account.health.state !== 'available' ? account.health.state : 'unknown'}`))
+                    }), h('span', { className: 'dcad-pop-who' }, h('span', { className: 'dcad-pop-name', title: account.label }, account.label), switchingId === account.id || account.active || account.error || (account.health?.state && account.health.state !== 'available')
+                        ? h('span', { className: 'dcad-pop-mark' }, switchingId === account.id ? h('span', { role: 'status' }, t('pool.switching')) : null, account.active ? h('span', { className: 'dcad-pop-mark-current' }, t('chip.current')) : null, account.error || (account.health?.state && account.health.state !== 'available')
+                            ? h('span', { className: 'dcad-pop-mark-reason', title: account.error || undefined }, t(`health.${account.health?.state && account.health.state !== 'available' ? account.health.state : 'unknown'}`))
                             : null)
-                        : null))), h('td', { className: 'dca-pop-num' }, h('span', { className: 'dca-pop-balance' }, account.credit ? formatCredits(account.credit.remain) : '—'), h(CreditStatus, { account, now }), account.credit?.expiring > 0
-                        ? h('span', { className: 'dca-pop-soon' }, t('pool.expiring').replace('{amount}', Number(account.credit.expiring).toLocaleString()))
-                        : null))))), h('p', { className: 'dca-pop-meta' }, h('span', null, t('chip.dataSource')), updatedAt ? h('time', {
+                        : null))), h('td', { className: 'dcad-pop-num' }, h('span', { className: 'dcad-pop-balance' }, account.credit ? formatCredits(account.credit.remain) : '—'), h(CreditStatus, { account, now }), account.credit?.expiring > 0
+                        ? h('span', { className: 'dcad-pop-soon' }, t('pool.expiring').replace('{amount}', Number(account.credit.expiring).toLocaleString()))
+                        : null))))), h('p', { className: 'dcad-pop-meta' }, h('span', null, t('chip.dataSource')), updatedAt ? h('time', {
                     dateTime: new Date(updatedAt).toISOString(),
                     title: `${t('credit.updated')} ${formatTime(updatedAt)}`,
                 }, t('chip.updatedAt').replace('{time}', new Date(updatedAt).toLocaleString(isChinese() ? 'zh-CN' : 'en-GB', {
@@ -3717,10 +3772,14 @@ window.__ModuleLoader__.load({
                 name: 'conversation.input.right',
                 id: 'dsh-codearts-dock-chip',
                 order: 6,
-                inject: (sessionId) => ({
-                    openSettings,
-                    modelDirectory: scope.modelDirectories.directoryFor(sessionId).store,
-                }),
+                inject: (sessionId) => {
+                    const directory = scope.modelDirectories.directoryFor(sessionId);
+                    return {
+                        openSettings,
+                        modelDirectory: directory.store,
+                        selectModel: typeof directory.select === 'function' ? (selection) => directory.select(selection) : undefined,
+                    };
+                },
             }, ComposerChip)));
         }
         exports.name = name;
@@ -3730,6 +3789,7 @@ window.__ModuleLoader__.load({
         // The credit-notification pair, exported so a test can assert the semantics
         // the two slots rely on without depending on how a host mounts them.
         exports.__credits = { onCreditsChanged, creditsChanged };
+        exports.__modelPromoLabel = ModelPromoLabel;
         return module.exports;
     },
 });

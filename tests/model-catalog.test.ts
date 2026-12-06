@@ -6,12 +6,12 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import { Catalog } from '../src/catalog.ts'
 import { diffModels, discoverModels, FALLBACK_MODELS } from '../src/models.ts'
-import { THINKING_VARIANTS_PATH } from '../src/gateway.ts'
+import { TENANT_SETTINGS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 
 const base = { id: 'm1', name: 'Model 1', context: 65536, maxOutput: 32768, supportsImages: true, strengths: ['high'], defaultStrength: 'high' }
 const upstream = { model_id: base.id, model_name: base.name, context_window: base.context, max_tokens: base.maxOutput, supports_images: true }
 const client = (variants: unknown = { variants: { m1: { strengths: ['high'], default_strength: 'high' } } }, models = [upstream]) => ({
-  async getJson() { return { builtinModels: models } },
+  async getJson(path: string) { return path === TENANT_SETTINGS_PATH ? { third_party_model_enabled: false } : { builtinModels: models } },
   async postJson(path: string) {
     if (path !== THINKING_VARIANTS_PATH) return { data: [] }
     if (variants instanceof Error) throw variants
@@ -186,7 +186,7 @@ test('cached catalogs reject incomplete entries and normalize legacy output rese
 test('malformed neighbors cannot discard a valid model and duplicate IDs stay unique', async () => {
   const calls: unknown[] = []
   const result = await discoverModels({
-    async getJson() { return { builtinModels: [null, { model_id: 42 }, upstream, { ...upstream, model_name: 'latest name' }] } },
+    async getJson(path: string) { return path === TENANT_SETTINGS_PATH ? { third_party_model_enabled: false } : { builtinModels: [null, { model_id: 42 }, upstream, { ...upstream, model_name: 'latest name' }] } },
     async postJson(_path: string, body: unknown) { calls.push(body); return { variants: {} } },
   })
   assert.equal(result.source, 'gateway')

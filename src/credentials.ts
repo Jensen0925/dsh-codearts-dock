@@ -27,6 +27,7 @@ import {
   ENV_AK,
   ENV_SK,
   ENV_TOKEN,
+  configCandidates,
   LEGACY_CONFIG_CREDENTIAL_PATH,
   LEGACY_CREDENTIAL_PATH,
 } from './paths.js'
@@ -94,7 +95,7 @@ export class CredentialError extends Error {
  * @returns {StoredKey|null} the parsed key, or null when absent.
  */
 export function readSavedCredentials(path = CREDENTIAL_PATH) {
-  const candidates = [path, LEGACY_CONFIG_CREDENTIAL_PATH, LEGACY_CREDENTIAL_PATH]
+  const candidates = path === CREDENTIAL_PATH ? configCandidates('credentials.json') : [path]
   for (const candidate of [...new Set(candidates)]) {
     if (!existsSync(candidate)) continue
     try {
@@ -105,8 +106,7 @@ export function readSavedCredentials(path = CREDENTIAL_PATH) {
       const key = normaliseKey(parsed)
       if (key) return key
     } catch {
-      // A corrupt file is reported by the settings page, not fatal at load
-      // time: another source may still work.
+      // A corrupt Dock file cannot revive credentials from the original plugin.
     }
   }
   return null
@@ -145,9 +145,7 @@ export function listCandidates(stopAfter?: CredentialCandidate['source']): Crede
   if (stopAfter === 'env') return candidates
 
   // Only the account explicitly selected by the user serves requests.
-  // The path comes from the store itself rather than from CREDENTIAL_PATH: on a
-  // profile that has not saved since the rename it is still the old file, and
-  // naming a file that does not exist sends the user to the wrong place.
+  // The store reports the private Dock snapshot's actual path for diagnostics.
   const located = locateStore()
   const active = activeAccount(located.store)
   if (active) {

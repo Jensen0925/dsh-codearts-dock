@@ -112,4 +112,4 @@ npm trust github dsh-codearts-dock --file release.yml --allow-publish --dry-run 
 
 `main` 分支的每次推送都会跑 `.github/workflows/ci.yml`（冻结依赖安装、类型检查、离线测试、入口与隐私检查、发布元数据和打包清单），它不发布任何东西。
 
-1.1.0 及更早版本的包名是 `dsh-connect-codearts`，配置目录与内部标识也是这个名字。从 1.2.0 起统一为 `dsh-codearts-dock`：配置目录、loader 行 id、HTTP 路由前缀和客户端槽位 id 全部改名，读取侧保留对旧目录与旧设置命名空间的兼容，升级不丢账号和偏好。模型 provider 仍为 `codearts`。不要同时启用新旧两个包——两者会注册同一个 provider 路由。
+1.1.0 及更早版本的包名是 `dsh-connect-codearts`，配置目录与内部标识也是这个名字。从 1.2.0 起统一为 `dsh-codearts-dock`。当前实现进一步使用独立模型 provider `codearts-dock`，配置目录、loader 行 id、HTTP 路由与客户端槽位均归属 Dock，可与使用 `codearts` 的插件并存切换。旧账号、偏好和签到记录只复制一次，旧模型选择通过输入框旁的显式操作迁移；凭证环境变量使用 `CODEARTS_DOCK_*`。账号、凭据、签到和调度各自维护，日常同一账号推荐主用一个插件。发布前按[兼容性说明](compatibility.md)运行双插件联测。

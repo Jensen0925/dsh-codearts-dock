@@ -12,7 +12,7 @@ process.env.APPDATA = scratch
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'legacy')
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'legacy.json')
 const { CredentialProvider } = await import('../src/credentials.ts')
-const { MadaoClient, MODELS_PATH, CREDIT_STATISTICS_PATH } = await import('../src/gateway.ts')
+const { MadaoClient, MODELS_PATH, TENANT_SETTINGS_PATH, CREDIT_STATISTICS_PATH } = await import('../src/gateway.ts')
 const accounts = await import('../src/accounts.ts')
 const { getSts } = await import('../src/sts.ts')
 const resolvedKey = { ak: 'TEST_RUNTIME_AK', sk: 'TEST_RUNTIME_SK', securityToken: 'TEST_RUNTIME_TOKEN' }
@@ -22,6 +22,7 @@ const reads: Array<{ credentials: typeof resolvedKey }> = []
 let credit = 50
 vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async function (this: { credentials: typeof resolvedKey }, path: string) {
   if (path === MODELS_PATH) return { builtinModels: [{ model_id: 'test-runtime-model', model_name: 'Test', context_window: 131072, max_tokens: 32768 }] }
+  if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: false }
   if (path === CREDIT_STATISTICS_PATH) {
     reads.push(this)
     const remain = credit

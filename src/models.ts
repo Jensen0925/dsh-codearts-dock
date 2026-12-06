@@ -1,11 +1,13 @@
 /**
  * Model catalog discovery.
  *
- * The gateway publishes two rosters that have to be merged:
+ * The gateway publishes model and capability rosters that have to be merged:
  *
  *   1. `GET  /v1/model/builtin`          — id, name, context window, output
  *                                          cap, image support, credit ratio
- *   2. `POST /v1/model/thinking-variants` — the thinking levels each model
+ *   2. `GET  /v1/llm/tenant/settings`    — whether enterprise models are enabled
+ *   3. `GET  /v1/third-party-model/model/list` — paginated enterprise models
+ *   4. `POST /v1/model/thinking-variants` — the thinking levels each model
  *                                          accepts, and its default
  *
  * The merged result feeds three consumers: the adapter's catalog, the
@@ -15,7 +17,7 @@
  * gateway is unreachable on a first start.
  */
 
-import { MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
+import { GatewayError, MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
 import { errorMessage } from './errors.js'
 import { parseWorkBuddyPromos, promosByModel } from './promo.js'
 
@@ -80,6 +82,118 @@ export function normalizeModelBudget<T extends { context?: unknown; maxOutput?: 
   return { ...model, context, maxOutput: Math.min(output, MAX_OUTPUT_CAP, Math.floor(context / 4)) }
 }
 
+const THIRD_PARTY_PAGE_SIZE = 100
+const MAX_THIRD_PARTY_PAGES = 100
+type CatalogClient = { getJson: (path: string, options?: { signal?: AbortSignal }) => Promise<any> }
+
+/** Never interpret an HTTP-200 business failure as an empty, authoritative roster. */
+function catalogPayload(raw: any, path: string): any {
+  for (const envelope of [raw, raw?.data]) {
+    if (envelope?.error || ['FAIL', 'ERROR', 'PARTIAL_SUCCESS'].includes(String(envelope?.status).toUpperCase())
+      || (envelope?.code !== undefined && !['0', '200', 'SUCCESS'].includes(String(envelope.code).toUpperCase()))) {
+      throw new GatewayError(`模型目录接口返回失败：${path}`)
+    }
+  }
+  return raw?.data ?? raw
+}
+
+function modelId(model: any, enterprise: boolean): string | undefined {
+  const parameters = model?.model_parameters ?? model
+  const candidates = [parameters?.model_id, parameters?.modelId, model?.model_id, model?.modelId,
+    ...(enterprise ? [parameters?.service_name, model?.service_name, model?.model_alias, parameters?.third_party_model] : [model?.id])]
+  return candidates.find(id => typeof id === 'string' && id.trim() !== '')?.trim()
+}
+
+function modelEnabled(model: any): boolean {
+  return ![model?.enable, model?.enabled, model?.is_enabled, model?.isEnabled]
+    .some(value => value === false || value === 0 || value === 'false')
+}
+
+/** Normalize wire aliases before deduplication, budgeting and capability discovery. */
+function normalizeWireModel(model: any, enterprise: boolean) {
+  const id = modelId(model, enterprise)
+  if (!id) return undefined
+  const parameters = model.model_parameters ?? model
+  return {
+    ...model,
+    catalogSource: enterprise ? 'enterprise' : 'builtin',
+    model_id: id,
+    model_name: (enterprise ? model.service_name ?? parameters.service_name : undefined) ?? model.model_name ?? model.modelName ?? model.name,
+    context_window: parameters.context_window ?? parameters.contextWindow ?? parameters.context_length ?? parameters.contextLength
+      ?? model.context_window ?? model.contextWindow ?? parameters.input_length,
+    max_tokens: parameters.max_tokens ?? parameters.maxTokens ?? parameters.max_output_tokens ?? parameters.maxOutputTokens
+      ?? model.max_tokens ?? model.maxTokens,
+    supports_images: parameters.supports_images ?? parameters.supportsImages ?? model.supports_images ?? model.supportsImages,
+    model_desc: model.model_desc ?? model.modelDesc ?? model.description,
+    enable: modelEnabled(model) && modelEnabled(parameters),
+  }
+}
+
+/** Read complete enterprise pages, bounding broken or repeating upstream pagination. */
+async function readEnterpriseModels(client: CatalogClient, options: { signal?: AbortSignal }) {
+  const models: any[] = []
+  const pages = new Set<string>()
+  let total: number | undefined
+  for (let page = 1; page <= MAX_THIRD_PARTY_PAGES; page++) {
+    options.signal?.throwIfAborted()
+    const path = `${THIRD_PARTY_MODELS_PATH}?page_num=${page}&page_size=${THIRD_PARTY_PAGE_SIZE}`
+    const payload = catalogPayload(await client.getJson(path, options), THIRD_PARTY_MODELS_PATH)
+    if (!Array.isArray(payload?.list)) throw new GatewayError('企业模型目录格式无效')
+    const list = payload.list
+    if (payload.total !== undefined) {
+      if (!Number.isSafeInteger(payload.total) || payload.total < 0 || (total !== undefined && total !== payload.total)) {
+        throw new GatewayError('企业模型目录分页总数无效或已变化，请重试')
+      }
+      total = payload.total
+    }
+    // Empty/short pages only establish completion without an advertised total.
+    // With a total, do not silently accept a truncated last page.
+    if (list.length > 0) {
+      const fingerprint = JSON.stringify(list)
+      if (pages.has(fingerprint)) throw new GatewayError('企业模型目录分页重复，请重试')
+      pages.add(fingerprint)
+    }
+    models.push(...list)
+    if (total !== undefined) {
+      if (models.length === total) return models
+      if (models.length > total || list.length === 0) throw new GatewayError('企业模型目录分页不完整，请重试')
+    } else if (list.length < THIRD_PARTY_PAGE_SIZE) return models
+  }
+  throw new GatewayError('企业模型目录超出分页上限')
+}
+
+/** Shared real roster for discovery and authorization; never substitutes fallbacks. */
+async function readModelRoster(client: CatalogClient, options: { signal?: AbortSignal; verificationOnly?: boolean } = {}) {
+  options.signal?.throwIfAborted()
+  const raw = await client.getJson(MODELS_PATH, options)
+  const data = catalogPayload(raw, MODELS_PATH)
+  const payload = { ...data, modelPromotions: data?.modelPromotions ?? raw?.modelPromotions, modelTiers: data?.modelTiers ?? raw?.modelTiers }
+  const builtin = raw?.builtinModels ?? data?.builtinModels
+  if (!Array.isArray(builtin)) throw new GatewayError('内置模型目录格式无效')
+  const builtins = [...new Map(builtin.map(model => normalizeWireModel(model, false))
+    .filter(model => model !== undefined).map(model => [model.model_id, model])).values()]
+  if (options.verificationOnly && builtins.some(model => model.enable)) return { payload, models: builtins, count: builtin.length }
+
+  const settings = catalogPayload(await client.getJson(TENANT_SETTINGS_PATH, options), TENANT_SETTINGS_PATH)
+  if (typeof settings?.third_party_model_enabled !== 'boolean') throw new GatewayError('租户模型设置格式无效')
+  const enterprise = settings.third_party_model_enabled ? await readEnterpriseModels(client, options) : []
+  const custom = enterprise.map(model => normalizeWireModel(model, true)).filter(model => model !== undefined)
+  // Last record wins within each source. Builtin metadata wins a shared route ID;
+  // disabled records stay in the map until after deduplication.
+  const models = [...new Map([...custom, ...builtins].map(model => [model.model_id, model])).values()]
+  options.signal?.throwIfAborted()
+  return { payload, models, count: builtin.length + enterprise.length }
+}
+
+/** Validate access using real model IDs, even if an enterprise model has no budget metadata yet. */
+export async function verifyModelCatalog(client: CatalogClient, options: { signal?: AbortSignal } = {}): Promise<void> {
+  const roster = await readModelRoster(client, { ...options, verificationOnly: true })
+  options.signal?.throwIfAborted()
+  if (!roster.models.some(model => model.enable)) {
+    throw new GatewayError('网关未返回可用模型', { code: 'catalog_empty_or_invalid' })
+  }
+}
+
 /**
  * Read and merge the live catalog.
  *
@@ -92,17 +206,13 @@ export function normalizeModelBudget<T extends { context?: unknown; maxOutput?: 
  */
 export async function discoverModels(client) {
   try {
-    const raw = await client.getJson(MODELS_PATH)
-    const payload = raw?.data ?? raw
-    const list = raw?.builtinModels ?? raw?.data?.builtinModels ?? []
-    if (!Array.isArray(list) || list.length === 0) {
+    const { payload, models: list, count } = await readModelRoster(client)
+    if (count === 0) {
       return { models: FALLBACK_MODELS, source: 'fallback', error: '网关返回了空模型清单' }
     }
     // Validate before the optional capability request, and keep one record per
     // route. A malformed neighbor must not suppress valid thinking metadata.
-    const available = [...new Map(list
-      .filter(model => typeof model?.model_id === 'string' && model.model_id.trim() !== '' && model.enable !== false)
-      .map(model => [model.model_id, model] as const)).values()]
+    const available = list.filter(model => model.enable)
 
     let variants = {}
     let capabilitiesComplete = false
@@ -120,8 +230,8 @@ export async function discoverModels(client) {
     }
 
     const promoCandidates = parseWorkBuddyPromos(
-      payload?.modelPromotions ?? raw?.modelPromotions,
-      payload?.modelTiers ?? raw?.modelTiers,
+      payload?.modelPromotions,
+      payload?.modelTiers,
     )
     const promoMap = promosByModel(promoCandidates)
     const models = available
@@ -129,7 +239,11 @@ export async function discoverModels(client) {
         const variant = variants[model.model_id]
         const strengths = [...new Set<string>(Array.isArray(variant?.strengths)
           ? variant.strengths.filter(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)) : [])]
-        const fallback = FALLBACK_MODELS.find((entry) => entry.id === model.model_id)
+        // A matching service ID does not establish an enterprise deployment's
+        // context budget. Only builtin records may use the observed defaults.
+        const fallback = model.catalogSource === 'builtin'
+          ? FALLBACK_MODELS.find((entry) => entry.id === model.model_id)
+          : undefined
         return normalizeModelBudget({
           id: model.model_id,
           name: typeof model.model_name === 'string' && model.model_name.trim() !== '' ? model.model_name : model.model_id,
@@ -148,7 +262,7 @@ export async function discoverModels(client) {
       })
       .filter((model): model is NonNullable<typeof model> => model !== undefined)
 
-    if (models.length === 0 && list.some((model) => model?.enable !== false)) {
+    if (models.length === 0 && (available.length > 0 || list.length === 0)) {
       return { models: FALLBACK_MODELS, source: 'fallback', error: '网关未返回具有有效上下文长度的可用模型' }
     }
 

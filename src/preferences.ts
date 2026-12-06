@@ -84,14 +84,14 @@ export function normalizeSavedModelOverrides(overrides) {
 }
 
 export function readPreferences() {
-  // Newest location first: a user upgrading from the pre-1.2 name keeps the
-  // model selection they already had.
+  // The one-time snapshot preserves old model choices without following future
+  // account or scheduler changes in the original plugin.
   for (const path of configCandidates('preferences.json')) {
     try {
       const value = JSON.parse(readFileSync(path, 'utf8'))
       return plain(value) ? { ...value, ...('modelOverrides' in value ? { modelOverrides: normalizeSavedModelOverrides(value.modelOverrides) } : {}) } : {}
     } catch {
-      // Absent or corrupt: try the older name, then fall back to defaults.
+      // Absent or corrupt Dock preferences use defaults, never another plugin.
     }
   }
   return {}

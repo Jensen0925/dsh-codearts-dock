@@ -147,7 +147,7 @@ AK/SK 的获取方法见华为云的[访问密钥获取说明](https://support.h
 <details>
 <summary>切换账号后，为什么请求仍使用原来的身份？</summary>
 
-凭证按「环境变量 → 本机账号池 → 本机、本人已登录的码道客户端」依次解析。启动 Harness 时设置的 `CODEARTS_AK`、`CODEARTS_SK` 优先于账号页的选择；需要使用账号池时，请移除对应环境变量后重新启动 Harness。详见[账号与凭证](docs/USAGE.md#账号与凭证)。
+凭证按「环境变量 → 本机账号池 → 本机、本人已登录的码道客户端」依次解析。启动 Harness 时设置的 `CODEARTS_DOCK_AK`、`CODEARTS_DOCK_SK` 优先于账号页的选择；需要使用账号池时，请移除对应环境变量后重新启动 Harness。详见[账号与凭证](docs/USAGE.md#账号与凭证)。
 
 </details>
 
@@ -163,7 +163,11 @@ AK/SK 的获取方法见华为云的[访问密钥获取说明](https://support.h
 <details>
 <summary>从旧版 dsh-connect-codearts 升级，需要重新配置吗？</summary>
 
-账号、偏好和签到记录会自动沿用，旧文件保留不动。请停用旧插件，避免新旧插件同时注册同一个 `codearts` provider。
+账号、偏好和签到记录会一次性复制到 Dock 的独立目录，旧文件保留不动；已有 Dock 数据优先。首次导入的自动签到和自动切换默认关闭，请按需开启。
+
+Dock 使用独立的 `codearts-dock` 标识，可与使用 `codearts` 的插件同时安装、切换使用。旧对话或默认模型仍选中 `codearts` 时，可点击输入框旁的「切换至码道驿站」，保留可用的模型与推理强度；也可从模型选择器中选择「码道驿站 CodeArts Dock」。
+
+账号、凭据、签到记录和调度由各插件分别维护；日常同一账号仍推荐主用一个插件。旧的 `CODEARTS_*` 环境变量请改为 `CODEARTS_DOCK_*`，避免影响其他插件。
 
 当前版本已移除模型预设、配置备份及加密备份恢复入口；账号迁移可使用账号页的导入、导出。详见[本机配置与旧版迁移](docs/USAGE.md#本机配置与旧版迁移)。
 

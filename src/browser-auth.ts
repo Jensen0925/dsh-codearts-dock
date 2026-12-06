@@ -2,7 +2,8 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, randomInt, randomUUID, sign, type KeyObject } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { MadaoClient, DEFAULT_GATEWAY, MODELS_PATH } from './gateway.js'
+import { MadaoClient, DEFAULT_GATEWAY } from './gateway.js'
+import { verifyModelCatalog } from './models.js'
 
 export const PORTAL = 'https://codearts.huaweicloud.com/portal/authorize'
 export const TOKEN_URL = 'https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens'
@@ -173,11 +174,11 @@ export async function tokenRequest(options: { clientId: string; privateKey: KeyO
 async function readCatalog(token: Pick<Token, 'ak' | 'sk' | 'securityToken'>, signal: AbortSignal, fetchImpl: typeof fetch) {
   const client = new MadaoClient({ credentials: token, gateway: DEFAULT_GATEWAY, fetch: (url, init) => fetchImpl(url, { ...init, redirect: 'error', signal }), identity: { pluginName: PLUGIN_NAME, pluginVersion: PLUGIN_VERSION } })
   try {
-    const result = await client.getJson(MODELS_PATH)
-    const list = result?.builtinModels ?? result?.data?.builtinModels
-    if (!Array.isArray(list) || !list.length) throw new ProbeError('catalog_empty_or_invalid')
+    await verifyModelCatalog(client, { signal })
   } catch (error) {
+    if (signal.aborted) throw new ProbeError('cancelled_or_timeout')
     if (error instanceof ProbeError) throw error
+    if ((error as { code?: string })?.code === 'catalog_empty_or_invalid') throw new ProbeError('catalog_empty_or_invalid')
     const status = Number((error as { status?: number })?.status)
     throw new ProbeError('catalog_verification_failed', Number.isInteger(status) ? status : undefined)
   }

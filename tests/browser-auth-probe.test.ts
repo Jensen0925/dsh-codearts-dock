@@ -8,6 +8,8 @@ import { allowedPortalRedirect, authorizeUrl, CALLBACK_PATH, createDpopKey, crea
 const ticketId = 'a'.repeat(64)
 const sample = (suffix = 'one') => ({ credentials: { access_key_id: `TEST_AK_${suffix}`, secret_access_key: `TEST_SK_${suffix}`, security_token: `TEST_TOKEN_${suffix}`, expiration: new Date(Date.now() + 3600000).toISOString() }, refresh_token: `TEST_REFRESH_${suffix}` })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+const TENANT_SETTINGS_PATH = '/v1/llm/tenant/settings'
+const THIRD_PARTY_MODELS_PATH = '/v1/third-party-model/model/list'
 function callback(port: number, path: string, method = 'GET', headers: Record<string, string> = {}, body?: string) {
   return new Promise<{ status: number; headers: Record<string, any>; body: string }>((resolve, reject) => {
     const req = request({ host: '127.0.0.1', port, path, method, headers, agent: false }, res => {
@@ -118,13 +120,14 @@ test('code exchange and refresh reuse one DPoP key and verify the real signed re
   const fetcher: typeof fetch = async (input, init = {}) => {
     const url = String(input); calls.push({ url, init })
     if (url === TOKEN_URL) return json(sample(String(++tokens)))
+    if (new URL(url).pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
     assert.equal(new URL(url).pathname, '/v1/model/builtin')
     assert.equal(init.method, 'GET'); assert.match((init.headers as Record<string, string>).Authorization, /^SDK-HMAC-SHA256 /)
     return json({ builtinModels: [{ modelId: 'read-only-model' }] })
   }
   const result = await verifyTokens({ clientId: 'own-client', privateKey: createDpopKey(), code: 'TEST_CODE', verifier: 'TEST_VERIFIER', port: 34567, signal: new AbortController().signal, fetch: fetcher, onStage: async (stage, details) => { stages.push({ stage, ...details }) } })
   assert.equal(result.refreshSucceeded, true); assert.equal(result.refreshTokenRotated, true); assert.equal(result.catalogReadable, true)
-  assert.equal(calls.length, 4)
+  assert.equal(calls.filter(call => new URL(call.url).pathname === '/v1/model/builtin').length, 2)
   const tokenCalls = calls.filter(call => call.url === TOKEN_URL)
   const proofs = tokenCalls.map(call => String((call.init.headers as Record<string, string>).DPoP).split('.').slice(0, 2).map(part => JSON.parse(Buffer.from(part, 'base64url').toString())))
   assert.deepEqual(proofs[0][0].jwk, proofs[1][0].jwk)
@@ -142,11 +145,68 @@ test('ticket flow binds original ticket and secret, signs the catalog read, and 
       assert.deepEqual(init.headers, { Accept: 'application/json' })
       return json({ credential: { access: 'TEST_AK', secret: 'TEST_SK', securitytoken: 'TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
     }
-    assert.equal(url.pathname, '/v1/model/builtin'); return json({ builtinModels: [{}] })
+    if (url.pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+    assert.equal(url.pathname, '/v1/model/builtin'); return json({ builtinModels: [{ model_id: 'ticket-model' }] })
   }
   const result = await verifyTicket({ ticketId, secret: 'TEST_SECRET', signal: new AbortController().signal, fetch: fetcher })
   assert.equal(result.catalogReadable, true); assert.equal(result.refreshAvailable, false); assert.equal(result.refreshSucceeded, false); assert.equal(result.fieldsPresent.refreshToken, false)
-  assert.equal(calls.length, 2); assert.ok(!JSON.stringify(result).includes('TEST_'))
+  assert.equal(calls.filter(path => path === '/v1/model/builtin').length, 1); assert.ok(!JSON.stringify(result).includes('TEST_'))
+})
+
+test('code and ticket probes accept enterprise-only catalogs using signed tenant and third-party reads', async () => {
+  for (const method of ['code', 'ticket'] as const) {
+    const reads: string[] = []
+    const fetcher: typeof fetch = async (input, init = {}) => {
+      const url = new URL(String(input))
+      if (url.toString() === TOKEN_URL) return json(sample())
+      if (url.origin + url.pathname === TICKET_URL) return json({ credential: { access: 'TEST_AK', secret: 'TEST_SK', securitytoken: 'TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
+      assert.equal(init.method, 'GET')
+      assert.equal(init.redirect, 'error')
+      assert.match(new Headers(init.headers).get('Authorization') ?? '', /^SDK-HMAC-SHA256 /)
+      reads.push(url.pathname)
+      if (url.pathname === '/v1/model/builtin') return json({ data: { builtinModels: [] } })
+      if (url.pathname === TENANT_SETTINGS_PATH) return json({ data: { third_party_model_enabled: true } })
+      assert.equal(url.pathname, THIRD_PARTY_MODELS_PATH)
+      assert.equal(url.searchParams.get('page_num'), '1')
+      assert.equal(url.searchParams.get('page_size'), '100')
+      // Sign-in verifies model access without inventing missing token budgets.
+      return json({ data: { list: [{ model_id: 'enterprise-auth-model', service_name: 'Enterprise auth model' }], total: 1 } })
+    }
+    const signal = new AbortController().signal
+    const result = method === 'code'
+      ? await verifyTokens({ clientId: 'own-client', privateKey: createDpopKey(), code: 'TEST_CODE', verifier: 'TEST_VERIFIER', port: 34567, signal, fetch: fetcher })
+      : await verifyTicket({ ticketId, secret: 'TEST_SECRET', signal, fetch: fetcher })
+    assert.equal(result.catalogReadable, true)
+    assert.equal(reads.filter(path => path === THIRD_PARTY_MODELS_PATH).length, method === 'code' ? 2 : 1)
+    assert.ok(!JSON.stringify(result).includes('TEST_'))
+  }
+})
+
+test('catalog verification rejects empty or unusable live rosters without accepting fallback models', async () => {
+  for (const builtinModels of [[], [{}], [null, { model_id: ' ' }], [{ model_id: 'disabled-model', enable: false }]]) {
+    const fetcher: typeof fetch = async input => {
+      if (String(input).startsWith(TICKET_URL)) return json({ credential: { access: 'TEST_AK', secret: 'TEST_SK', securitytoken: 'TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
+      if (new URL(String(input)).pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+      return json({ builtinModels })
+    }
+    await assert.rejects(verifyTicket({ ticketId, secret: 'TEST_SECRET', signal: new AbortController().signal, fetch: fetcher }), error => error instanceof ProbeError && error.reason === 'catalog_empty_or_invalid')
+  }
+})
+
+test('catalog verification preserves cancellation and discards upstream response messages', async () => {
+  const controller = new AbortController()
+  const fetcher: typeof fetch = async input => {
+    if (String(input).startsWith(TICKET_URL)) return json({ credential: { access: 'TEST_AK', secret: 'TEST_SK', securitytoken: 'TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
+    if (new URL(String(input)).pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+    controller.abort()
+    throw new Error('TEST_PRIVATE_ABORT_MESSAGE')
+  }
+  await assert.rejects(verifyTicket({ ticketId, secret: 'TEST_SECRET', signal: controller.signal, fetch: fetcher }), error => error instanceof ProbeError && error.reason === 'cancelled_or_timeout' && !error.message.includes('TEST_'))
+  await assert.rejects(verifyTicket({ ticketId, secret: 'TEST_SECRET', signal: new AbortController().signal, fetch: async input => {
+    if (String(input).startsWith(TICKET_URL)) return json({ credential: { access: 'TEST_AK', secret: 'TEST_SK', securitytoken: 'TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
+    if (new URL(String(input)).pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+    return json({ message: 'TEST_PRIVATE_CATALOG_MESSAGE' }, 403)
+  } }), error => error instanceof ProbeError && error.reason === 'catalog_verification_failed' && error.httpStatus === 403 && !error.message.includes('TEST_'))
 })
 
 
@@ -168,7 +228,8 @@ test('ticket temporary failures retry briefly, while permission failures stop im
         if (calls === 2) return json({})
         return json({ credential: { access: 'TEST_AK', secret: 'TEST_SK', securitytoken: 'TEST_TOKEN', expires_at: new Date(Date.now() + 3600000).toISOString() } })
       }
-      return json({ builtinModels: [{}] })
+      if (new URL(String(input)).pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+      return json({ builtinModels: [{ model_id: 'ticket-model' }] })
     }
     const pending = verifyTicket({ ticketId, secret: 'TEST_SECRET', signal: new AbortController().signal, fetch: fetcher })
     await vi.advanceTimersByTimeAsync(2000)

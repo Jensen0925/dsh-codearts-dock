@@ -78,40 +78,40 @@ try {
   const overview = png(await page.locator('#root').screenshot({ path: join(artifacts, 'source-overview.png') }))
 
   async function capturePanel(name) {
-    const tabs = await page.locator('.dca-tabs').boundingBox()
+    const tabs = await page.locator('.dcad-tabs').boundingBox()
     const panel = await page.locator('[role="tabpanel"]:visible').boundingBox()
     assert.ok(tabs && panel, 'The current UI must have tabs and a visible panel')
     // Exclude only the model page's empty bottom padding from the crop.
-    const contentBottom = name === 'models' ? await page.locator('.dca-model-actions').boundingBox() : null
+    const contentBottom = name === 'models' ? await page.locator('.dcad-model-actions').boundingBox() : null
     const bottom = contentBottom ? contentBottom.y + contentBottom.height : panel.y + panel.height
     const clip = { x: tabs.x - 18, y: tabs.y - 12, width: tabs.width + 36, height: bottom - tabs.y + 30 }
     await page.evaluate(() => document.fonts.ready)
     return { src: png(await page.screenshot({ path: join(artifacts, `source-${name}.png`), clip })), width: clip.width, height: clip.height }
   }
   await page.getByRole('switch', { name: '账号池自动切换', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.dca-pool-auto-control button')?.getAttribute('aria-busy') === 'false')
+  await page.waitForFunction(() => document.querySelector('.dcad-pool-auto-control button')?.getAttribute('aria-busy') === 'false')
   await page.getByRole('checkbox', { name: '将开发备用加入自动切换账号池', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('input[aria-label="将开发备用加入自动切换账号池"]')?.checked === true)
   assert.equal(await page.getByRole('switch', { name: '账号池自动切换', exact: true }).getAttribute('aria-checked'), 'true')
   const accounts = await capturePanel('accounts')
   await page.getByRole('tab', { name: /^模型/ }).click()
   await page.getByRole('button', { name: '已启用', exact: true }).click()
-  assert.equal(await page.locator('.dca-model').count(), 2)
+  assert.equal(await page.locator('.dcad-model').count(), 2)
   await page.getByRole('button', { name: '测试启用模型', exact: true }).click()
   await page.getByText('已测试 2/2', { exact: true }).waitFor()
-  await page.waitForFunction(() => [...document.querySelectorAll('.dca-model')].every(model => model.getAttribute('aria-busy') === 'false'))
+  await page.waitForFunction(() => [...document.querySelectorAll('.dcad-model')].every(model => model.getAttribute('aria-busy') === 'false'))
   const models = await capturePanel('models')
 
   await page.getByRole('button', { name: '切换主题 ◐', exact: true }).click()
   // Hide only development-host elements; preserve the real plugin components and their styles.
   await page.addStyleTag({ content: '#root,.preview-bar,.preview-composer>h2,.preview-composer-note{display:none!important}.preview-composer{margin-top:390px!important}' })
   await page.locator('.preview-composer-box').scrollIntoViewIfNeeded()
-  await page.locator('.dca-chip-trigger').click()
-  const popup = page.getByRole('dialog', { name: '码道账号与积分', exact: true })
+  await page.locator('.dcad-chip-trigger').click()
+  const popup = page.getByRole('dialog', { name: '码道驿站账号与积分', exact: true })
   await popup.waitFor()
   await popup.getByRole('button', { name: '重新读取所有账号的积分', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.dca-pop-refresh')?.disabled === false)
-  assert.deepEqual(await popup.locator('.dca-pop-balance').allTextContents(), ['8,420', '4,060'])
+  await page.waitForFunction(() => document.querySelector('.dcad-pop-refresh')?.disabled === false)
+  assert.deepEqual(await popup.locator('.dcad-pop-balance').allTextContents(), ['8,420', '4,060'])
   const composerBox = await page.locator('.preview-composer-box').boundingBox()
   const popupBox = await popup.boundingBox()
   assert.ok(composerBox && popupBox)

@@ -27,7 +27,7 @@ if (!location) {
       createClient: () => ({ heartbeat: async () => true, streamChat: async function* () { yield* chunks } }),
     })
     const asm = new BlockAssembler()
-    for await (const chunk of adapter.stream({ provider: 'codearts', model: 'm', messages: [] })) asm.push(chunk)
+    for await (const chunk of adapter.stream({ provider: 'codearts-dock', model: 'm', messages: [] })) asm.push(chunk)
     const blocks = asm.blocks()
     const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('')
     const reasoning = blocks.filter((block) => block.type === 'reasoning').map((block) => block.text).join('')
@@ -51,7 +51,7 @@ if (!location) {
       createClient: () => ({ heartbeat: async () => true, streamChat: async function* () { yield* plainChunks } }),
     })
     const plainAsm = new BlockAssembler()
-    for await (const chunk of plainAdapter.stream({ provider: 'codearts', model: 'm', messages: [] })) plainAsm.push(chunk)
+    for await (const chunk of plainAdapter.stream({ provider: 'codearts-dock', model: 'm', messages: [] })) plainAsm.push(chunk)
     const plainText = plainAsm.blocks().filter((block) => block.type === 'text').map((block) => block.text).join('')
     const plainReasoning = plainAsm.blocks().filter((block) => block.type === 'reasoning').map((block) => block.text).join('')
     if (plainText !== '只有文字，没有工具调用') throw new Error(`settle text mismatch: ${plainText}`)

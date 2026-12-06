@@ -4,6 +4,7 @@ import { InputError, persistPreferences, portablePreferences, validatePreference
 import { accountHealth } from './health.js'
 import { validateContextOverrides } from './catalog.js'
 import { readStore, removeAccount } from './accounts.js'
+import { PROVIDER_ID } from './identity.js'
 
 const preferenceMutations = new WeakMap()
 function serializePreferences(settings, operation) {
@@ -115,7 +116,7 @@ async function applyPreferencesUnlocked(deps, patch) {
   }
   if ('enabledModelIds' in validated || 'modelOverrides' in validated) {
     deps.catalog.configure({ enabledIds: deps.settings.enabledModelIds, overrides: deps.settings.modelOverrides })
-    deps.ctx.emit('llm/models-updated', 'codearts')
+    deps.ctx.emit('llm/models-updated', PROVIDER_ID)
   }
   return { ok: true, preferences: portablePreferences(deps.settings) }
 }
