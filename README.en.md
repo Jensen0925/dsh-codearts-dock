@@ -1,26 +1,30 @@
-<p align="center">
-  <img src="icons/dsh-codearts-dock-256.png" width="96" alt="CodeArts Dock · 码道驿站" />
-</p>
+<div align="center">
 
-<h1 align="center">CodeArts Dock · 码道驿站</h1>
+<img src="icons/dsh-codearts-dock-256.png" width="96" alt="CodeArts Dock icon" />
 
-<p align="center"><strong>Bring Huawei Cloud CodeArts models into DeepSeek Harness.</strong><br />Browser sign-in, no extra proxy. Accounts, models, and credits in one place.</p>
+# CodeArts Dock · 码道驿站
 
-> An unofficial third-party plugin with no affiliation with Huawei, DeepSeek, or the operators of DeepSeek Harness. You must provide your own valid account and service permissions. Model calls may consume credits or incur charges; this plugin does not bypass billing. See the [disclaimer](DISCLAIMER.md) (Chinese).
+**Bring Huawei Cloud CodeArts models into DeepSeek Harness.**
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/dsh-codearts-dock"><img src="https://img.shields.io/npm/v/dsh-codearts-dock?logo=npm" alt="npm version" /></a>
-  <a href="https://www.npmjs.com/package/dsh-codearts-dock"><img src="https://img.shields.io/npm/dm/dsh-codearts-dock?logo=npm" alt="npm monthly downloads" /></a>
-  <a href="https://github.com/Jensen0925/dsh-codearts-dock/stargazers"><img src="https://img.shields.io/github/stars/Jensen0925/dsh-codearts-dock?logo=github&amp;label=Stars&amp;style=social" alt="GitHub stars" /></a>
-  <a href="https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml"><img src="https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" /></a>
-</p>
+Browser sign-in · Account pool & automatic switching · Model settings & tests · Credits & automatic check-ins
 
-<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
+<sub>An unofficial third-party plugin with no affiliation with Huawei, DeepSeek, or the operators of DeepSeek Harness.</sub>
 
-[Quick start](#quick-start) · [Features](#features) · [FAQ](#faq) · [User guide (中文)](docs/USAGE.md) · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/Jensen0925/dsh-codearts-dock/issues)
+[![npm version](https://img.shields.io/npm/v/dsh-codearts-dock?logo=npm)](https://www.npmjs.com/package/dsh-codearts-dock)
+[![npm downloads](https://img.shields.io/npm/dt/dsh-codearts-dock?logo=npm)](https://www.npmjs.com/package/dsh-codearts-dock)
+[![GitHub stars](https://img.shields.io/github/stars/Jensen0925/dsh-codearts-dock?style=flat&logo=github)](https://github.com/Jensen0925/dsh-codearts-dock/stargazers)
+[![CI](https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml/badge.svg)](https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-`dsh-codearts-dock` supports streaming replies, visible reasoning, tool calls, and image input on models that support it. Choose a model and continue your familiar workflow in Harness.
+[简体中文](README.md) · **English**
+
+[Install & update](#install--update) · [Quick start](#quick-start) · [Features](#features) · [FAQ](#faq) · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/Jensen0925/dsh-codearts-dock/issues)
+
+</div>
+
+> You must provide your own valid account and service permissions. Model calls may consume credits or incur charges; this plugin does not bypass billing. See the [disclaimer](DISCLAIMER.md) (Chinese).
+
+`dsh-codearts-dock` requires no separate proxy and supports streaming replies, visible reasoning, tool calls, and image input on models that support it. Choose a model and continue your familiar workflow in Harness. See the [user guide](docs/USAGE.md) (Chinese) for detailed instructions.
 
 - **Stay in your conversation**: Check each account's credits and switch accounts beside the composer, without a trip to settings.
 - **Choose with more confidence**: Filter by capability, compare credit multipliers and promotion labels, and test models individually or in a batch.
@@ -36,11 +40,11 @@ Available capabilities depend on the selected model.
   <img src="docs/assets/dsh-codearts-dock-model-picker.png" width="640" alt="CodeArts model picker, promotion labels, and credit indicator in a Harness conversation" />
 </p>
 
-## Quick start
+## Install & update
 
 You need **DeepSeek Harness** with support for third-party bundles, plus an account with the relevant CodeArts service enabled and permission to make model calls. See [compatibility](docs/compatibility.md) (Chinese) for runtime requirements.
 
-### 1. Install the plugin
+### Install in Harness
 
 Open the installation entry in the Harness plugin manager, enter the npm package name, and complete the installation:
 
@@ -82,7 +86,9 @@ Harness versions that support custom plugin indexes can also install it through 
 
 Install through Harness; running `npm install` in an arbitrary directory will not enable the plugin.
 
-### 2. Add an account
+## Quick start
+
+### 1. Add an account
 
 Open **Settings → CodeArts → Accounts**, then choose **Add an account → Browser authorization → Authorize in browser** and sign in on the official Huawei Cloud page. The plugin verifies the connection before adding the account. Authorizing the same account again updates its existing credentials.
 
@@ -94,7 +100,7 @@ Alternatively, click **Import** and select a Huawei Cloud `credentials.csv`, a t
 
 For instructions on obtaining AK/SK, see Huawei Cloud's [access key guide](https://support.huaweicloud.com/iam_faq/iam_01_0618.html) (Chinese). With long-term AK/SK credentials, the plugin automatically obtains STS temporary credentials and renews them as needed. You do not need to enter a temporary token manually.
 
-### 3. Choose a model and start chatting
+### 2. Choose a model and start chatting
 
 Return to your conversation and choose a model from the **码道 CodeArts** group in the model picker.
 

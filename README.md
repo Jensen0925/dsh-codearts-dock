@@ -1,26 +1,30 @@
-<p align="center">
-  <img src="icons/dsh-codearts-dock-256.png" width="96" alt="CodeArts Dock · 码道驿站" />
-</p>
+<div align="center">
 
-<h1 align="center">CodeArts Dock · 码道驿站</h1>
+<img src="icons/dsh-codearts-dock-256.png" width="96" alt="码道驿站图标" />
 
-<p align="center"><strong>把华为云码道模型带进 DeepSeek Harness。</strong><br />浏览器登录，无需单独部署代理；账号、模型与积分一处管理。</p>
+# CodeArts Dock · 码道驿站
 
-> 第三方非官方插件，与华为及 DeepSeek / DeepSeek Harness 运营方无任何关联。使用需自备有效账号与服务权限；模型调用可能消耗积分或产生费用，本插件不绕过计费。详见[免责声明](DISCLAIMER.md)。
+**把华为云码道模型带进 DeepSeek Harness。**
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/dsh-codearts-dock"><img src="https://img.shields.io/npm/v/dsh-codearts-dock?logo=npm" alt="npm version" /></a>
-  <a href="https://www.npmjs.com/package/dsh-codearts-dock"><img src="https://img.shields.io/npm/dm/dsh-codearts-dock?logo=npm" alt="npm monthly downloads" /></a>
-  <a href="https://github.com/Jensen0925/dsh-codearts-dock/stargazers"><img src="https://img.shields.io/github/stars/Jensen0925/dsh-codearts-dock?logo=github&amp;label=Stars&amp;style=social" alt="GitHub stars" /></a>
-  <a href="https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml"><img src="https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" /></a>
-</p>
+浏览器登录 · 账号池与自动切换 · 模型配置与测试 · 积分与自动签到
 
-<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+<sub>第三方非官方插件，与华为及 DeepSeek / DeepSeek Harness 运营方无任何关联。</sub>
 
-[快速开始](#快速开始) · [功能一览](#功能一览) · [常见问题](#常见问题) · [使用指南](docs/USAGE.md) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/Jensen0925/dsh-codearts-dock/issues)
+[![npm version](https://img.shields.io/npm/v/dsh-codearts-dock?logo=npm)](https://www.npmjs.com/package/dsh-codearts-dock)
+[![npm downloads](https://img.shields.io/npm/dt/dsh-codearts-dock?logo=npm)](https://www.npmjs.com/package/dsh-codearts-dock)
+[![GitHub stars](https://img.shields.io/github/stars/Jensen0925/dsh-codearts-dock?style=flat&logo=github)](https://github.com/Jensen0925/dsh-codearts-dock/stargazers)
+[![CI](https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml/badge.svg)](https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-`dsh-codearts-dock` 支持流式回复、可见思考与工具调用，以及模型支持的图片输入。选好模型，即可在 Harness 中继续熟悉的工作流。
+**简体中文** · [English](README.en.md)
+
+[安装与更新](#安装与更新) · [快速开始](#快速开始) · [功能介绍](#功能介绍) · [常见问题](#常见问题) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/Jensen0925/dsh-codearts-dock/issues)
+
+</div>
+
+> 使用需自备有效账号与服务权限；模型调用可能消耗积分或产生费用，本插件不绕过计费。详见[免责声明](DISCLAIMER.md)。
+
+`dsh-codearts-dock` 无需单独部署代理，支持流式回复、可见思考与工具调用，以及模型支持的图片输入。选好模型，即可在 Harness 中继续熟悉的工作流。详细操作见[使用指南](docs/USAGE.md)。
 
 - **对话少打断**：输入框旁查看各账号积分、切换当前账号，不必往返设置页。
 - **选模型有依据**：按能力筛选，查看积分倍率与优惠标签，支持单个或批量测试模型。
@@ -36,11 +40,11 @@
   <img src="docs/assets/dsh-codearts-dock-model-picker.png" width="640" alt="Harness 对话中的码道模型选择器、优惠标签与积分入口" />
 </p>
 
-## 快速开始
+## 安装与更新
 
 准备好支持第三方组合包（bundle）的 **DeepSeek Harness**，以及已开通相应码道服务、具备调用权限的账号。运行环境要求见[兼容范围](docs/compatibility.md)。
 
-### 1. 安装插件
+### 在 Harness 中安装
 
 在 Harness 的插件管理页打开安装入口，输入 npm 包名并完成安装：
 
@@ -82,7 +86,9 @@ Git 安装会在本机编译。如果 Harness 提示需要允许构建脚本，�
 
 请通过 Harness 安装插件；在任意目录单独运行 `npm install` 不会启用插件。
 
-### 2. 添加账号
+## 快速开始
+
+### 1. 添加账号
 
 打开 **设置 → 码道 → 账号**，点击 **添加账号 → 浏览器授权 → 打开浏览器授权**，在华为云官方页面完成登录。返回后，插件会验证连接并添加账号；同一账号再次授权会更新原有凭证。
 
@@ -94,13 +100,13 @@ Git 安装会在本机编译。如果 Harness 提示需要允许构建脚本，�
 
 AK/SK 的获取方法见华为云的[访问密钥获取说明](https://support.huaweicloud.com/iam_faq/iam_01_0618.html)。使用长期 AK/SK 时，插件会自动换取并按需更新 STS 临时凭证，无需手动填写临时令牌。
 
-### 3. 选择模型，开始对话
+### 2. 选择模型，开始对话
 
 返回对话，在模型选择器的 **码道 CodeArts** 分组中选择模型，即可使用。
 
 需要精简模型列表或调整参数时，进入 **设置 → 码道 → 模型**，按需调整启用列表、能力开关和上下文长度，再点击 **保存模型配置**。也可先用 **测试模型** 检查配置；测试会发送真实请求，可能消耗少量积分。
 
-## 功能一览
+## 功能介绍
 
 ### 积分看得见，账号切得快
 
