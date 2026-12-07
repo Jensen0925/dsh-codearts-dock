@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-codearts-dock"><img src="https://img.shields.io/npm/v/dsh-codearts-dock?logo=npm" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/dsh-codearts-dock"><img src="https://img.shields.io/npm/dm/dsh-codearts-dock?logo=npm" alt="npm monthly downloads" /></a>
-  <a href="https://github.com/Jensen0925/dsh-codearts-dock/stargazers"><img src="https://img.shields.io/github/stars/Jensen0925/dsh-codearts-dock?logo=github" alt="GitHub stars" /></a>
+  <a href="https://github.com/Jensen0925/dsh-codearts-dock/stargazers"><img src="https://img.shields.io/github/stars/Jensen0925/dsh-codearts-dock?logo=github&amp;label=Stars&amp;style=social" alt="GitHub stars" /></a>
   <a href="https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml"><img src="https://github.com/Jensen0925/dsh-codearts-dock/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" /></a>
 </p>
