@@ -84,6 +84,56 @@ test('enterprise aliases normalize without using database IDs as service routes'
   assert.equal(result.models[3].name, 'Camel')
 })
 
+test.each(['flat', 'nested'])('enterprise %s output_context_window preserves the declared output limit', async shape => {
+  const model = { model_id: 'enterprise-output-window', context_window: 262144, output_context_window: 4096 }
+  const record = shape === 'nested' ? { model_parameters: model } : model
+  const result = await discoverModels(client({ builtin: [], pages: [{ list: [record], total: 1 }] }))
+  assert.equal(result.source, 'gateway')
+  assert.equal(result.models.length, 1)
+  assert.equal(result.models[0].context, 262144)
+  assert.equal(result.models[0].maxOutput, 4096)
+})
+
+test('enterprise output windows preserve explicit token limits and nested metadata precedence', async () => {
+  const result = await discoverModels(client({ builtin: [], pages: [{ list: [
+    { model_id: 'flat', context_window: 262144, max_tokens: 8192, output_context_window: 4096 },
+    { model_id: 'nested-window', context_window: 262144, max_tokens: 8192, model_parameters: { output_context_window: 4096 } },
+    { model_parameters: { model_id: 'nested-tokens', context_window: 262144, max_tokens: 2048, output_context_window: 4096 } },
+    { model_id: 'top-window', output_context_window: 4096, model_parameters: { context_window: 262144 } },
+  ], total: 4 }] }))
+  assert.equal(result.source, 'gateway')
+  assert.deepEqual(result.models.map(model => [model.id, model.maxOutput]), [
+    ['flat', 8192], ['nested-window', 4096], ['nested-tokens', 2048], ['top-window', 4096],
+  ])
+})
+
+test.each([undefined, null, 0, -1, 1.5, '4096', '', false, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+  'invalid nested output window (%s) cannot mask a valid top-level output limit', async output => {
+    const list = [
+      { model_id: 'snake-tokens', max_tokens: 4096 },
+      { model_id: 'camel-tokens', maxTokens: 4096 },
+      { model_id: 'top-window', output_context_window: 4096 },
+    ].map(model => ({ ...model, context_window: 262144, model_parameters: { output_context_window: output } }))
+    const result = await discoverModels(client({ builtin: [], pages: [{ list, total: list.length }] }))
+    assert.equal(result.source, 'gateway')
+    assert.deepEqual(result.models.map(model => [model.id, model.maxOutput]), [
+      ['snake-tokens', 4096], ['camel-tokens', 4096], ['top-window', 4096],
+    ])
+  },
+)
+
+test.each([
+  { context: 262144, output: 65536, expected: 32768 },
+  { context: 16384, output: 65536, expected: 4096 },
+  { context: 262144, output: -1, expected: 32768 },
+])('enterprise output window $output with context $context follows existing budget limits', async ({ context, output, expected }) => {
+  const result = await discoverModels(client({ builtin: [], pages: [{ list: [{ model_parameters: {
+    model_id: 'enterprise-output-window', context_window: context, output_context_window: output,
+  } }], total: 1 }] }))
+  assert.equal(result.source, 'gateway')
+  assert.equal(result.models[0].maxOutput, expected)
+})
+
 test('disabled duplicate records stay disabled and unconfirmed budgets never become selectable', async () => {
   const result = await discoverModels(client({ builtin: [], pages: [{ list: [
     enterprise, { ...enterprise, enabled: false },

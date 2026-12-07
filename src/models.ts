@@ -122,7 +122,9 @@ function normalizeWireModel(model: any, enterprise: boolean) {
     context_window: parameters.context_window ?? parameters.contextWindow ?? parameters.context_length ?? parameters.contextLength
       ?? model.context_window ?? model.contextWindow ?? parameters.input_length,
     max_tokens: parameters.max_tokens ?? parameters.maxTokens ?? parameters.max_output_tokens ?? parameters.maxOutputTokens
-      ?? model.max_tokens ?? model.maxTokens,
+      ?? (positiveInteger(parameters.output_context_window) ? parameters.output_context_window : undefined)
+      ?? model.max_tokens ?? model.maxTokens
+      ?? (positiveInteger(model.output_context_window) ? model.output_context_window : undefined),
     supports_images: parameters.supports_images ?? parameters.supportsImages ?? model.supports_images ?? model.supportsImages,
     model_desc: model.model_desc ?? model.modelDesc ?? model.description,
     enable: modelEnabled(model) && modelEnabled(parameters),
