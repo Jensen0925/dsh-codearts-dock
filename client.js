@@ -736,6 +736,12 @@ window.__ModuleLoader__.load({
 
 /* ---- shared shell ------------------------------------------------------ */
 .dcad-page,.dcad-chip{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+/* Native controls inherit the host's root color-scheme. Do not override it
+   from the OS preference: the app may deliberately use the opposite theme. */
+.dcad-page,.dcad-chip{
+  --dcad-accent-bg:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 12%,transparent);
+  --dcad-accent-border:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 38%,transparent);
+}
 .dcad-settings{container:dcad-settings / inline-size;width:100%;min-width:0;max-width:100%}
 .dcad-page{min-width:0;max-width:100%;display:flex;flex-direction:column;gap:18px;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;line-height:1.6}
 .dcad-head{display:flex;flex-direction:column;gap:4px}
@@ -764,7 +770,7 @@ window.__ModuleLoader__.load({
 .dcad-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
 .dcad-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
 .dcad-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dcad-auth-methods .dcad-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.08)}
+.dcad-auth-methods .dcad-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:var(--dcad-accent-bg)}
 .dcad-auth-pending{display:flex;flex-direction:column;gap:12px}
 .dcad-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
 .dcad-auth-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -797,11 +803,13 @@ window.__ModuleLoader__.load({
 }
 .dcad-switch::after{
   content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;
-  border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);
-  transition:transform .18s;
+  border-radius:50%;background:var(--dsw-alias-switch-thumb,#fff);box-shadow:0 1px 3px rgba(0,0,0,.3);
+  transition:transform .18s,background .18s;
 }
 .dcad-switch-on{background:var(--dsw-alias-brand-primary,#5686fe)}
-.dcad-switch-on::after{transform:translateX(16px)}
+/* Use the host's blue accent in dark mode so the white thumb remains clear. */
+:where([data-ds-dark-theme],[data-theme="dark"]) .dcad-switch-on{background:var(--dsw-alias-brand-primary-new-colorprimary-new-color,#5686fe)}
+.dcad-switch-on::after{transform:translateX(16px);background:#fff}
 .dcad-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
 .dcad-switch:disabled{cursor:default;opacity:.4}
 .dcad-pool-account-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
@@ -830,9 +838,10 @@ window.__ModuleLoader__.load({
    row. */
 .dcad-pool-probe-cell{grid-area:checkin;min-width:0;align-self:center;justify-self:start;text-align:left}
 .dcad-checkin-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border:1px solid transparent;border-radius:999px;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap}
-.dcad-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.3);background:rgba(63,185,80,.08)}
-.dcad-checkin-pending,.dcad-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b);border-color:rgba(210,153,34,.34);background:rgba(210,153,34,.08)}
-.dcad-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b);border-color:rgba(229,83,75,.3);background:rgba(229,83,75,.08)}
+.dcad-checkin-done{color:var(--dsw-alias-state-success-primary,#3fb950)}
+.dcad-checkin-pending,.dcad-checkin-progress{color:var(--dsw-alias-state-warn-primary,#e8b34b)}
+.dcad-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b)}
+.dcad-checkin-done,.dcad-checkin-pending,.dcad-checkin-progress,.dcad-checkin-error{border-color:color-mix(in srgb,currentColor 32%,transparent);background:color-mix(in srgb,currentColor 8%,transparent)}
 .dcad-checkin-none,.dcad-checkin-unknown{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
 .dcad-pool-probe-main{
   display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;
@@ -869,8 +878,8 @@ window.__ModuleLoader__.load({
   flex:none;padding:2px 9px;border-radius:999px;
   font-size:12px;line-height:18px;font-weight:500;
   color:var(--dsw-alias-brand-primary,#5686fe);
-  background:rgba(86,134,254,.12);
-  border:1px solid rgba(86,134,254,.32);
+  background:var(--dcad-accent-bg);
+  border:1px solid var(--dcad-accent-border);
 }
 
 /* ---- switch row -------------------------------------------------------
@@ -936,7 +945,7 @@ window.__ModuleLoader__.load({
 }
 .dcad-model-flag input[type="checkbox"]:disabled{cursor:default;opacity:.6}
 .dcad-model-flag-on{
-  background:rgba(86,134,254,.08);
+  background:var(--dcad-accent-bg);border-color:var(--dcad-accent-border);
   color:var(--dsw-alias-brand-primary,#5686fe);
 }
 .dcad-card-plain{border-color:transparent;background:transparent;padding:0}
@@ -953,12 +962,16 @@ window.__ModuleLoader__.load({
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   padding:4px 8px;border-radius:6px;
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
-  background:var(--dsw-alias-bg-l1,transparent);
+  background:var(--dsw-alias-bg-l1,var(--dsw-alias-bg-layer-1,#1c1d21));
   color:var(--dsw-alias-label-primary,#e8e9ed);
   transition:border-color .15s;
 }
-.dcad-input:hover{border-color:var(--dsw-alias-label-dimmed,#777)}
+.dcad-input::placeholder{color:var(--dsw-alias-label-tertiary,#999);opacity:1}
+.dcad-input:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
 .dcad-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;border-color:var(--dsw-alias-brand-primary,#5686fe)}
+.dcad-input:disabled{opacity:.55;cursor:default}
+.dcad-input option,.dcad-effort-select option{background:var(--dsw-alias-bg-layer-2,#232529);color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-page input[type="checkbox"]:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
 
 /* ---- buttons -----------------------------------------------------------
    A shared base plus one modifier per weight, so a row of buttons has one
@@ -985,11 +998,6 @@ window.__ModuleLoader__.load({
   font-weight:600;
 }
 .dcad-btn-primary:hover:not(:disabled){opacity:.9}
-/* If a host omits bg-base, the fallback must follow the theme too, or the
-   light theme turns this into dark-on-dark. Inert when the token exists. */
-@media (prefers-color-scheme: light){
-  .dcad-btn-primary{color:var(--dsw-alias-bg-base,#fff)}
-}
 .dcad-btn-quiet{background:transparent;border-color:transparent;color:var(--dsw-alias-label-tertiary,#999)}
 .dcad-btn-quiet:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
 
@@ -1081,10 +1089,10 @@ window.__ModuleLoader__.load({
   border:1px solid transparent;border-radius:999px;padding:1px 7px;
   font-size:10px;font-weight:500;line-height:15px;white-space:nowrap;
 }
-.dcad-model-promo{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:rgba(63,185,80,.35);background:rgba(63,185,80,.1)}
-.dcad-model-promo-half{color:#ef4444;border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.1)}
-.dcad-model-promo-info{color:var(--dsw-alias-brand-primary,#5686fe);border-color:rgba(86,134,254,.35);background:rgba(86,134,254,.1)}
-.dcad-model-promo-warning{color:var(--dsw-alias-state-warn-primary,#d29922);border-color:rgba(210,153,34,.38);background:rgba(210,153,34,.1)}
+.dcad-model-promo{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:color-mix(in srgb,currentColor 35%,transparent);background:color-mix(in srgb,currentColor 10%,transparent)}
+.dcad-model-promo-half{color:var(--dsw-alias-state-error-primary,#e5534b)}
+.dcad-model-promo-info{color:var(--dsw-alias-brand-primary,#5686fe)}
+.dcad-model-promo-warning{color:var(--dsw-alias-state-warn-primary,#e8b34b)}
 .dcad-model-promo-neutral{color:var(--dsw-alias-label-secondary,#b6b8be);border-color:var(--dsw-alias-border-l2,#36373b);background:var(--dsw-alias-bg-layer-1,#1c1d21)}
 .dcad-effort{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
 /* A quiet pill, not a boxed form control: the row already carries two checkboxes,
@@ -1096,7 +1104,7 @@ window.__ModuleLoader__.load({
   border:1px solid transparent;border-radius:999px;
   padding:1px 6px;cursor:pointer;max-width:180px;
 }
-.dcad-effort-select:hover:not(:disabled){border-color:var(--dsw-alias-border-l2,#3a3d45)}
+.dcad-effort-select:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#777)}
 .dcad-effort-select:focus-visible{
   outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px;
 }
@@ -1175,10 +1183,9 @@ window.__ModuleLoader__.load({
    The bar is what distinguishes it in a long table — a 7% wash alone reads as
    an alternating-row stripe. */
 .dcad-pool-row-current{
-  /* The ONLY marker for the serving account now: a tint strong enough to read at
-     a glance plus the accent bar. A 7% wash alone reads as an alternating-row
-     stripe in a long table. */
-  background:rgba(86,134,254,.07);
+  /* Pair a theme-aware tint with the accent bar so the current account remains
+     easy to find on either surface. */
+  background:var(--dcad-accent-bg);
   box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#5686fe);
 }
 .dcad-pool-col-account{grid-area:account;min-width:0}
@@ -1215,7 +1222,8 @@ window.__ModuleLoader__.load({
 .dcad-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dcad-search{flex:1 1 200px;min-width:140px}
 .dcad-filter-group{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:9px}
-.dcad-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+.dcad-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0);transition:background .15s,color .15s}
+.dcad-filter:hover:not([aria-pressed="true"]){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-filter[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-1,#17181b)}
 .dcad-filter:focus-visible,.dcad-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
 .dcad-sort{width:auto;max-width:100%;min-height:32px;font-family:inherit}
@@ -1362,17 +1370,9 @@ window.__ModuleLoader__.load({
   position:absolute;bottom:calc(100% + 8px);right:0;z-index:20;
   box-sizing:border-box;width:360px;max-width:calc(100vw - 32px);max-height:min(480px,70vh);overflow:auto;
   padding:16px;border-radius:12px;
-  border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16));
+  border:1px solid var(--dsw-alias-border-l2,#36373b);
   background:var(--dsw-alias-bg-overlay,#26282e);
-  /* The reference account panel uses a white card even when the host app is dark. */
-  --dsw-alias-bg-overlay:#fff;
-  --dsw-alias-label-primary:#17191d;
-  --dsw-alias-label-secondary:#666d75;
-  --dsw-alias-label-tertiary:#697078;
-  --dsw-alias-border-l1:#e5e7eb;
-  --dsw-alias-interactive-bg-hover:rgba(15,23,42,.06);
-  --dsw-alias-interactive-bg-pressed:rgba(15,23,42,.10);
-  box-shadow:0 8px 28px rgba(0,0,0,.10),0 2px 6px rgba(0,0,0,.04);
+  box-shadow:0 12px 36px rgba(0,0,0,.22),0 2px 8px rgba(0,0,0,.12);
   display:flex;flex-direction:column;gap:0;
   font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary,#e6e6e6);
 }

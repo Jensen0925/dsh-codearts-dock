@@ -49,7 +49,7 @@ check('buttons use the reference geometry and its inverted primary', () => {
 check('inputs are monospace 12/20 on bg-l1', () => {
   has('padding:4px 8px;border-radius:6px', 'input box')
   has('font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace', 'input is monospace')
-  has('background:var(--dsw-alias-bg-l1,transparent)', 'input rests on bg-l1')
+  has('background:var(--dsw-alias-bg-l1,var(--dsw-alias-bg-layer-1,#1c1d21))', 'input rests on bg-l1 with an opaque themed fallback')
 })
 
 check('cards sit on bg-layer-3 with a border-l2 frame at radius 12', () => {
@@ -248,7 +248,7 @@ check('automatic check-in retains the compact tinted settings bar', () => {
   has('border:1px solid rgba(86,134,254,.36);border-radius:12px;background:linear-gradient(180deg,rgba(86,134,254,.10),rgba(86,134,254,.02))', 'reference border and brand tint')
   has('width:38px;height:22px', 'reference switch geometry')
   has('top:3px;left:3px;width:16px;height:16px', 'reference thumb geometry')
-  has('.dcad-switch-on::after{transform:translateX(16px)}', 'thumb travel matches the compact track')
+  has('.dcad-switch-on::after{transform:translateX(16px);', 'thumb travel matches the compact track')
   has('.dcad-pool-modebar-label{font-size:13px;font-weight:600;', 'reference label type')
   assert.ok(!source.includes('width:72px;height:40px'), 'the oversized switches are removed')
 })
