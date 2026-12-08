@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
         /** Provider route this plugin owns; the chip only shows for these models. */
         const PROVIDER_ID = 'codearts-dock';
         /** Replaced by scripts/build-client.mjs with package.json's version. */
-        const PACKAGE_VERSION = '1.9.3';
+        const PACKAGE_VERSION = '1.9.4';
         /**
          * Notifications that a credit reading became stale.
          *
