@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-08
+
 ### 修复
 
 - 修复 Electron/Harness 运行时缺少 SM4 cipher 时的 `Unknown cipher` 请求失败，改用不依赖 OpenSSL 的纯 JavaScript SM4-GCM 实现，并保留 GCM 计数器边界校验。
