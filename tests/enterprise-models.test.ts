@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Catalog } from '../src/catalog.ts'
 import { discoverModels, verifyModelCatalog } from '../src/models.ts'
-import { MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
+import { GatewayError, MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 
 const builtin = { model_id: 'builtin', model_name: 'Builtin', context_window: 131072, max_tokens: 8192 }
 const enterprise = { id: 'database-record-id', service_name: 'Enterprise Model', model_parameters: {
   model_id: 'enterprise-route', context_window: 262144, max_tokens: 16384, supports_images: true,
 } }
+const unsupportedPlan = () => new GatewayError('当前套餐不支持该功能,请升级套餐', { status: 403, code: 'TM.00001035' })
 type Fixture = { builtin?: unknown[]; settings?: unknown; pages?: unknown[]; thinking?: unknown }
 function client(fixture: Fixture = {}) {
   const calls: Array<{ path: string; body?: unknown }> = []
@@ -54,6 +55,41 @@ test('a disabled tenant switch suppresses enterprise requests', async () => {
   const fixture = client({ settings: { third_party_model_enabled: false } })
   const result = await discoverModels(fixture)
   assert.deepEqual(result.models.map(model => model.id), ['builtin'])
+  assert.ok(!fixture.calls.some(call => call.path.startsWith(THIRD_PARTY_MODELS_PATH)))
+})
+
+test.each([
+  { code: 'TM.00001035' },
+  { code: 'OTHER_CODE', providerCode: 'TM.00001035' },
+])('unsupported tenant plans retain the live builtin roster and thinking metadata (%j)', async details => {
+  const fixture = client({
+    builtin: [{ ...builtin, model_name: 'Live builtin', context_window: 262144 }],
+    settings: new GatewayError('当前套餐不支持该功能,请升级套餐', { status: 403, ...details }),
+    thinking: { variants: { builtin: { strengths: ['high'], default_strength: 'high' } } },
+  })
+  const result = await discoverModels(fixture)
+  assert.equal(result.source, 'gateway')
+  assert.equal(result.error, undefined)
+  assert.equal(result.capabilitiesComplete, true)
+  assert.deepEqual(result.models.map(model => ({ id: model.id, name: model.name, context: model.context,
+    strengths: model.strengths, defaultStrength: model.defaultStrength })), [
+    { id: 'builtin', name: 'Live builtin', context: 262144, strengths: ['high'], defaultStrength: 'high' },
+  ])
+  assert.ok(!fixture.calls.some(call => call.path.startsWith(THIRD_PARTY_MODELS_PATH)))
+  assert.deepEqual(fixture.calls.at(-1), { path: THINKING_VARIANTS_PATH, body: { model_names: ['builtin'] } })
+})
+
+test('an unsupported tenant plan removes cached enterprise models while refreshing builtins', async () => {
+  const catalog = new Catalog()
+  await catalog.refresh(client())
+  const fixture = client({ builtin: [{ ...builtin, model_name: 'Updated builtin' }], settings: unsupportedPlan() })
+  const result = await catalog.refresh(fixture)
+  assert.equal(result.source, 'gateway')
+  assert.equal(result.error, undefined)
+  assert.equal(result.changed, true)
+  assert.equal(catalog.lastError, undefined)
+  assert.deepEqual(catalog.models().map(model => [model.id, model.name]), [['builtin', 'Updated builtin']])
+  assert.deepEqual(result.changes?.removed, [{ id: 'enterprise-route', name: 'Enterprise Model' }])
   assert.ok(!fixture.calls.some(call => call.path.startsWith(THIRD_PARTY_MODELS_PATH)))
 })
 
@@ -176,8 +212,13 @@ test('absent totals use page size and require a terminal page', async () => {
 test('failed, malformed or incomplete enterprise discovery retains the last full catalog', async () => {
   const failures: Fixture[] = [
     { settings: new Error('offline') },
+    ...[401, 403, 500, 503].map(status => ({ settings: new GatewayError('permission or service failure', { status }) })),
+    ...[400, 401, 429, 500].map(status => ({ settings: new GatewayError('plan code with another HTTP status', { status, code: 'TM.00001035' }) })),
+    { settings: new GatewayError('another provider code', { status: 403, code: 'TM.00001035', providerCode: 'OTHER_CODE' }) },
+    { settings: Object.assign(new Error('not a gateway error'), { status: 403, code: 'TM.00001035' }) },
     { settings: {} },
     { settings: { code: 403, data: { third_party_model_enabled: false } } },
+    { pages: [unsupportedPlan()] },
     { pages: [{ error: 'permission denied', list: [] }] },
     { pages: [{ data: { status: 'PARTIAL_SUCCESS', list: [] } }] },
     { pages: [{ list: {} }] },
@@ -212,6 +253,30 @@ test('catalog verification accepts an enterprise ID without fabricating its budg
   }
   await assert.rejects(verifyModelCatalog(client({ builtin: [builtin, { ...builtin, enable: false }], settings: { third_party_model_enabled: false } })),
     (error: any) => error.code === 'catalog_empty_or_invalid', 'a disabled duplicate cannot pass the builtin shortcut')
+})
+
+test.each([
+  { label: 'empty', models: [] },
+  { label: 'disabled', models: [{ ...builtin, enable: false }] },
+])('an unsupported tenant plan cannot authorize an account with $label builtins', async ({ models }) => {
+  const fixture = client({ builtin: models, settings: unsupportedPlan() })
+  await assert.rejects(verifyModelCatalog(fixture), (error: any) => error.code === 'catalog_empty_or_invalid')
+  assert.ok(!fixture.calls.some(call => call.path.startsWith(THIRD_PARTY_MODELS_PATH) || call.path === THINKING_VARIANTS_PATH))
+})
+
+test('tenant plan handling preserves cancellation while the settings request fails', async () => {
+  const abort = new AbortController()
+  const fixture = client({ builtin: [] })
+  const getJson = fixture.getJson.bind(fixture)
+  fixture.getJson = async path => {
+    if (path === TENANT_SETTINGS_PATH) {
+      abort.abort()
+      throw unsupportedPlan()
+    }
+    return getJson(path)
+  }
+  await assert.rejects(verifyModelCatalog(fixture, { signal: abort.signal }), { name: 'AbortError' })
+  assert.ok(!fixture.calls.some(call => call.path.startsWith(THIRD_PARTY_MODELS_PATH) || call.path === THINKING_VARIANTS_PATH))
 })
 
 test('verification propagates cancellation and never requests another page after abort', async () => {

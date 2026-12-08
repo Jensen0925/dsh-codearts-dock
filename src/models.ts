@@ -176,9 +176,19 @@ async function readModelRoster(client: CatalogClient, options: { signal?: AbortS
     .filter(model => model !== undefined).map(model => [model.model_id, model])).values()]
   if (options.verificationOnly && builtins.some(model => model.enable)) return { payload, models: builtins, count: builtin.length }
 
-  const settings = catalogPayload(await client.getJson(TENANT_SETTINGS_PATH, options), TENANT_SETTINGS_PATH)
-  if (typeof settings?.third_party_model_enabled !== 'boolean') throw new GatewayError('租户模型设置格式无效')
-  const enterprise = settings.third_party_model_enabled ? await readEnterpriseModels(client, options) : []
+  let thirdPartyModelEnabled = false
+  try {
+    const settings = catalogPayload(await client.getJson(TENANT_SETTINGS_PATH, options), TENANT_SETTINGS_PATH)
+    if (typeof settings?.third_party_model_enabled !== 'boolean') throw new GatewayError('租户模型设置格式无效')
+    thirdPartyModelEnabled = settings.third_party_model_enabled
+  } catch (error) {
+    options.signal?.throwIfAborted()
+    // Trial plans deny this enterprise-only endpoint while builtin chat remains available.
+    // Other failures must still preserve the last complete enterprise catalog.
+    if (!(error instanceof GatewayError) || error.status !== 403
+      || (error.providerCode ?? error.code) !== 'TM.00001035') throw error
+  }
+  const enterprise = thirdPartyModelEnabled ? await readEnterpriseModels(client, options) : []
   const custom = enterprise.map(model => normalizeWireModel(model, true)).filter(model => model !== undefined)
   // Last record wins within each source. Builtin metadata wins a shared route ID;
   // disabled records stay in the map until after deduplication.
