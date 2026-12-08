@@ -10,6 +10,7 @@ import { afterAll, test, vi } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 const check = (name: string, fn: () => void | Promise<void>) => test(name, fn)
 // The fixture campaigns expire after this day. Date.now(), default dates, and
@@ -125,17 +126,20 @@ await check('re-adding the same AK updates in place instead of duplicating', asy
   assert.equal(result.added, false)
   assert.equal(accounts.readStore().accounts.length, before)
   const updated = accounts.readStore().accounts.find((a) => a.ak === 'AKONE0000000000001')
+  assert.ok(updated)
   assert.equal(updated.sk, 'sk1-rotated')
 })
 
 await check('switching the active account persists', async () => {
   const second = accounts.readStore().accounts.find((a) => a.ak === 'AKTWO0000000000002')
+  assert.ok(second)
   await accounts.setActiveAccount(second.id)
   assert.equal(accounts.activeAccount()?.id, second.id)
 })
 
 await check('removing the active account promotes what is left', async () => {
   const active = accounts.activeAccount()
+  assert.ok(active)
   await accounts.removeAccount(active.id)
   const store = accounts.readStore()
   assert.equal(store.accounts.some((a) => a.id === active.id), false)
@@ -553,25 +557,21 @@ process.env.HOME = scratchHome
 {
   const { mkdirSync, writeFileSync } = await import('node:fs')
 
-  /**
-   * Build a stand-in state.vscdb: SQLite noise with the sign-in blob embedded,
-   * which is what the real file looks like to a string reader.
-   */
+  /** Store a real SQLite row so the fixture exercises database semantics. */
   const writeStateDb = (home, blob) => {
     const dir = join(home, '.config', 'codearts-agent', 'User', 'globalStorage')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'state.vscdb'), blob)
+    const database = new DatabaseSync(join(dir, 'state.vscdb'))
+    try {
+      database.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)')
+      database.prepare('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)').run('authentication', blob)
+    } finally { database.close() }
   }
 
-  const blobWith = (expiresAt) =>
-    'SQLite format 3\u0000' +
-    'x'.repeat(300) +
-    '{"id":"huawei-cloud-authentication","originData":{"accessKey":"AKBORROW1",' +
-    '"secretKey":"skBorrow","securityToken":"tokBorrow","expiresAt":"' +
-    expiresAt +
-    '","account":{"label":"borrowed"}}}' +
-    '\u0000'.repeat(200) +
-    'junk { not json }'
+  const blobWith = (expiresAt) => JSON.stringify({
+    id: 'huawei-cloud-authentication', originData: { accessKey: 'AKBORROW1', secretKey: 'skBorrow',
+      securityToken: 'tokBorrow', expiresAt, account: { label: 'borrowed' } },
+  })
 
   // `readCodeArtsSignIn` resolves candidates through `homedir()`, which caches
   // the first HOME it sees, so point HOME at a scratch dir before importing.
@@ -595,8 +595,7 @@ process.env.HOME = scratchHome
     assert.equal(readCodeArtsSignIn(), null)
   })
 
-  // The anchor is what makes reading a binary file safe: without it there is no
-  // credential, even when the field names appear elsewhere in the file.
+  // Unrelated current rows cannot supply a credential without the provider ID.
   await check('a database without the sign-in anchor yields nothing', () => {
     writeStateDb(scratchHome, 'SQLite\u0000{"accessKey":"x","secretKey":"y","securityToken":"z"}')
     assert.equal(readCodeArtsSignIn(), null)

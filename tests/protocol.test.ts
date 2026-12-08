@@ -165,8 +165,8 @@ check('an upstream error frame is surfaced', () => {
   assert.equal(event.error, 'quota')
 })
 
-check('an unrecognised frame yields nothing rather than throwing', () => {
-  assert.deepEqual(parseStreamEvent('not json'), {})
+check('valid extension frames are ignored while damaged data fails explicitly', () => {
+  assert.throws(() => parseStreamEvent('not json'), /损坏的 JSON/)
   assert.deepEqual(parseStreamEvent('{"unrelated":true}'), {})
 })
 

@@ -17,10 +17,11 @@
 
 import { randomUUID, createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { isIP } from 'node:net'
 import { CredentialProvider, CredentialError } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
-import { MadaoClient, GatewayError } from './gateway.js'
+import { MadaoClient, GatewayError, DEFAULT_GATEWAY } from './gateway.js'
 import { verifyModelCatalog } from './models.js'
 import { BrowserAuthorization, ProbeError } from './browser-auth.js'
 import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.js'
@@ -44,6 +45,7 @@ import {
 } from './credentials.js'
 import {
   STORE_VERSION,
+  AccountStoreError,
   activeAccount,
   accountIdOf,
   addAccount,
@@ -76,14 +78,14 @@ import {
 } from './checkin.js'
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
-import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection, normalizeSavedModelOverrides } from './preferences.js'
-import { registerFeatureRoutes, applyPreferences, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
+import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection, normalizeSavedModelOverrides, normalizeRefreshInterval } from './preferences.js'
+import { registerFeatureRoutes, applyPreferences, activateCatalogScope, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
 import { accountHealth } from './health.js'
 import { ACTIVITY_LIMIT, createActivityStore } from './activity.js'
 import { resolveModelPromo } from './promo.js'
 import { createAccountPool } from './pool.js'
 import { testModelCapabilities } from './model-tests.js'
-import { ENV_AK, ENV_SK } from './paths.js'
+import { ENV_AK, ENV_SK, ENV_TOKEN } from './paths.js'
 
 /** Plugin name; also the client module id. */
 export const name = 'dsh-codearts-dock'
@@ -109,7 +111,7 @@ import z from '@deepseek-ai/schemastery'
 export const Config = z.object({
   enabled: z.boolean().default(true).description('关掉即禁用这个 provider，无需卸载插件'),
   gateway: z.string().description('网关地址，留空用内置地址'),
-  refreshIntervalMs: z.number().description('模型目录与积分的刷新间隔（毫秒）'),
+  refreshIntervalMs: z.number().min(60000).max(86400000).step(1).description('模型目录与积分的刷新间隔（毫秒）'),
   composerChip: z.boolean().default(true).description('在输入框旁显示积分'),
   dailyCheckinEnabled: z.boolean().default(false).description('开启后每天北京时间 09:00 起自动领取可领取的每日签到活动'),
   accountAutoSwitchEnabled: z.boolean().default(false).description('仅从勾选账号中自动选择，默认关闭'),
@@ -192,9 +194,20 @@ export function apply(ctx, config = {}) {
 
   const settings = { ...DEFAULTS, ...config }
   // Restore before timers and adapters start; preferences never include credentials.
-  try { Object.assign(settings, validatePreferences(readPreferences())) } catch {}
+  const savedPreferences = readPreferences()
+  try { Object.assign(settings, validatePreferences(savedPreferences)) } catch {}
+  settings.refreshIntervalMs = normalizeRefreshInterval(settings.refreshIntervalMs)
+  settings.modelSelectionScopes = {}
+  if (savedPreferences.modelSelectionScopes && typeof savedPreferences.modelSelectionScopes === 'object') {
+    for (const [scope, selection] of Object.entries(savedPreferences.modelSelectionScopes)) {
+      if (!/^[a-f0-9]{64}$/.test(scope)) continue
+      try { settings.modelSelectionScopes[scope] = validateSelection(selection) } catch {}
+    }
+  }
+  settings.modelSelectionScope = Object.hasOwn(settings.modelSelectionScopes, savedPreferences.modelSelectionScope ?? '') ? savedPreferences.modelSelectionScope : null
   settings.modelOverrides = normalizeSavedModelOverrides(settings.modelOverrides)
-  const restoredPool = reconcileAccountPool(settings)
+  const locatedAtStartup = locateStore()
+  const restoredPool = locatedAtStartup.error ? null : reconcileAccountPool(settings, locatedAtStartup.store)
   if (restoredPool) {
     Object.assign(settings, restoredPool)
     void persistPreferences(restoredPool).catch(() => {})
@@ -211,6 +224,10 @@ export function apply(ctx, config = {}) {
   let rescheduleDailyCheckin = () => {}
   if (settings.enabled === false) return
 
+  const lifecycle = new AbortController()
+  ctx.effect(() => () => lifecycle.abort(new DOMException('插件已卸载', 'AbortError')), 'codearts-dock: task lifecycle')
+  const ownedFetch = (input, init = {}) => fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, lifecycle.signal]) : lifecycle.signal })
+
   const logger = createLogger()
   const activityStore = createActivityStore()
   const pendingActivity = new Set()
@@ -218,8 +235,8 @@ export function apply(ctx, config = {}) {
   const activity = {
     ...activityStore,
     record(...args) {
-      if (activityDisposed) return Promise.resolve(false)
-      const write = Promise.resolve().then(() => activityStore.record(...args)).catch(() => false)
+      if (activityDisposed || lifecycle.signal.aborted) return Promise.resolve(false)
+      const write = Promise.resolve().then(() => !activityDisposed && !lifecycle.signal.aborted && activityStore.record(...args)).catch(() => false)
       pendingActivity.add(write)
       void write.finally(() => pendingActivity.delete(write))
       return write
@@ -231,19 +248,17 @@ export function apply(ctx, config = {}) {
   }, 'codearts-dock: activity history')
   const credentials = new CredentialProvider()
   const catalog = new Catalog({ log: logger })
-  // A restart begins on the fallback table until the first refresh lands. A
-  // persisted catalog means the picker is right the moment the plugin loads.
-  catalog.configure({ enabledIds: settings.enabledModelIds, overrides: settings.modelOverrides })
+  ctx.effect(() => () => catalog.dispose(), 'codearts-dock: catalog lifecycle')
+  catalog.configure({ enabledIds: null, overrides: {} })
   const CATALOG_CACHE = join(CONFIG_DIR, 'catalog.json')
-  if (catalog.loadPersisted(CATALOG_CACHE)) {
-    logger(`已加载上次的模型清单（${catalog.models().length} 个），等待刷新确认`)
-  }
+  // Restore only after resolving the current gateway/principal scope.
 
   // One gateway client for the read-only endpoints, rebuilt when the
   // credential is renewed.
   let shared = null
   const client = async () => {
     const resolved = await credentials.resolve()
+    lifecycle.signal.throwIfAborted()
     const gateway = settings.gateway
     const key = { ...resolved.key }
     if (shared && shared.gateway === gateway && shared.ak === key.ak && shared.sk === key.sk && shared.securityToken === key.securityToken) {
@@ -252,6 +267,7 @@ export function apply(ctx, config = {}) {
     const next = new MadaoClient({
       credentials: key,
       gateway,
+      fetch: ownedFetch,
     })
     shared = { client: next, gateway, ak: key.ak, sk: key.sk, securityToken: key.securityToken }
     return { client: next, resolved }
@@ -277,6 +293,7 @@ export function apply(ctx, config = {}) {
       credentials,
       accountPool,
       catalog,
+      signal: lifecycle.signal,
       gateway: () => settings.gateway,
       attachments: () => ctx.get('attachments'),
       log: logger,
@@ -331,6 +348,34 @@ export function apply(ctx, config = {}) {
 
   // ── catalog refresh ──────────────────────────────────────────────────────
   let refreshing = null
+  let refreshInput = null
+  let refreshGeneration = 0
+  const inputSignature = () => {
+    const located = locateStore()
+    const selected = activeAccount(located.store)
+    // The desktop CodeArts credential is a lower-priority candidate, but it is
+    // still an identity input. Read its candidate fingerprint so a sign-in
+    // switch invalidates an in-flight catalog refresh even when no env/file
+    // account changed.
+    const candidateInputs = listCandidates().map(candidate => ({
+      source: candidate.source, accountId: candidate.accountId ?? null,
+      ak: candidate.key?.ak ?? null, sk: candidate.key?.sk ?? null, token: candidate.key?.securityToken ?? null,
+      expiresAt: candidate.key?.expiresAt ?? null,
+    }))
+    return createHash('sha256')
+      .update(JSON.stringify([settings.gateway ?? DEFAULT_GATEWAY,
+        process.env[ENV_AK], process.env[ENV_SK], process.env[ENV_TOKEN],
+        selected?.id, selected?.ak, selected?.sk, selected?.securityToken, selected?.identityKey, located.status]))
+      .update(JSON.stringify(candidateInputs)).digest('hex')
+  }
+  const scopeOf = (resolved) => {
+    const stored = resolved.accountId && locateStore().store.accounts.find(account => account.id === resolved.accountId)
+    const identity = parseIdentity(resolved.key.securityToken)
+    const candidate = listCandidates().find(entry => entry.source === resolved.source && entry.accountId === resolved.accountId)
+    const principal = stored?.identityKey ?? (identity.domainId && identity.userId ? accountIdentityKey(identity) : null)
+      ?? ['credential-source', resolved.source, stored?.ak ?? candidate?.key.ak ?? resolved.key.ak]
+    return createHash('sha256').update(JSON.stringify([new URL(settings.gateway || DEFAULT_GATEWAY).href.replace(/\/$/, ''), principal, 1])).digest('hex')
+  }
   let catalogFailed = false
   const catalogActivity = async (result, error) => {
     const failed = Boolean(error || result.error || result.source !== 'gateway')
@@ -341,20 +386,41 @@ export function apply(ctx, config = {}) {
     }
     catalogFailed = failed
   }
-  const refresh = async () => {
-    if (refreshing) return refreshing
-    refreshing = (async () => {
+  const refresh = async (retries = 1) => {
+    if (lifecycle.signal.aborted) return { changed: false, source: catalog.source, stale: true }
+    const input = inputSignature()
+    if (refreshing && refreshInput === input) return refreshing
+    if (refreshInput !== null && refreshInput !== input) {
+      catalog.activateScope(null)
+      ctx.emit('llm/models-updated', PROVIDER_ID)
+    }
+    refreshInput = input
+    const generation = ++refreshGeneration
+    const isCurrent = () => !lifecycle.signal.aborted && generation === refreshGeneration && input === inputSignature()
+    const staleResult = () => retries > 0 && !lifecycle.signal.aborted && generation === refreshGeneration && input !== inputSignature()
+      ? refresh(retries - 1)
+      : { changed: false, source: catalog.source, stale: true }
+    catalog.invalidate()
+    const pending = (async () => {
       try {
-        const { client: gateway } = await client()
+        const { client: gateway, resolved } = await client()
+        if (!isCurrent()) return staleResult()
+        const scope = scopeOf(resolved)
+        const changedScope = catalog.scope !== scope
+        const scopeDeps = { settings, catalog, ctx, signal: lifecycle.signal }
+        if (!await activateCatalogScope(scopeDeps, scope, isCurrent)) return staleResult()
+        if (changedScope) catalog.loadPersisted(CATALOG_CACHE, scope)
         const priorIds = catalog.models().map(model => model.id)
         const hadLiveBaseline = catalog.source === 'gateway' || catalog.source === 'cache'
-        const result = await catalog.refresh(gateway)
-        if (result.changes?.added?.length && hadLiveBaseline && settings.enabledModelIds === null) {
+        const result = await catalog.refresh(gateway, { scope, revision: healthSignature(resolved.key, settings.gateway), signal: lifecycle.signal, isCurrent })
+        if (!isCurrent() || result.stale) return staleResult()
+        if (result.changes?.added?.length && hadLiveBaseline && priorIds.length > 0 && settings.enabledModelIds === null) {
           // Preserve the previous checked set; a new upstream model needs explicit consent.
-          await applyPreferences({ settings, catalog, ctx }, current => current.enabledModelIds === null
+          await applyPreferences({ settings, catalog, ctx, signal: lifecycle.signal, isCurrent }, current => isCurrent() && catalog.scope === scope && current.enabledModelIds === null
             ? { enabledModelIds: priorIds, modelOverrides: current.modelOverrides }
             : {})
         }
+        if (!isCurrent()) return staleResult()
         if (result.changed) {
           // Persist before announcing, so a crash between the two leaves the
           // cache consistent with what listeners were told.
@@ -365,14 +431,16 @@ export function apply(ctx, config = {}) {
         await catalogActivity(result)
         return result
       } catch (error) {
+        if (!isCurrent()) return staleResult()
         logger(`刷新失败：${error?.message ?? error}`)
         await catalogActivity({ source: catalog.source }, error)
         return { changed: false, source: catalog.source, error: String(error?.message ?? error) }
       } finally {
-        refreshing = null
+        if (refreshing === pending) refreshing = null
       }
     })()
-    return refreshing
+    refreshing = pending
+    return pending
   }
 
   // A first refresh that fails must not prevent activation: the plugin still
@@ -385,7 +453,7 @@ export function apply(ctx, config = {}) {
     const schedule = () => {
       clearTimeout(timer)
       if (disposed) return
-      timer = setTimeout(async () => { await refresh(); schedule() }, Math.max(60000, Number(settings.refreshIntervalMs) || DEFAULT_REFRESH_MS))
+      timer = setTimeout(async () => { await refresh(); schedule() }, normalizeRefreshInterval(settings.refreshIntervalMs))
       timer.unref?.()
     }
     rescheduleCatalog = schedule
@@ -399,7 +467,7 @@ export function apply(ctx, config = {}) {
     let disposed = false
     let timer
     let running = null
-    const enabled = () => !disposed && settings.dailyCheckinEnabled === true
+    const enabled = () => !disposed && !lifecycle.signal.aborted && settings.dailyCheckinEnabled === true
     const canRun = () => {
       const now = new Date()
       return enabled() && nextDailyCheckinAt(now, now.getTime()) <= now.getTime()
@@ -438,16 +506,17 @@ export function apply(ctx, config = {}) {
           try {
             targets.push({
               id: account.id,
-              client: new MadaoClient({ credentials: await tripleOf(account), gateway: settings.gateway }),
+              client: new MadaoClient({ credentials: await tripleOf(account, { signal: lifecycle.signal }), gateway: settings.gateway, fetch: ownedFetch }),
             })
           } catch (error) {
-            await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials' })
+            await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: lifecycle.signal })
             credentialFailures.push({ id: account.id, reason: message(error) })
             logger(`每日自动签到跳过账号「${account.label ?? defaultLabel(account.ak)}」：${error?.message ?? error}`)
           }
         }
         if (!canRun()) return null
-        const summary = await serializeCheckin(() => claimAllDaily({ targets, dailyOnly: true, shouldContinue: canRun, shouldInclude: hasAccount }))
+        const summary = await serializeCheckin(() => claimAllDaily({ targets, dailyOnly: true, signal: lifecycle.signal, shouldContinue: canRun, shouldInclude: hasAccount }))
+        if (!canRun()) return null
         summary.attempted += credentialFailures.length
         summary.failures.push(...credentialFailures)
         // A retry state also changes after an unsuccessful write or a successful
@@ -494,14 +563,14 @@ export function apply(ctx, config = {}) {
             kind: 'exact',
             path: `${ROUTE_PREFIX}${path}`,
             handler: (req, res) => {
-              void handleRoute(req, res, handler)
+              void handleRoute(req, res, handler, lifecycle.signal)
             },
           }),
         `codearts-dock: route ${path}`,
       )
     }
 
-    const deps = { credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs, activity, healthChecks, healthCache, serializeCheckin, rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear(); triplePending.clear() } }
+    const deps = { credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs, signal: lifecycle.signal, fetch: ownedFetch, activity, healthChecks, healthCache, serializeCheckin, isCatalogCurrent: () => !lifecycle.signal.aborted && refreshInput === inputSignature(), rescheduleCatalog: () => rescheduleCatalog(), rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow), invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear(); triplePending.clear() } }
 
     const browserAuth = new BrowserAuthorization({ onFinished: sessionId => { void closeIsolatedBrowser(sessionId) }, onAuthorized: async (grant, signal) => {
       signal.throwIfAborted()
@@ -714,7 +783,8 @@ async function buildStatus(deps) {
       savedAk: saved ? maskKey(saved.ak) : null,
       savedSk: saved ? maskKey(saved.sk) : null,
       path: CREDENTIAL_PATH,
-      error: deps.credentials.errorText ?? null,
+      error: located.error?.message ?? deps.credentials.errorText ?? null,
+      storageStatus: located.status,
       candidates: candidates.map((candidate) => ({
         source: candidate.source,
         label: candidate.label,
@@ -749,10 +819,11 @@ async function buildModels(deps) {
   // ADAPTER will use, so a page that reported the upstream value would show one
   // thing and send another.
   const all = deps.catalog.models().map((model) => deps.catalog.effective(model)).filter(Boolean)
-  const overrides = deps.settings.modelOverrides ?? {}
-  const selectionIsDefault = deps.settings.enabledModelIds === null
+  const overrides = deps.catalog.overrides ?? {}
+  const selectionIsDefault = deps.catalog.enabledIds === null
   return {
     ok: true,
+    scope: deps.catalog.scope,
     source: deps.catalog.source,
     refreshedAt: deps.catalog.refreshedAt ?? null,
     changes: deps.catalog.lastChanges ?? null,
@@ -810,7 +881,7 @@ async function buildAccount(deps) {
     return {
       ok: false,
       composerChip: deps.settings.composerChip !== false,
-      stage: error instanceof CredentialError ? 'credentials' : 'gateway',
+      stage: error instanceof CredentialError || error instanceof AccountStoreError ? 'credentials' : 'gateway',
       error: error?.message ?? String(error),
     }
   }
@@ -852,12 +923,14 @@ async function inspectAccount(account, deps, force = false) {
   const existing = deps.healthChecks.get(account.id)
   if (existing?.signature === signature) return existing.promise
   const operation = (async () => {
+    const isCurrent = () => !deps.signal?.aborted && readStore().accounts.some(current => current.id === account.id && healthSignature(current, deps.settings.gateway) === signature)
     if (force) tripleCache.delete(account.id)
     const entry = { ...publicAccount(account, readStore()), credit: null, creditCheckedAt: null, creditIdentity: signature, checkin: null, error: null }
     let failure
     try {
-      const triple = await tripleOf(account)
-      const client = new MadaoClient({ credentials: triple, gateway })
+      const triple = await tripleOf(account, { signal: deps.signal })
+      const client = new MadaoClient({ credentials: triple, gateway,
+        fetch: (input, init) => fetch(input, { ...init, signal: deps.signal ? AbortSignal.any([deps.signal, ...(init?.signal ? [init.signal] : [])]) : init?.signal }) })
       const credit = await readCredit(client, { strict: true })
       if (credit) {
         entry.credit = { remain: credit.remain, total: credit.total, plan: credit.plan ?? null, expiring: credit.expiringTotal ?? 0 }
@@ -896,16 +969,16 @@ async function inspectAccount(account, deps, force = false) {
         unavailable: checkin.unavailable ?? [],
       }
       const identity = parseIdentity(triple.securityToken)
-      if (!account.accountName && identity.accountName) {
+      if (isCurrent() && !account.accountName && identity.accountName) {
         entry.accountName = identity.accountName
-        await rememberAccountName(account.id, identity.accountName)
+        await rememberAccountName(account.id, identity.accountName, account, { signal: deps.signal, shouldContinue: isCurrent })
       }
       // Backfill both login kinds while their own authenticated triple is available.
       // A failed optional identity lookup must not hide a valid balance or check-in.
-      if (!account.identityKey) {
+      if (isCurrent() && !account.identityKey) {
         try {
           const principal = identity.domainId && identity.userId ? identity : await readAccountIdentity(client)
-          await rememberAccountIdentity(account.id, principal, account.authType === 'browser' ? triple : account)
+          await rememberAccountIdentity(account.id, principal, account.authType === 'browser' ? triple : account, { signal: deps.signal, shouldContinue: isCurrent })
         } catch {}
       }
     } catch (error) {
@@ -916,13 +989,19 @@ async function inspectAccount(account, deps, force = false) {
     }
     entry.health = accountHealth({ error: failure, credit: entry.credit })
     const current = readStore().accounts.find((item) => item.id === account.id)
-    if (current && healthSignature(current, deps.settings.gateway) === signature && deps.healthChecks.get(account.id)?.promise === operation) deps.healthCache.set(account.id, entry)
+    if (!isCurrent()) return staleAccountInspection(current, readStore())
+    if (current && deps.healthChecks.get(account.id)?.promise === operation) deps.healthCache.set(account.id, entry)
     return entry
   })()
   deps.healthChecks.set(account.id, { signature, promise: operation })
   try { return await operation } finally {
     if (deps.healthChecks.get(account.id)?.promise === operation) deps.healthChecks.delete(account.id)
   }
+}
+
+function staleAccountInspection(account, store) {
+  return account ? { ...publicAccount(account, store), credit: null, creditCheckedAt: null, checkin: null,
+    creditIdentity: null, health: accountHealth(), stale: true, error: '账号凭证已变更，请重新检查' } : null
 }
 
 function healthSignature(account, gateway) {
@@ -965,8 +1044,9 @@ async function handleAccounts(deps) {
       environmentOverride: Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
       lastSwitch: deps.accountPool.lastSwitch,
     },
-    accounts: accounts.filter(account => currentById.has(account.id))
-      .map(account => ({ ...account, ...publicAccount(currentById.get(account.id), current), inPool: poolIds.has(account.id) })),
+    accounts: accounts.filter(account => account && currentById.has(account.id))
+      .map(account => ({ ...(account.creditIdentity === healthSignature(currentById.get(account.id), deps.settings.gateway) ? account : staleAccountInspection(currentById.get(account.id), current)),
+        ...publicAccount(currentById.get(account.id), current), inPool: poolIds.has(account.id) })),
     today: todaySummary(current.accounts.map(({ id, label, ak }) => ({ id, label: label ?? defaultLabel(ak) })), new Date()),
   }
 }
@@ -1164,16 +1244,23 @@ async function handleAccountExport(deps) {
  */
 async function handleModelSelection(req, deps) {
   const body = await readJsonBody(req)
+  const scope = deps.catalog.scope
+  if (!deps.isCatalogCurrent() || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
   const selection = validateSelection({ enabledModelIds: body.enabledIds, modelOverrides: body.overrides ?? {} })
-  await applyPreferences(deps, selection)
-  // Announce the new catalog so the picker reloads without a restart.
-  deps.ctx.emit('llm/models-updated', PROVIDER_ID)
+  const saved = await applyPreferences({ ...deps, isCurrent: () => deps.catalog.scope === scope && deps.isCatalogCurrent() }, selection)
+  if (saved?.stale || saved?.ok === false) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
+  if (deps.signal?.aborted || deps.catalog.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
   return { ok: true, enabled: deps.catalog.visible().length, total: deps.catalog.models().length }
 }
 
 /** Probe a draft with an isolated session; never write it into preferences. */
 async function handleModelTest(req, deps) {
   const body = await readJsonBody(req)
+  const scope = deps.catalog.scope
+  const assertCurrent = () => {
+    if (!deps.isCatalogCurrent() || deps.catalog.scope !== scope || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
+  }
+  assertCurrent()
   const model = typeof body.modelId === 'string' ? deps.catalog.find(body.modelId) : undefined
   if (!model) throw new HttpError(400, '请选择目录中的模型进行测试')
   if (model.context < MIN_CONTEXT_WINDOW) throw new InputError('该模型的上下文不足 128K，无法满足当前宿主默认压缩预算，请选择更大上下文的模型')
@@ -1199,6 +1286,7 @@ async function handleModelTest(req, deps) {
   const run = async () => {
     const resolved = await deps.credentials.resolve()
     controller.signal.throwIfAborted()
+    assertCurrent()
     const sessionId = `codearts-test-${randomUUID()}`
     const client = new MadaoClient({
       credentials: resolved.key,
@@ -1208,10 +1296,14 @@ async function handleModelTest(req, deps) {
     })
     let sawText = false
     try {
+      assertCurrent()
       await client.heartbeat('busy')
       controller.signal.throwIfAborted()
+      assertCurrent()
       if (body.capabilities === true) {
-        return await testModelCapabilities({ client, model: { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }, items: body.items, signal: controller.signal })
+        const capabilities = await testModelCapabilities({ client, model: { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }, items: body.items, signal: controller.signal })
+        assertCurrent()
+        return capabilities
       }
       for await (const event of client.streamChat({
         model: model.id,
@@ -1225,10 +1317,11 @@ async function handleModelTest(req, deps) {
         if (event.error) throw new Error(event.error)
       }
       controller.signal.throwIfAborted()
+      assertCurrent()
       if (!sawText) throw new Error('模型未返回正文，请稍后重试或检查推理设置')
     } finally {
       // Release only this probe's session, even when its main request timed out.
-      client.fetch = (input, init) => globalThis.fetch(input, { ...init, signal: AbortSignal.timeout(5000) })
+      client.fetch = (input, init) => globalThis.fetch(input, { ...init, signal: deps.signal ? AbortSignal.any([deps.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000) })
       void client.heartbeat('idle').catch(() => {})
     }
   }
@@ -1260,7 +1353,7 @@ async function handleCheckinStatus(deps) {
   const accounts = await mapAccountsWithConcurrency(store.accounts, async (account) => {
     const entry = { id: account.id, label: account.label ?? defaultLabel(account.ak), state: null, error: null }
     try {
-      const client = new MadaoClient({ credentials: await tripleOf(account), gateway: deps.settings.gateway })
+      const client = new MadaoClient({ credentials: await tripleOf(account, { signal: deps.signal }), gateway: deps.settings.gateway, fetch: deps.fetch })
       entry.state = await readCheckin(client, { now, state, accountId: account.id })
     } catch (error) {
       // Keep one account's gateway/credential failure isolated from the pool.
@@ -1284,12 +1377,13 @@ async function handleCheckinClaim(req, deps) {
   if (!account) throw new HttpError(400, '没有这个账号')
   let credentialsPrepared = false
   try {
-    const client = new MadaoClient({ credentials: await tripleOf(account), gateway: deps.settings.gateway })
+    const client = new MadaoClient({ credentials: await tripleOf(account, { signal: deps.signal }), gateway: deps.settings.gateway, fetch: deps.fetch })
     const preparedAt = new Date()
     credentialsPrepared = true
     const result = await deps.serializeCheckin(async () => {
-      await clearCheckinCredentialFailure(account.id, { now: preparedAt })
-      return claimDaily(client, { accountId: account.id })
+      if (!hasAccount(account.id)) throw new HttpError(404, '账号已移除，不再执行签到')
+      await clearCheckinCredentialFailure(account.id, { now: preparedAt, signal: deps.signal })
+      return claimDaily(client, { accountId: account.id, signal: deps.signal, shouldContinue: () => !deps.signal?.aborted && hasAccount(account.id) })
     })
     deps.healthCache.delete(account.id)
     deps.healthChecks.delete(account.id)
@@ -1304,9 +1398,10 @@ async function handleCheckinClaim(req, deps) {
   } catch (error) {
     deps.healthCache.delete(account.id)
     deps.healthChecks.delete(account.id)
-    const failure = await recordCheckinReadFailure(account.id, error, credentialsPrepared
+    if (!hasAccount(account.id)) return { ok: false, claimed: false, reason: '账号已移除，不再执行签到' }
+    const failure = await recordCheckinReadFailure(account.id, error, { signal: deps.signal, ...(credentialsPrepared
       ? { prefix: '执行签到失败', phase: 'benefits' }
-      : { prefix: '准备签到凭证失败', phase: 'credentials' })
+      : { prefix: '准备签到凭证失败', phase: 'credentials' }) })
     return { ok: false, claimed: false, reason: error?.message ?? String(error), ...retryStatus(failure) }
   } finally {
     deps.rescheduleDailyCheckin(false)
@@ -1324,20 +1419,20 @@ async function handleCheckinClaimAll(req, deps) {
     try {
       targets.push({
         id: account.id,
-        client: new MadaoClient({ credentials: await tripleOf(account), gateway: deps.settings.gateway }),
+        client: new MadaoClient({ credentials: await tripleOf(account, { signal: deps.signal }), gateway: deps.settings.gateway, fetch: deps.fetch }),
         preparedAt: new Date(),
       })
     } catch (error) {
       // An account whose key cannot be exchanged is skipped, not fatal.
-      await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials' })
+      await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: deps.signal })
       credentialFailures.push({ id: account.id, reason: message(error) })
     }
   }
   const summary = await deps.serializeCheckin(async () => {
     for (const target of targets) {
-      if (hasAccount(target.id)) await clearCheckinCredentialFailure(target.id, { now: target.preparedAt })
+      if (hasAccount(target.id)) await clearCheckinCredentialFailure(target.id, { now: target.preparedAt, signal: deps.signal })
     }
-    return claimAllDaily({ targets, shouldInclude: hasAccount })
+    return claimAllDaily({ targets, signal: deps.signal, shouldContinue: () => !deps.signal?.aborted, shouldInclude: hasAccount })
   })
   summary.attempted += credentialFailures.length
   summary.failures.push(...credentialFailures)
@@ -1459,7 +1554,8 @@ class HttpError extends Error {
  *
  * Signals, in order of authority:
  *   - `Sec-Fetch-Site: cross-site` — a cross-site caller is refused outright.
- *   - `Origin`, else `Referer` — must name exactly the Host header's authority.
+ *   - `Host` — must name a loopback address or localhost and this listener's port.
+ *   - `Origin` and `Referer` — must name that Host with the listener's scheme.
  *   - Neither header — allowed: a browser fetch always sends at least one, so
  *     this is a non-browser client (curl, a script), which is the user's own
  *     action on their own machine and outside what this fence covers.
@@ -1468,27 +1564,39 @@ function isSameOrigin(req) {
   const site = String(req.headers?.['sec-fetch-site'] ?? '').toLowerCase()
   if (site === 'cross-site') return false
 
-  /** `host:port` for a URL string, or null when it does not parse. */
-  const authorityOf = (value) => {
+  /** Only a trusted local Host can establish this server's browser origin. */
+  const originOf = (value) => {
     try {
       const parsed = new URL(value)
-      // Default ports collapse, so `http://h:80` equals `http://h`.
-      const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80')
-      return `${parsed.hostname.toLowerCase()}:${port}`
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null
+      return parsed.origin
     } catch {
       return null
     }
   }
 
   const host = String(req.headers?.host ?? '')
-  const own = host === '' ? null : authorityOf(`http://${host}`)
+  const protocol = req.socket?.encrypted ? 'https:' : 'http:'
+  let own = null
+  if (host !== '') {
+    // Host is client-controlled even when the TCP peer is loopback. Checking
+    // only Host == Origin would let a DNS-rebound public domain export keys.
+    if (/[\s\\/@?#]/.test(host)) return false
+    try {
+      const parsed = new URL(`${protocol}//${host}`)
+      const hostname = parsed.hostname.toLowerCase()
+      if (!(hostname === 'localhost' || hostname === '[::1]' || isIP(hostname) === 4 && hostname.startsWith('127.'))) return false
+      if (req.socket?.localPort && Number(parsed.port || (protocol === 'https:' ? 443 : 80)) !== req.socket.localPort) return false
+      own = parsed.origin
+    } catch { return false }
+  }
 
   for (const header of ['origin', 'referer']) {
     const value = req.headers?.[header]
     if (typeof value !== 'string' || value === '') continue
     // 'null' is the opaque origin of a sandboxed frame or a `file://` page.
     if (value === 'null') return false
-    const seen = authorityOf(value)
+    const seen = originOf(value)
     if (seen === null) return false
     // A browser always sends Host, so an absent Host plus an Origin is not a
     // same-page request; refuse it rather than skipping the comparison.
@@ -1505,14 +1613,15 @@ function isSameOrigin(req) {
  * the account balance, and a hostname resolving to 127.0.0.1 must not reach
  * it from a browser.
  */
-async function handleRoute(req, res, handler) {
+async function handleRoute(req, res, handler, signal) {
   const controller = new AbortController()
   const closed = () => { if (!res.writableEnded) controller.abort() }
-  req.codeartsSignal = controller.signal
+  req.codeartsSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
   res.once?.('close', closed)
   req.once?.('aborted', closed)
   if (req.aborted) controller.abort()
   try {
+    req.codeartsSignal.throwIfAborted()
     const target = req.url ?? '/'
     if (!target.startsWith('/') || target.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(target)) throw new HttpError(400, '请求地址无效')
     const url = new URL(target, 'http://127.0.0.1')
@@ -1537,7 +1646,7 @@ async function handleRoute(req, res, handler) {
     if (mutating) res.setHeader('Allow', 'POST')
     return json(res, 405, { ok: false, error: 'method not allowed' })
   } catch (error) {
-    const status = error instanceof HttpError ? error.status : error instanceof InputError ? 400 : 500
+    const status = error instanceof HttpError ? error.status : error instanceof InputError ? error.status ?? 400 : 500
     return json(res, status, { ok: false, error: message(error) })
   } finally {
     res.removeListener?.('close', closed)

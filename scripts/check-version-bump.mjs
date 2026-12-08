@@ -2,34 +2,15 @@
 /** Check that a release commit sets a newer package version matching its subject. */
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { parseVersion, compareVersions } from './semver.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const SUBJECT = /^([a-z]+)(?:\(([a-z0-9][a-z0-9/-]*)\))?(!)?: (\S.*)$/
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/
-
-function parseVersion(value) {
-  const match = value.match(VERSION)
-  if (!match) return null
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease: match[4] }
-}
-
-function compareVersions(left, right) {
-  const a = parseVersion(left)
-  const b = parseVersion(right)
-  if (!a || !b) return Number.NaN
-  for (const key of ['major', 'minor', 'patch']) {
-    if (a[key] !== b[key]) return a[key] - b[key]
-  }
-  if (a.prerelease === b.prerelease) return 0
-  if (a.prerelease === undefined) return 1
-  if (b.prerelease === undefined) return -1
-  return a.prerelease.localeCompare(b.prerelease)
-}
 
 function releaseVersion(subject) {
   const match = subject.match(SUBJECT)
   if (!match || match[1] !== 'chore') return null
-  return match[4].match(/^release v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1] ?? null
+  return match[4].match(/^release v(\S+)$/)?.[1] ?? null
 }
 
 /** Return an explanation when a release commit's manifest version is incorrect. */

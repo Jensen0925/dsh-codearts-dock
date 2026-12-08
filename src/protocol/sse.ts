@@ -6,17 +6,17 @@ import { readProviderFailure } from '../provider-errors.js'
  *
  * The gateway streams OpenAI-shaped chunks (`data: {...}`), so the parser
  * reads that shape first and keeps a tolerant fallback for an ai-sdk-shaped
- * event, which the same endpoint has been observed to emit. An unrecognised
- * event yields nothing rather than throwing: a single unknown frame must not
- * abort an otherwise healthy response.
+ * event, which the same endpoint has been observed to emit. Valid extension
+ * events can be ignored; malformed data must never disappear from a reply.
  */
 
 /**
  * @typedef {object} ParsedEvent
  * @property {string} [text] visible text delta.
  * @property {string} [reasoning] reasoning delta.
- * @property {Array<object>} [toolCalls] tool-call deltas, passed through verbatim.
+ * @property {Array<object>} [toolCalls] tool-call deltas; complete messages receive positional indexes.
  * @property {string} [finish] finish reason.
+ * @property {string} [stepFinish] a completed intermediate step, not the response.
  * @property {{inputTokens: number, outputTokens: number, totalTokens: number}} [usage] usage.
  * @property {string} [error] upstream error text.
  * @property {string} [errorCode] original upstream error code.
@@ -129,9 +129,11 @@ export function parseStreamEvent(data) {
   try {
     obj = JSON.parse(trimmed)
   } catch {
-    return {}
+    throw new StreamProtocolError('码道对话流包含损坏的 JSON 数据帧')
   }
-  if (obj === null || typeof obj !== 'object') return {}
+  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new StreamProtocolError('码道对话流数据帧必须为对象')
+  }
 
   /** @type {ParsedEvent} */
   const out = {}
@@ -142,24 +144,33 @@ export function parseStreamEvent(data) {
   }
 
   // ── OpenAI chat-completions chunk ────────────────────────────────────────
+  if (obj.choices !== undefined && !Array.isArray(obj.choices)) throw new StreamProtocolError('码道对话流 choices 字段无效')
   if (Array.isArray(obj.choices)) {
     // Usage arrives on its own frame with an empty `choices` array.
     if (obj.usage) out.usage = readUsage(obj.usage)
 
     const choice = obj.choices[0]
-    if (!choice) return out
+    if (choice === undefined) return out
+    if (!choice || typeof choice !== 'object' || Array.isArray(choice)) throw new StreamProtocolError('码道对话流 choice 数据无效')
 
     const delta = choice.delta ?? choice.message ?? {}
+    if (typeof delta !== 'object' || Array.isArray(delta)) throw new StreamProtocolError('码道对话流增量数据无效')
+    for (const field of ['content', 'reasoning_content', 'reasoning']) {
+      if (delta[field] != null && typeof delta[field] !== 'string') throw new StreamProtocolError(`码道对话流 ${field} 字段无效`)
+    }
+    if (delta.tool_calls != null && !Array.isArray(delta.tool_calls)) throw new StreamProtocolError('码道对话流工具调用字段无效')
+    if (choice.finish_reason != null && typeof choice.finish_reason !== 'string') throw new StreamProtocolError('码道对话流完成原因无效')
     if (typeof delta.content === 'string' && delta.content !== '') out.text = delta.content
     if (typeof delta.reasoning_content === 'string' && delta.reasoning_content !== '') {
       out.reasoning = delta.reasoning_content
     }
     if (typeof delta.reasoning === 'string' && delta.reasoning !== '') out.reasoning = delta.reasoning
-    // Tool calls must pass through untouched: dropping them loses every
-    // action the model asked for and surfaces as `finish_reason: tool_calls`
-    // with empty content, which the host reports as a broken response.
+    // Complete messages omit stream indexes; their array order supplies the
+    // identity that fragmented deltas already carry explicitly.
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
-      out.toolCalls = delta.tool_calls
+      out.toolCalls = choice.delta == null
+        ? delta.tool_calls.map((call, index) => call && typeof call === 'object' && !Array.isArray(call) && call.index === undefined ? { ...call, index } : call)
+        : delta.tool_calls
     }
     if (typeof choice.finish_reason === 'string' && choice.finish_reason !== '') out.finish = choice.finish_reason
     return out
@@ -169,17 +180,23 @@ export function parseStreamEvent(data) {
   const type = typeof obj.type === 'string' ? obj.type : ''
   if (type === 'text-delta' || type === 'text_delta') {
     const text = obj.delta ?? obj.textDelta ?? obj.text
-    if (typeof text === 'string') out.text = text
+    if (typeof text !== 'string') throw new StreamProtocolError('码道对话流正文增量无效')
+    out.text = text
     return out
   }
   if (type === 'reasoning' || type === 'reasoning-delta') {
     const reasoning = obj.delta ?? obj.textDelta ?? obj.text
-    if (typeof reasoning === 'string') out.reasoning = reasoning
+    if (typeof reasoning !== 'string') throw new StreamProtocolError('码道对话流思考增量无效')
+    out.reasoning = reasoning
     return out
   }
   if (type === 'finish' || type === 'finish-step') {
     const finish = obj.finishReason ?? obj.finish_reason ?? 'stop'
-    if (typeof finish === 'string' && finish !== '') out.finish = finish
+    if (typeof finish !== 'string' || finish === '') throw new StreamProtocolError('码道对话流完成原因无效')
+    if (typeof finish === 'string' && finish !== '') {
+      if (type === 'finish') out.finish = finish
+      else out.stepFinish = finish
+    }
     if (obj.usage) out.usage = readUsage(obj.usage)
     return out
   }
@@ -187,13 +204,18 @@ export function parseStreamEvent(data) {
     return errorEvent(obj)
   }
   if (type === 'message.part.updated') {
-    const part = obj.part ?? obj.properties?.part ?? {}
-    if (part.type === 'text' && typeof part.text === 'string') out.text = part.text
-    if (part.type === 'reasoning' && typeof part.text === 'string') out.reasoning = part.text
-    return out
+    throw new StreamProtocolError('码道对话流返回了不支持的消息快照事件')
   }
 
   return out
+}
+
+/** Kept independent of transport so parsing never retries or mutates a request. */
+export class StreamProtocolError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'StreamProtocolError'
+  }
 }
 
 /** Keep provider codes separate from the message used for diagnostics. */

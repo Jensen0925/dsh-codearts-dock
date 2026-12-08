@@ -85,7 +85,7 @@ for (const [name, workflow] of [['CI', ci], ['release', release]]) {
   assert.doesNotMatch(workflow, /(?:^|\s)npm install(?:\s|$)/m, `${name} must not resolve dependencies with npm install`)
 }
 assert.match(release, /id-token: write/, 'the release job needs id-token: write for trusted publishing')
-assert.match(release, /npm publish --access public/, 'the release job publishes the package')
+assert.match(release, /npm publish "\$RUNNER_TEMP\/dsh-codearts-pack"\/\*\.tgz --access public/, 'the release job publishes the verified package archive')
 assert.match(release, /^name: Release$/m, 'the release workflow keeps the name')
 
 // The published filename is what `npm trust --file` must name. A renamed workflow

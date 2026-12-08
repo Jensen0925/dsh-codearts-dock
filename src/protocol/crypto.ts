@@ -136,7 +136,9 @@ export function deriveRequestEnvelope({ key, keyId, method, pathname, timestamp,
  * @throws when the frame claims to be sealed and its tag does not verify.
  */
 export function openChunk(block, key, keyId, index) {
-  const trimmed = (block ?? '').trim()
+  // Outer SSE comments are not encrypted chunks and carry no AAD index.
+  // A comment may precede the payload without its own blank separator.
+  const trimmed = (block ?? '').split(/\r\n|[\r\n]/).filter(line => !line.startsWith(':')).join('\n').trim()
   if (trimmed === '') return null
   const parts = trimmed.split(':')
   if (parts.length !== 3) return null

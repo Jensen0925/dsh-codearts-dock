@@ -85,7 +85,7 @@ npm trust github dsh-codearts-dock --file release.yml --allow-publish --dry-run 
 以下命令中的 `X.Y.Z` 均须替换为本次发布的新版本号。
 
 1. 将 `CHANGELOG.md` 的 `[Unreleased]` 内容整理到新版本条目，再运行 `node scripts/release.mjs X.Y.Z` 更新 `package.json`。版本号必须高于当前版本。
-2. 检查 `pnpm run typecheck`、`pnpm test`、`pnpm run check:release`、`pnpm run check:package` 和 `pnpm pack` 的输出，确认包内不含账号、令牌、本机笔记、导出或备份。`pnpm test` 和 `pnpm run build` 会从 `src/client.ts` 重新生成 `client.js`，确认生成文件一并提交。界面改动后同步更新 `docs/assets/` 中的截图和根目录 `screenshots.json` 的相对路径清单，确认截图文件均已提交并进入发布包；隐私扫描只检查文本，截图的脱敏和可读性需人工核对。
+2. 检查 `pnpm run typecheck`、`pnpm test`、`pnpm run check:release`、`pnpm run check:package` 和 `pnpm pack` 的输出，确认包内不含账号、令牌、本机笔记、导出或备份。`check:package` 还会把实际归档安装到独立临时目录，仅使用离线缓存中的生产依赖，在隔离配置与禁用网络条件下验证入口和宿主注册契约；先完成正常的依赖安装以准备缓存。也可用 `node scripts/verify-package.mjs <归档.tgz>` 验证指定归档。发布工作流会发布同一份已验证归档。`pnpm test` 和 `pnpm run build` 会从 `src/client.ts` 重新生成 `client.js`，确认生成文件一并提交；CI 会阻止生成文件漂移。界面改动后同步更新 `docs/assets/` 中的截图和根目录 `screenshots.json` 的相对路径清单，确认截图文件均已提交并进入发布包；隐私扫描只检查文本，截图的脱敏和可读性需人工核对。
 3. 提交并推 tag：
 
    ```bash

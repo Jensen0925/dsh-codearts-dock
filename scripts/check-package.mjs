@@ -84,6 +84,7 @@ execFileSync('tar', ['-xzf', archive, '-C', temp])
 const packageRoot = join(temp, 'package')
 const packageHits = scanTree(packageRoot, packageRoot)
 assert.deepEqual(packageHits, [], `sensitive information found in package archive:\n${packageHits.join('\n')}`)
+execFileSync(process.execPath, [resolve(root, 'scripts/verify-package.mjs'), archive], { cwd: root, stdio: 'inherit' })
 
 rmSync(temp, { recursive: true, force: true })
-console.log('package: source/docs/tests and package archive passed privacy scan')
+console.log('package: source/docs/tests and exact installed archive passed privacy and entry checks')

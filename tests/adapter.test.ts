@@ -657,7 +657,7 @@ await check('unknown model ids keep bare metadata and pass through dispatch', as
   assert.equal(request.maxTokens, undefined);
 });
 
-await check('a reasoning-only reply explains itself instead of coming back empty', async () => {
+await check('a reasoning-only reply reports missing content without inventing assistant text', async () => {
   const { adapter } = adapterWith([
     { reasoning: '想了很久但没有正文' },
     { finish: 'stop' },
@@ -665,9 +665,9 @@ await check('a reasoning-only reply explains itself instead of coming back empty
   ]);
   const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [], maxTokens: 60 });
   const text = textDeltas(out).map((chunk) => chunk.text).join('');
-  assert.ok(text.length > 0, 'a note must be emitted');
-  assert.match(text, /max_tokens/);
-  assert.equal(finishChunk(out).reason.kind, 'stop');
+  assert.equal(text, '');
+  assert.equal(finishChunk(out).reason.kind, 'error');
+  assert.match(finishChunk(out).reason.failure?.message ?? '', /未收到正文/);
 });
 
 await check('a normal reply is left alone by the reasoning-only guard', async () => {

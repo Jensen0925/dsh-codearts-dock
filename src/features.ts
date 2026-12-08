@@ -1,6 +1,6 @@
 // @ts-nocheck
 /** Feature routes kept separate from protocol/credential handling. */
-import { InputError, persistPreferences, portablePreferences, validatePreferences } from './preferences.js'
+import { InputError, StateConflictError, persistPreferences, portablePreferences, validatePreferences } from './preferences.js'
 import { accountHealth } from './health.js'
 import { validateContextOverrides } from './catalog.js'
 import { readStore, removeAccount } from './accounts.js'
@@ -48,6 +48,30 @@ export function applyPreferences(deps, patch) {
   return serializePreferences(deps.settings, () => applyPreferencesUnlocked(deps, typeof patch === 'function' ? patch(deps.settings) : patch))
 }
 
+/** Model choices belong to the gateway/principal that supplied the roster. */
+export function activateCatalogScope(deps, scope, isCurrent = () => true) {
+  return serializePreferences(deps.settings, async () => {
+    deps.signal?.throwIfAborted()
+    if (!isCurrent()) return false
+    if (deps.catalog.scope === scope) return true
+    const scopes = { ...deps.settings.modelSelectionScopes }
+    const firstScope = !deps.settings.modelSelectionScope && Object.keys(scopes).length === 0
+    const selection = scopes[scope] ?? (firstScope
+      ? { enabledModelIds: deps.settings.enabledModelIds, modelOverrides: deps.settings.modelOverrides }
+      : { enabledModelIds: null, modelOverrides: {} })
+    scopes[scope] = selection
+    await persistPreferences({ modelSelectionScopes: scopes, modelSelectionScope: scope }, { signal: deps.signal, isCurrent })
+    if (!isCurrent() || deps.signal?.aborted) return false
+    deps.settings.modelSelectionScopes = scopes
+    deps.settings.modelSelectionScope = scope
+    deps.settings.enabledModelIds = selection.enabledModelIds
+    deps.settings.modelOverrides = selection.modelOverrides
+    deps.catalog.activateScope(scope)
+    deps.catalog.configure({ enabledIds: selection.enabledModelIds, overrides: selection.modelOverrides })
+    return true
+  })
+}
+
 /** Durable aliases repair a pool save interrupted after account consolidation. */
 export function reconcileAccountPool(settings, store = readStore()) {
   const aliases = store.accountAliases ?? {}
@@ -88,6 +112,8 @@ export function saveAccountsWithPreferences(deps, operation) {
 }
 
 async function applyPreferencesUnlocked(deps, patch) {
+  deps.signal?.throwIfAborted()
+  if (deps.isCurrent?.() === false) return { ok: false, stale: true }
   const validated = validatePreferences(patch)
   if ('modelOverrides' in validated) validateContextOverrides(deps.catalog, validated.modelOverrides)
   if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) {
@@ -107,7 +133,18 @@ async function applyPreferencesUnlocked(deps, patch) {
     if ('accountPoolIds' in validated || validated.accountAutoSwitchEnabled === true) validated.accountPoolIds = [...new Set(members)]
   }
   const wasDailyCheckinEnabled = deps.settings.dailyCheckinEnabled === true
-  await persistPreferences(validated)
+  if (('enabledModelIds' in validated || 'modelOverrides' in validated) && deps.settings.modelSelectionScope) {
+    validated.modelSelectionScopes = { ...deps.settings.modelSelectionScopes,
+      [deps.settings.modelSelectionScope]: {
+        enabledModelIds: validated.enabledModelIds ?? deps.settings.enabledModelIds,
+        modelOverrides: validated.modelOverrides ?? deps.settings.modelOverrides,
+      } }
+    // null explicitly means all models, and must survive the merge above.
+    if ('enabledModelIds' in validated) validated.modelSelectionScopes[deps.settings.modelSelectionScope].enabledModelIds = validated.enabledModelIds
+  }
+  await persistPreferences(validated, { signal: deps.signal, isCurrent: deps.isCurrent })
+  deps.signal?.throwIfAborted()
+  if (deps.isCurrent?.() === false) return { ok: false, stale: true }
   Object.assign(deps.settings, validated)
   if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) deps.accountPool?.clear()
   if ('refreshIntervalMs' in validated) deps.rescheduleCatalog?.()
@@ -124,9 +161,17 @@ export function registerFeatureRoutes(route, deps, readBody) {
   route('/preferences', () => ({ ok: true, preferences: portablePreferences(deps.settings) }))
   route('/preferences/save', async (req) => {
     const body = await readBody(req)
+    if (deps.catalog.scope !== null && ('enabledModelIds' in body || 'modelOverrides' in body || 'scope' in body)
+      && body.scope !== deps.catalog.scope) {
+      throw new StateConflictError('账号或模型目录已变更，请刷新后重试')
+    }
     const action = typeof body.dailyCheckinEnabled === 'boolean'
       ? (body.dailyCheckinEnabled ? 'checkin.enable' : 'checkin.disable')
       : ('enabledModelIds' in body || 'modelOverrides' in body) ? 'models.save' : 'settings.save'
-    return recordOperation(deps, action, () => applyPreferences(deps, body))
+    const scope = deps.catalog.scope
+    const hasSelection = 'enabledModelIds' in body || 'modelOverrides' in body
+    const result = await recordOperation(deps, action, () => applyPreferences({ ...deps, isCurrent: () => !hasSelection || scope === deps.catalog.scope }, body))
+    if (result?.stale || result?.ok === false) throw new StateConflictError('账号或模型目录已变更，请刷新后重试')
+    return result
   })
 }

@@ -8,7 +8,8 @@
  * session to models with no thinking metadata.
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import { discoverModels, FALLBACK_MODELS, diffModels, normalizeModelBudget } from './models.js'
 import { errorMessage } from './errors.js'
@@ -33,6 +34,7 @@ type ModelInfo = {
 }
 
 type ModelOverride = { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }
+type RefreshResult = { changed: boolean; source: string; error?: string; changes?: ReturnType<typeof diffModels>; stale?: boolean }
 
 /** Only a positive token count provides a known upstream context ceiling. */
 const contextLimit = (model) => Number.isSafeInteger(model?.context) && model.context > 0 ? model.context : undefined
@@ -56,11 +58,15 @@ export class Catalog {
   source: string
   lastError: string | undefined
   refreshedAt: number | undefined
-  pending: Promise<{ changed: boolean; source: string; error?: string; changes?: ReturnType<typeof diffModels> }> | null
+  pending: Promise<RefreshResult> | null
   enabledIds: string[] | null
   overrides: Record<string, ModelOverride>
   listeners: Set<() => void>
   lastChanges: (ReturnType<typeof diffModels> & { at: number }) | null
+  scope: string | null = null
+  private generation = 0
+  private disposed = false
+  private request: { revision: string; controller: AbortController } | null = null
 
   constructor(options: { log?: (line: string) => void } = {}) {
     this.log = options.log ?? (() => {})
@@ -86,13 +92,21 @@ export class Catalog {
    * @param {string} path file to read.
    * @returns {boolean} whether a usable catalog was loaded.
    */
-  loadPersisted(path) {
+  loadPersisted(path, scope: string | null = this.scope) {
+    if (this.disposed) return false
     try {
       const saved = JSON.parse(readFileSync(path, 'utf8'))
-      const models = Array.isArray(saved?.models) ? saved.models : []
+      // Unscoped legacy caches cannot establish another account's baseline.
+      if (scope !== null && (saved.version !== 2 || saved.scope !== scope)) return false
+      if (scope === null && saved.scope != null) return false
+      if (!Array.isArray(saved?.models)) return false
+      const models = saved.models
       // Only accept a shape the rest of the plugin can actually use: a partial
       // file must not replace a working catalog with something unreadable.
-      if (models.length === 0) return false
+      // A complete gateway roster can legitimately contain no enabled models.
+      // Only an identified persisted document establishes that empty baseline.
+      if (models.length === 0 && (![1, 2].includes(saved.version) || !['gateway', 'cache'].includes(saved.source))) return false
+      if (saved.version === 2 && typeof saved.scope !== 'string') return false
       if (!models.every((model) => typeof model?.id === 'string' && model.id.trim() !== ''
         && typeof model.name === 'string' && model.name.trim() !== ''
         && Object.hasOwn(model, 'context') && Object.hasOwn(model, 'maxOutput')
@@ -120,7 +134,8 @@ export class Catalog {
    * @param {string} path file to write.
    */
   persist(path) {
-    if (this.source === 'fallback') return
+    if (this.disposed || this.source === 'fallback') return
+    const temporary = `${path}.${randomUUID()}.tmp`
     try {
       mkdirSync(dirname(path), { recursive: true })
       const models = this.current.map((entry) => {
@@ -128,13 +143,45 @@ export class Catalog {
         return model
       })
       writeFileSync(
-        path,
-        `${JSON.stringify({ version: 1, source: this.source, refreshedAt: this.refreshedAt, models }, null, 2)}\n`,
+        temporary,
+        `${JSON.stringify({ version: this.scope === null ? 1 : 2, ...(this.scope === null ? {} : { scope: this.scope }), source: this.source, refreshedAt: this.refreshedAt, models }, null, 2)}\n`,
         { encoding: 'utf8', mode: 0o600 },
       )
+      renameSync(temporary, path)
     } catch (error) {
       this.log(`模型清单落盘失败（不影响使用）：${errorMessage(error)}`)
+    } finally {
+      try { rmSync(temporary, { force: true }) } catch {}
     }
+  }
+
+  /** Switch identity before any network wait; old results lose commit rights. */
+  activateScope(scope: string | null) {
+    if (this.disposed || this.scope === scope) return false
+    this.invalidate()
+    this.scope = scope
+    this.current = FALLBACK_MODELS
+    this.source = 'fallback'
+    this.refreshedAt = undefined
+    this.lastError = undefined
+    this.lastChanges = null
+    this.enabledIds = null
+    this.overrides = {}
+    this.#notify()
+    return true
+  }
+
+  invalidate() {
+    this.generation++
+    this.request?.controller.abort()
+    this.request = null
+    this.pending = null
+  }
+
+  dispose() {
+    this.disposed = true
+    this.invalidate()
+    this.listeners.clear()
   }
 
   /** The catalog the rest of the plugin reads. */
@@ -224,26 +271,27 @@ export class Catalog {
   resolveId(value) {
     const raw = String(value ?? '').trim()
     if (raw === '') return raw
-    const low = raw.toLowerCase()
     const display = (model) => (model.ratio ? `${model.name} · ${model.ratio}` : model.name)
+    // Case-sensitive route IDs win. Compatibility aliases may ignore case only
+    // when they identify one route; an ambiguous alias must reach the gateway
+    // unchanged rather than silently selecting another deployment.
+    const match = (query: string, select: (model: ModelInfo) => string): string | null | undefined => {
+      const exact = this.current.filter(model => select(model) === query)
+      if (exact.length) return exact.length === 1 ? exact[0].id : null
+      const folded = this.current.filter(model => select(model).toLowerCase() === query.toLowerCase())
+      return folded.length === 1 ? folded[0].id : folded.length > 1 ? null : undefined
+    }
+    for (const select of [(model: ModelInfo) => model.id, display, (model: ModelInfo) => model.name]) {
+      const id = match(raw, select)
+      if (id !== undefined) return id ?? raw
+    }
 
-    const byId = this.current.find((model) => model.id.toLowerCase() === low)
-    if (byId) return byId.id
-
-    const byDisplay = this.current.find(
-      (model) => display(model) === raw || display(model).toLowerCase() === low,
-    )
-    if (byDisplay) return byDisplay.id
-
-    const byName = this.current.find((model) => model.name.toLowerCase() === low)
-    if (byName) return byName.id
-
-    const stripped = raw.split('·')[0].trim().toLowerCase()
-    if (stripped !== '' && stripped !== low) {
-      const byStrippedId = this.current.find((model) => model.id.toLowerCase() === stripped)
-      if (byStrippedId) return byStrippedId.id
-      const byStrippedName = this.current.find((model) => model.name.toLowerCase() === stripped)
-      if (byStrippedName) return byStrippedName.id
+    const stripped = raw.split('·')[0].trim()
+    if (stripped !== '' && stripped !== raw) {
+      for (const select of [(model: ModelInfo) => model.id, (model: ModelInfo) => model.name]) {
+        const id = match(stripped, select)
+        if (id !== undefined) return id ?? raw
+      }
     }
 
     // Unknown: pass it through so the gateway's own answer reaches the user.
@@ -259,19 +307,29 @@ export class Catalog {
    * @param {import('./gateway.js').MadaoClient} client an authenticated client.
    * @returns {Promise<{changed: boolean, source: string, error?: string}>} the outcome.
    */
-  async refresh(client) {
-    if (this.pending) return this.pending
-    this.pending = this.#refresh(client).finally(() => {
-      this.pending = null
+  async refresh(client, options: { scope?: string; revision?: string; signal?: AbortSignal; isCurrent?: () => boolean } = {}): Promise<RefreshResult> {
+    if (this.disposed || options.signal?.aborted) return { changed: false, source: this.source, stale: true }
+    if (options.scope !== undefined) this.activateScope(options.scope)
+    const revision = options.revision ?? ''
+    if (this.pending && this.request?.revision === revision) return this.pending
+    this.invalidate()
+    const generation = this.generation
+    const controller = new AbortController()
+    this.request = { revision, controller }
+    const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
+    const pending = this.#refresh(client, { signal, valid: () => !this.disposed && !signal.aborted && generation === this.generation && options.isCurrent?.() !== false }).finally(() => {
+      if (this.pending === pending) { this.pending = null; this.request = null }
     })
-    return this.pending
+    this.pending = pending
+    return pending
   }
 
-  async #refresh(client) {
+  async #refresh(client, { signal, valid }) {
     const before = this.current
     const hadBaseline = this.source === 'gateway' || this.source === 'cache'
     let changes
-    const result = await discoverModels(client)
+    const result = await discoverModels(client, { signal })
+    if (!valid()) return { changed: false, source: this.source, stale: true }
 
     if (result.error) {
       this.lastError = result.error

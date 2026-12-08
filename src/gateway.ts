@@ -31,8 +31,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { signRequest } from './protocol/sign.js'
 import { completeKeyExchange, createEcdhPair, deriveRequestEnvelope, openChunk } from './protocol/crypto.js'
-import { parseStreamEvent, SseDecoder } from './protocol/sse.js'
-import { providerFailureCode, providerFailureSummary, readProviderFailure } from './provider-errors.js'
+import { parseStreamEvent, SseDecoder, StreamProtocolError } from './protocol/sse.js'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerFailureSummary, providerRetryCode, readProviderFailure } from './provider-errors.js'
+import { readResponseText, ResponseSizeError } from './http-response.js'
 
 /** The gateway root used when configuration names none. */
 export const DEFAULT_GATEWAY = 'https://snap-access.cn-north-4.myhuaweicloud.com'
@@ -60,6 +61,15 @@ const REFRESH_MARGIN_MS = 300_000
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
 /** Bound catalog, balance and other plain reads, including their response body. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+/** Usage may follow finish_reason, but heartbeats cannot keep a finished reply open. */
+const DEFAULT_STREAM_FINISH_TIMEOUT_MS = 1000
+const MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024
+const MAX_SMALL_RESPONSE_BYTES = 64 * 1024
+const MAX_SESSION_LIFETIME_SECONDS = 86400
+const DEFAULT_STREAM_TIMEOUT_MS = 15 * 60_000
+const DEFAULT_MAX_STREAM_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_COMPLETION_BYTES = 16 * 1024 * 1024
+const MAX_CHAT_REQUEST_BYTES = 32 * 1024 * 1024
 
 /**
  * Headers every request to this gateway must carry. Each one is required:
@@ -121,6 +131,10 @@ export class MadaoClient {
    * @param {string} [options.language] language header value.
    * @param {string} [options.sessionId] fixed `user-session-id`.
    * @param {number} [options.streamIdleTimeoutMs] per-wait timeout while opening or reading a chat stream.
+   * @param {number} [options.streamFinishTimeoutMs] absolute usage-drain deadline after finish, at most 30 seconds.
+   * @param {number} [options.streamTimeoutMs] whole-completion deadline, including shared-key waiting.
+   * @param {number} [options.maxStreamBytes] total bytes accepted from one chat response.
+   * @param {number} [options.maxCompletionBytes] combined text, reasoning and tool payload budget.
    * @param {number} [options.requestTimeoutMs] whole-operation deadline for plain JSON requests.
    */
   constructor(options) {
@@ -136,6 +150,19 @@ export class MadaoClient {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     if (!Number.isFinite(this.requestTimeoutMs) || this.requestTimeoutMs <= 0 || this.requestTimeoutMs > 2_147_483_647) {
       throw new RangeError('requestTimeoutMs must be positive and at most 2147483647 milliseconds')
+    }
+    this.streamFinishTimeoutMs = options.streamFinishTimeoutMs ?? DEFAULT_STREAM_FINISH_TIMEOUT_MS
+    if (!Number.isFinite(this.streamFinishTimeoutMs) || this.streamFinishTimeoutMs <= 0 || this.streamFinishTimeoutMs > 30_000) {
+      throw new RangeError('streamFinishTimeoutMs must be positive and at most 30000 milliseconds')
+    }
+    this.streamTimeoutMs = options.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS
+    if (!Number.isFinite(this.streamTimeoutMs) || this.streamTimeoutMs <= 0 || this.streamTimeoutMs > 2_147_483_647) {
+      throw new RangeError('streamTimeoutMs must be positive and at most 2147483647 milliseconds')
+    }
+    this.maxStreamBytes = options.maxStreamBytes ?? DEFAULT_MAX_STREAM_BYTES
+    this.maxCompletionBytes = options.maxCompletionBytes ?? DEFAULT_MAX_COMPLETION_BYTES
+    for (const field of ['maxStreamBytes', 'maxCompletionBytes']) {
+      if (!Number.isSafeInteger(this[field]) || this[field] <= 0) throw new RangeError(`${field} must be a positive safe integer`)
     }
     this.sessionKey = null
     this.negotiating = null
@@ -163,6 +190,18 @@ export class MadaoClient {
       'ide-name': this.identity.ideName,
       'ide-version': this.identity.ideVersion,
     }
+  }
+
+  /** Signatures and temporary tokens are scoped to the configured endpoint. */
+  async #signedFetch(url, options) {
+    const response = await this.fetch(url, { ...options, redirect: 'error' })
+    // Also reject redirects from injected transports that do not implement the
+    // Fetch redirect policy. A moved endpoint requires fresh explicit setup.
+    if (response.redirected || response.status >= 300 && response.status < 400) {
+      if (response.body) void response.body.cancel().catch(() => {})
+      throw invalidResponse('码道签名请求不允许重定向，请确认网关地址')
+    }
+    return response
   }
 
   // ── key agreement ────────────────────────────────────────────────────────
@@ -232,7 +271,7 @@ export class MadaoClient {
       credentials: this.credentials,
     })
 
-    const response = await this.fetch(url, {
+    const response = await this.#signedFetch(url, {
       method: 'POST',
       headers: {
         ...headers,
@@ -245,26 +284,40 @@ export class MadaoClient {
     })
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '')
-      throw httpFailure(response.status, text, response.status >= 500)
+      let text = ''
+      try { text = await readResponseText(response, MAX_SMALL_RESPONSE_BYTES, signal) }
+      catch (error) { if (error instanceof ResponseSizeError) throw invalidResponse(error.message); signal.throwIfAborted() }
+      throw httpFailure(response.status, text, response.status === 429 || response.status >= 500)
     }
 
-    const payload = await response.json()
+    let payload
+    try { payload = JSON.parse(await readResponseText(response, MAX_SMALL_RESPONSE_BYTES, signal)) }
+    catch (error) {
+      if (error instanceof ResponseSizeError || error instanceof SyntaxError) throw invalidResponse('码道会话密钥协商响应格式或大小无效')
+      throw error
+    }
     const serverKey = payload?.serverPublicKey ?? payload?.data?.serverPublicKey
     const keyId = payload?.keyId ?? payload?.data?.keyId
-    const expiresInSec = payload?.expiresIn ?? payload?.data?.expiresIn ?? 7200
+    const expiresInSec = payload?.expiresIn !== undefined ? payload.expiresIn
+      : payload?.data?.expiresIn !== undefined ? payload.data.expiresIn : 7200
 
-    if (!serverKey || !keyId) {
-      throw new GatewayError(
-        `key-exchange response missing fields: ${JSON.stringify(payload).slice(0, 300)}`,
-      )
+    const lifetime = typeof expiresInSec === 'number' || typeof expiresInSec === 'string' && expiresInSec.trim() !== '' ? Number(expiresInSec) : NaN
+    if (typeof serverKey !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(serverKey) || serverKey.length > 128
+      || typeof keyId !== 'string' || !/^[\u0021-\u007e]{1,512}$/.test(keyId)
+      || !Number.isFinite(lifetime) || lifetime <= 0 || lifetime > MAX_SESSION_LIFETIME_SECONDS) {
+      throw invalidResponse('码道会话密钥协商响应字段无效')
     }
-
-    const sharedSecret = pair.ecdh.computeSecret(Buffer.from(serverKey, 'base64'))
+    const publicKey = Buffer.from(serverKey, 'base64')
+    if (![33, 65].includes(publicKey.length)) throw invalidResponse('码道会话密钥协商公钥无效')
+    let sharedSecret
+    try { sharedSecret = pair.ecdh.computeSecret(publicKey) }
+    catch { throw invalidResponse('码道会话密钥协商公钥无效') }
+    const expiresAt = Date.now() + lifetime * 1000
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) throw invalidResponse('码道会话密钥有效期无效')
     return {
-      keyId: String(keyId),
+      keyId,
       key: completeKeyExchange(sharedSecret),
-      expiresAt: Date.now() + Number(expiresInSec) * 1000,
+      expiresAt,
     }
   }
 
@@ -317,7 +370,7 @@ export class MadaoClient {
       controller.signal.addEventListener('abort', onCancelled, { once: true })
     })
     try {
-      const response = await Promise.race([this.fetch(url, {
+      const response = await Promise.race([this.#signedFetch(url, {
         method,
         headers: {
           ...headers,
@@ -329,14 +382,16 @@ export class MadaoClient {
         signal: controller.signal,
       }), cancelled])
 
-      const replyText = await Promise.race([response.text(), cancelled])
+      let replyText
+      try { replyText = await Promise.race([readResponseText(response, response.ok ? MAX_JSON_RESPONSE_BYTES : MAX_SMALL_RESPONSE_BYTES, controller.signal), cancelled]) }
+      catch (error) { if (error instanceof ResponseSizeError) throw invalidResponse(error.message); throw error }
       if (!response.ok) {
         throw httpFailure(response.status, replyText, response.status === 429 || response.status >= 500)
       }
       try {
         return JSON.parse(replyText)
       } catch {
-        throw new GatewayError(`non-JSON reply from ${pathOnly}: ${replyText.slice(0, 200)}`)
+        throw invalidResponse(`non-JSON reply from ${pathOnly}: ${replyText.slice(0, 200)}`)
       }
     } finally {
       clearTimeout(timer)
@@ -357,6 +412,11 @@ export class MadaoClient {
    * @returns {Promise<boolean>} whether the gateway accepted it.
    */
   async heartbeat(status) {
+    const controller = new AbortController()
+    let timer
+    const timeout = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => { controller.abort(); reject(new Error('heartbeat timeout')) }, 5000)
+    })
     try {
       const url = new URL(this.gateway + HEARTBEAT_PATH)
       url.search = `?status=${status}`
@@ -367,7 +427,7 @@ export class MadaoClient {
         body: '',
         credentials: this.credentials,
       })
-      const response = await this.fetch(url, {
+      const response = await Promise.race([this.#signedFetch(url, {
         method: 'PUT',
         headers: {
           ...headers,
@@ -375,11 +435,14 @@ export class MadaoClient {
           ...this.#identityHeaders(),
           'user-session-id': this.defaultSessionId,
         },
-        signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined,
-      })
+        signal: controller.signal,
+      }), timeout])
+      if (response.body) void response.body.cancel().catch(() => {})
       return response.ok
     } catch {
       return false
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -403,6 +466,24 @@ export class MadaoClient {
    * @returns {AsyncGenerator<import('./protocol/sse.js').ParsedEvent>} parsed events.
    */
   async *streamChat(request) {
+    request.signal?.throwIfAborted()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.streamTimeoutMs)
+    const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal
+    try {
+      yield* this.#streamChat({ ...request, signal })
+      signal.throwIfAborted()
+    } catch (error) {
+      if (request.signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' })
+      if (controller.signal.aborted) throw new GatewayError('码道对话请求超过总时限', { code: 'REQUEST_FAILED', retryable: true })
+      if (error instanceof StreamProtocolError) throw invalidResponse(error.message)
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async *#streamChat(request) {
     const session = await this.ensureSessionKey(request.signal)
     const pathname = CHAT_PATH
     const url = new URL(this.gateway + pathname)
@@ -423,13 +504,15 @@ export class MadaoClient {
         : {}),
     }
 
+    const plaintext = JSON.stringify(body)
+    if (Buffer.byteLength(plaintext, 'utf8') > MAX_CHAT_REQUEST_BYTES) throw new GatewayError('码道对话请求超过大小限制', { status: 413, code: 'INVALID_REQUEST' })
     const envelope = deriveRequestEnvelope({
       key: session.key,
       keyId: session.keyId,
       method: 'POST',
       pathname,
       timestamp,
-      plaintext: JSON.stringify(body),
+      plaintext,
     })
 
     // The signature must cover the bytes actually sent — the Base64
@@ -447,7 +530,7 @@ export class MadaoClient {
       ? AbortSignal.any([request.signal, idleAbortController.signal])
       : idleAbortController.signal
     let idleTimedOut = false
-    const waitForProgress = (operation) => {
+    const waitForProgress = (operation, deadline = Infinity) => {
       let timer
       let onAbort
       const callerAbort = request.signal
@@ -462,7 +545,7 @@ export class MadaoClient {
           idleTimedOut = true
           idleAbortController.abort()
           reject(new Error('stream idle timeout'))
-        }, this.streamIdleTimeoutMs)
+        }, Math.max(0, Math.min(this.streamIdleTimeoutMs, deadline - performance.now())))
       })
       const pending = callerAbort ? [operation, timeout, callerAbort] : [operation, timeout]
       return Promise.race(pending).finally(() => {
@@ -473,7 +556,7 @@ export class MadaoClient {
 
     let response
     try {
-      response = await waitForProgress(Promise.resolve().then(() => this.fetch(url, {
+      response = await waitForProgress(Promise.resolve().then(() => this.#signedFetch(url, {
         method: 'POST',
         headers: {
           ...signed,
@@ -498,15 +581,16 @@ export class MadaoClient {
           retryable: true,
         })
       }
-      if (error?.name === 'AbortError') throw error
+      if (error instanceof GatewayError || error?.name === 'AbortError') throw error
       throw new GatewayError(`无法连接码道网关：${error?.message ?? error}`, { retryable: true })
     }
 
     if (!response.ok) {
       let errorText = ''
       try {
-        errorText = await waitForProgress(response.text())
+        errorText = await waitForProgress(readResponseText(response, MAX_SMALL_RESPONSE_BYTES, streamSignal))
       } catch (error) {
+        if (error instanceof ResponseSizeError) throw invalidResponse(error.message)
         if (request.signal?.aborted) {
           throw Object.assign(new Error('已取消'), { name: 'AbortError' })
         }
@@ -529,18 +613,23 @@ export class MadaoClient {
       })
     }
 
-    const decoder = new TextDecoder()
+    const decoder = new TextDecoder('utf-8', { fatal: true })
     const frames = new SseDecoder()
     let index = 0
     let sawFinish = false
+    let finishDeadline = Infinity
+    let streamBytes = 0
+    let completionBytes = 0
 
     const reader = response.body.getReader()
     let bodyComplete = false
     try {
       while (true) {
+        request.signal?.throwIfAborted()
+        if (sawFinish && performance.now() >= finishDeadline) break
         let item
         try {
-          item = await waitForProgress(reader.read())
+          item = await waitForProgress(reader.read(), finishDeadline)
         } catch (error) {
           if (request.signal?.aborted) {
             throw Object.assign(new Error('已取消'), { name: 'AbortError' })
@@ -563,7 +652,11 @@ export class MadaoClient {
         }
         // Only scan newly decoded bytes. At EOF, flush UTF-8 state and accept
         // a final payload even when the gateway omitted its blank delimiter.
-        const blocks = frames.push(item.done ? decoder.decode() : decoder.decode(item.value, { stream: true }))
+        streamBytes += item.value?.byteLength ?? 0
+        if (streamBytes > this.maxStreamBytes) throw invalidResponse('码道对话流超过总大小限制')
+        let blocks
+        try { blocks = frames.push(item.done ? decoder.decode() : decoder.decode(item.value, { stream: true })) }
+        catch { throw invalidResponse('码道对话流包含无效编码或超过单帧大小限制') }
         if (item.done) {
           bodyComplete = true
           const tail = frames.finish()
@@ -573,15 +666,34 @@ export class MadaoClient {
         for (const block of blocks) {
           // Decrypt first, then parse: a sealed block carries no `data:` prefix
           // until it is opened.
-          const plaintext = sealed ? openChunk(block, session.key, session.keyId, index) : block
-          index += 1
-          if (plaintext === null) continue
+          let plaintext
+          try { plaintext = sealed ? openChunk(block, session.key, session.keyId, index) : block }
+          catch { throw invalidResponse('码道对话流加密数据帧校验失败') }
+          if (plaintext === null) {
+            if (block.split(/\r\n|[\r\n]/).some(line => line.trim() !== '' && !line.startsWith(':'))) {
+              throw invalidResponse('码道对话流包含损坏的加密数据帧')
+            }
+            continue
+          }
+          if (sealed) index += 1
           for (const event of parseFrames(plaintext)) {
             if (event.error) {
               throw streamFailure(event)
             }
-            if (event.finish) sawFinish = true
+            const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
+            completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
+            if (completionBytes > this.maxCompletionBytes) throw invalidResponse('码道回复超过总大小限制')
+            if (sawFinish && (event.text || event.reasoning || event.toolCalls?.length || event.stepFinish)) {
+              throw invalidResponse('码道对话流在最终完成信号之后继续返回内容')
+            }
+            const finishesNow = event.finish && !sawFinish
+            if (finishesNow) sawFinish = true
             yield event
+            request.signal?.throwIfAborted()
+            // Consumer backpressure is not network idle time: start draining
+            // once the Host has consumed the finish event. Already buffered
+            // usage must survive a slow render/assembler before this resumes.
+            if (finishesNow) finishDeadline = performance.now() + this.streamFinishTimeoutMs
             if (event.done) return
           }
         }
@@ -611,6 +723,10 @@ export class MadaoClient {
   }
 }
 
+function invalidResponse(message) {
+  return new GatewayError(message, { status: 502, code: 'INVALID_RESPONSE', retryable: false })
+}
+
 /**
  * Split one decrypted block into SSE payloads.
  *
@@ -622,6 +738,7 @@ function parseFrames(plaintext) {
   if (trimmed === '') return []
   const lines = trimmed.split(/\r\n|[\r\n]/).filter((line) => line.startsWith('data:'))
   if (lines.length === 0) {
+    if (trimmed.split(/\r\n|[\r\n]/).every(line => /^(?::|event:|id:|retry:)/.test(line))) return []
     // Not SSE-framed: a bare JSON object or the [DONE] sentinel.
     const event = parseStreamEvent(trimmed)
     return Object.keys(event).length > 0 ? [event] : []
@@ -666,9 +783,12 @@ function httpFailure(status, text, retryable) {
 /** HTTP errors and in-band SSE errors share the same Host-facing classifier. */
 function streamFailure(event) {
   const failure = { message: event.error, code: event.errorCode, type: event.errorType }
+  const providerCode = providerFailureCode(failure)
+  const transient = providerCode === CONTEXT_WINDOW_EXCEEDED_CODE ? undefined : providerRetryCode(failure)
   return new GatewayError(`码道上游返回错误${providerFailureSummary(failure)}`, {
-    code: providerFailureCode(failure) ?? failure.message,
+    code: transient ?? providerCode ?? failure.message,
     providerCode: failure.code,
     providerType: failure.type,
+    retryable: transient !== undefined,
   })
 }

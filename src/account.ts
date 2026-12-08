@@ -8,6 +8,7 @@
 
 import { BENEFITS_PATH, BENEFIT_CLAIM_PATH, CREDIT_STATISTICS_PATH, ROLES_PATH, CURRENT_USER_PATH, GatewayError } from './gateway.js'
 import { errorMessage } from './errors.js'
+import { beijingDayKey } from './checkin-time.js'
 
 /**
  * @typedef {object} CreditInfo
@@ -227,16 +228,20 @@ export async function listBenefits(client) {
  * irreversible entitlement, so there is no "claim all" path.
  * @param {import('./gateway.js').MadaoClient} client an authenticated client.
  * @param {number} campaignId the campaign to claim.
- * @returns {Promise<{ok: true, reply: unknown} | {ok: false, reason: string, failure?: {name?: string, code?: string, status?: number}}> } the outcome.
+ * @param {{shouldContinue?: () => boolean}} [options] rechecked before sending an entitlement write.
+ * @returns {Promise<{ok: true, reply: unknown} | {ok: false, reason: string, cancelled?: boolean, failure?: {name?: string, code?: string, status?: number}}> } the outcome.
  */
-export async function claimBenefit(client, campaignId) {
+export async function claimBenefit(client, campaignId, { shouldContinue = () => true } = {}) {
   if (!Number.isInteger(campaignId) || campaignId <= 0) {
     return { ok: false, reason: '缺少有效的 campaignId' }
   }
+  let posted = false
   try {
+    if (!shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
     // Re-read immediately before claiming: an already-claimed or expired
     // campaign must not be sent to the write endpoint.
     const items = await listBenefits(client)
+    if (!shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
     const target = items.find((item) => item.campaignId === campaignId)
     if (!target) return { ok: false, reason: `上游列表里没有 campaignId=${campaignId}` }
     if (target.triggerMode !== 'MANUAL_CLAIM') return { ok: false, reason: '活动未声明支持手动领取，不再领取', failure: { code: 'INELIGIBLE' } }
@@ -245,11 +250,13 @@ export async function claimBenefit(client, campaignId) {
       return { ok: false, reason: `「${target.title}」当前不可领取（status=${target.status ?? '未知'}）` }
     }
 
+    if (!shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
+    posted = true
     const reply = await client.postJson(BENEFIT_CLAIM_PATH, {
       campaignId,
       // A deterministic key makes a retried request idempotent rather than
       // a second claim.
-      idempotentKey: `codearts-claim-${campaignId}-${new Date().toISOString().slice(0, 10)}`,
+      idempotentKey: `codearts-claim-${campaignId}-${beijingDayKey()}`,
       channel: 'IDE',
     })
     const code = reply?.code ?? reply?.error_code
@@ -259,6 +266,7 @@ export async function claimBenefit(client, campaignId) {
     }
     return { ok: true, reply }
   } catch (error) {
+    if (!posted && !shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
     // Keep actionable text compatible, but preserve bounded failure facts for
     // controlled retries. Never pass a response body or credential object on.
     const source = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; status?: unknown } : {}

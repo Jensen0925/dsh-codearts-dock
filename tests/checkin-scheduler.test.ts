@@ -248,8 +248,9 @@ test('updating an account before 09:00 cannot bypass the daily automatic start',
     assert.equal(app.state.reads, 0)
     assert.equal(app.record(), undefined)
     await vi.advanceTimersByTimeAsync(1)
-    await until(() => app.record()?.claimed === true && vi.getTimerCount() >= 3)
+    await until(() => app.record()?.claimed === true)
     assert.equal(app.state.claims.length, 1)
+    assert.equal(app.record().at, new Date('2026-11-29T09:00:00+08:00').getTime())
   })
 })
 

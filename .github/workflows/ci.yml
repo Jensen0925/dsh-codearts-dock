@@ -36,6 +36,9 @@ jobs:
       - name: Release metadata
         run: pnpm run check:release
 
+      - name: Generated client matches source
+        run: git diff --exit-code -- client.js
+
       - name: Package privacy and entry checks
         run: pnpm run check:package
 
@@ -44,4 +47,5 @@ jobs:
           pack_dir="$RUNNER_TEMP/dsh-codearts-pack"
           mkdir -p "$pack_dir"
           pnpm pack --pack-destination "$pack_dir"
+          node scripts/verify-package.mjs "$pack_dir"/*.tgz
           tar -tzf "$pack_dir"/*.tgz

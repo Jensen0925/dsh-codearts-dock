@@ -10,6 +10,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { parseVersion, compareVersions } from './semver.mjs'
 
 const root = new URL('../', import.meta.url)
 const manifestPath = new URL('../package.json', import.meta.url)
@@ -18,25 +19,6 @@ const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const args = process.argv.slice(2)
 const requested = args.find((a) => !a.startsWith('-'))
 const repin = args.includes('--repin')
-
-function parseVersion(value) {
-  const match = value.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/)
-  if (!match) return null
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease: match[4] }
-}
-
-function compareVersions(left, right) {
-  const a = parseVersion(left)
-  const b = parseVersion(right)
-  if (!a || !b) return Number.NaN
-  for (const key of ['major', 'minor', 'patch']) {
-    if (a[key] !== b[key]) return a[key] - b[key]
-  }
-  if (a.prerelease === b.prerelease) return 0
-  if (a.prerelease === undefined) return 1
-  if (b.prerelease === undefined) return -1
-  return a.prerelease.localeCompare(b.prerelease)
-}
 
 if (!requested && !repin) {
   throw new Error('Usage: node scripts/release.mjs <version>   |   node scripts/release.mjs --repin')

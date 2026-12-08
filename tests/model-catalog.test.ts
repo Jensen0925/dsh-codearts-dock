@@ -47,6 +47,28 @@ test('a failed thinking probe retains known capabilities without reporting a fal
   assert.ok(removed.changes?.changed[0].fields.some(item => item.field === 'strengths'))
 })
 
+test('thinking business failures preserve cached capabilities across error envelope shapes', async () => {
+  const catalog = new Catalog()
+  await catalog.refresh(client())
+  for (const reply of [
+    { status: 'ERROR', variants: {} },
+    { status: 'FAIL', variants: {} },
+    { error: { message: 'temporary failure' }, variants: {} },
+    { data: { code: 503, variants: {} } },
+    { code: 0, data: { status: 'PARTIAL_SUCCESS', variants: {} } },
+  ]) {
+    const result = await catalog.refresh(client(reply))
+    assert.equal(result.source, 'gateway')
+    assert.equal(result.error, undefined, 'an optional failure does not discard the primary roster')
+    assert.equal(result.changed, false, JSON.stringify(reply))
+    assert.deepEqual(catalog.find('m1')?.strengths, ['high'])
+    assert.equal(catalog.find('m1')?.defaultStrength, 'high')
+  }
+  const removed = await catalog.refresh(client({ code: 'SUCCESS', data: { code: 200, variants: {} } }))
+  assert.equal(removed.changed, true, 'a confirmed empty capability roster can still remove levels')
+  assert.deepEqual(catalog.find('m1')?.strengths, [])
+})
+
 test('an offline refresh keeps cached models, selections, and overrides intact', async () => {
   const catalog = new Catalog()
   catalog.current = [{ ...base }]
@@ -146,6 +168,54 @@ test('an explicitly disabled upstream roster remains an authoritative empty cata
   assert.equal(result.source, 'gateway')
   assert.deepEqual(result.models, [])
   assert.equal(result.error, undefined)
+})
+
+test('an authoritative empty catalog survives restart and offline refreshes', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'codearts-empty-catalog-'))
+  const path = join(directory, 'catalog.json')
+  try {
+    const live = new Catalog()
+    const disabled = { ...upstream, enable: false }
+    await live.refresh(client(undefined, [disabled]))
+    live.persist(path)
+    const restarted = new Catalog()
+    assert.equal(restarted.loadPersisted(path), true)
+    assert.equal(restarted.source, 'cache')
+    assert.deepEqual(restarted.visible(), [])
+    const failed = await restarted.refresh({ async getJson() { throw new Error('offline') } })
+    assert.equal(failed.changed, false)
+    assert.equal(failed.source, 'cache')
+    assert.deepEqual(restarted.models(), [])
+    restarted.persist(path)
+    assert.equal(new Catalog().loadPersisted(path), true, 're-persisted empty caches retain their authority')
+
+    for (const document of [
+      {}, { models: null }, { version: 1, source: 'gateway' }, { models: [] },
+      { version: 2, source: 'gateway', models: [] }, { version: 1, source: 'fallback', models: [] },
+    ]) {
+      writeFileSync(path, JSON.stringify(document))
+      const invalid = new Catalog()
+      const previous = invalid.models()
+      assert.equal(invalid.loadPersisted(path), false, JSON.stringify(document))
+      assert.equal(invalid.models(), previous)
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('exact route IDs win over case-insensitive aliases and ambiguous aliases stay unchanged', () => {
+  const catalog = new Catalog()
+  catalog.current = [
+    { ...base, id: 'endpoint', name: 'Lower Deployment', ratio: '1x' },
+    { ...base, id: 'Endpoint', name: 'Upper Deployment', ratio: '2x' },
+  ]
+  assert.equal(catalog.resolveId('endpoint'), 'endpoint')
+  assert.equal(catalog.resolveId('Endpoint'), 'Endpoint')
+  assert.equal(catalog.resolveId('ENDPOINT'), 'ENDPOINT', 'an ambiguous alias must not select the first deployment')
+  assert.equal(catalog.resolveId('Upper Deployment · 2x'), 'Endpoint')
+  assert.equal(catalog.resolveId('upper deployment'), 'Endpoint', 'a unique legacy name remains compatible')
+  assert.equal(catalog.resolveId('Endpoint · old ratio'), 'Endpoint', 'stripping a stale ratio retains exact ID casing')
+  assert.equal(catalog.resolveId('ENDPOINT · old ratio'), 'ENDPOINT · old ratio')
+  assert.equal(catalog.resolveId('unknown-route'), 'unknown-route')
 })
 
 test('cached catalogs reject incomplete entries and normalize legacy output reservations', () => {

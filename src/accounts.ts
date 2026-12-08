@@ -21,7 +21,7 @@
  */
 
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { readFileSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import type { BrowserGrant } from './browser-auth.js'
 import { parseIdentity } from './account.js'
@@ -51,11 +51,25 @@ export type StoredAccount = {
   id: string; ak: string; sk: string; label?: string; accountName?: string; addedAt?: number
   identityKey?: string; authType?: 'browser'; securityToken?: string; expiresAt?: string; browserAuth?: BrowserAccountAuth
 }
+export type AccountCredentialSnapshot = Pick<StoredAccount, 'ak' | 'sk' | 'securityToken'> & Partial<Pick<StoredAccount, 'authType' | 'expiresAt' | 'browserAuth'>>
+export type AccountTaskOwner = { signal?: AbortSignal; shouldContinue?: () => boolean }
 /** Identity metadata passed to mutations has already been verified by the caller. */
 export type AccountInput = { ak: string; sk: string; label?: string } & Partial<Omit<StoredAccount, 'ak' | 'sk' | 'label'>>
 export type AccountStore = {
   version: number; activeId: string | null; accounts: StoredAccount[]; accountAliases?: Record<string, string>
 }
+export type StoreReadStatus = 'missing' | 'valid' | 'corrupt' | 'unsupported' | 'unreadable'
+export class AccountStoreError extends Error {
+  constructor(public readonly status: Exclude<StoreReadStatus, 'missing' | 'valid'>, public readonly path: string | null) {
+    super(status === 'unsupported'
+      ? '账号凭证文件版本不受支持，请升级插件或恢复兼容版本；原文件已保留。'
+      : status === 'unreadable'
+        ? '账号凭证文件无法读取，请检查文件访问权限后重试；原文件已保留。'
+        : '账号凭证文件损坏，请先从备份恢复该文件后重试；原文件已保留。')
+    this.name = 'AccountStoreError'
+  }
+}
+export type StoreReadResult = { store: AccountStore; path: string | null; status: StoreReadStatus; error?: AccountStoreError }
 
 function validLocalId(value: unknown): string | undefined {
   return typeof value === 'string' && /^(?:[a-f0-9]{16}|browser-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(value) ? value : undefined
@@ -228,36 +242,84 @@ function accountFrom(raw): StoredAccount | null {
  */
 export function readStore() {
   const located = locateStore()
+  if (located.error) throw located.error
   return located.store
+}
+
+/** Disk reads are strict: normalization must never discard a damaged record. */
+function validateStoreDocument(parsed: unknown, path: string) {
+  if (!parsed || typeof parsed !== 'object') throw new AccountStoreError('corrupt', path)
+  const record = parsed as Record<string, any>
+  if (!Array.isArray(parsed) && record.version !== undefined && record.version !== 1 && record.version !== STORE_VERSION) {
+    throw new AccountStoreError('unsupported', path)
+  }
+  if (!Array.isArray(parsed) && ('accounts' in record || record.version === STORE_VERSION)) {
+    if (!Array.isArray(record.accounts) || record.version === 1 ||
+      record.activeId !== undefined && record.activeId !== null && typeof record.activeId !== 'string' ||
+      record.accountAliases !== undefined && (!record.accountAliases || typeof record.accountAliases !== 'object' || Array.isArray(record.accountAliases))) {
+      throw new AccountStoreError('corrupt', path)
+    }
+  }
+  const entries = Array.isArray(parsed) ? parsed : Array.isArray(record.accounts) ? record.accounts : [record]
+  const ids = new Set<string>()
+  for (const entry of entries) {
+    const account = accountFrom(entry)
+    if (!account || entry.id !== undefined && !validLocalId(entry.id) ||
+      entry.authType !== undefined && entry.authType !== 'browser' ||
+      entry.identityKey !== undefined && !validIdentityKey(entry.identityKey) ||
+      ['label', 'accountName', 'account'].some(field => entry[field] !== undefined && typeof entry[field] !== 'string') ||
+      entry.addedAt !== undefined && (typeof entry.addedAt !== 'number' || !Number.isFinite(entry.addedAt)) || ids.has(account.id)) {
+      throw new AccountStoreError('corrupt', path)
+    }
+    ids.add(account.id)
+  }
+  if (!Array.isArray(parsed) && typeof record.activeId === 'string' && !ids.has(record.activeId) && !normaliseStore(parsed).accountAliases?.[record.activeId]) {
+    throw new AccountStoreError('corrupt', path)
+  }
 }
 
 /**
  * Find and parse the store file, reporting where it came from.
- * @returns {{store: StoreDocument, path: string|null}} the document and its source file.
+ * @returns {{store: StoreDocument, path: string|null, error?: Error}} the document, source file, and any read failure.
  */
-export function locateStore() {
+export function locateStore(): StoreReadResult {
   // Legacy data is snapshotted once; later account changes belong to Dock alone.
-  for (const path of configCandidates('credentials.json')) {
-    if (!existsSync(path)) continue
+  let candidates: string[]
+  try { candidates = configCandidates('credentials.json') } catch (cause) {
+    const source = cause as NodeJS.ErrnoException
+    const path = source.path ?? CREDENTIAL_PATH
+    const error = new AccountStoreError(source.code === 'CREDENTIAL_MIGRATION_CORRUPT' ? 'corrupt' : 'unreadable', path)
+    return { store: emptyStore(), path, status: error.status, error }
+  }
+  for (const path of candidates) {
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      return { store: normaliseStore(parsed), path }
-    } catch {
-      // A corrupt Dock file is reported rather than reviving a legacy account.
+      validateStoreDocument(parsed, path)
+      return { store: normaliseStore(parsed), path, status: 'valid' }
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT') continue
+      const error = cause instanceof AccountStoreError ? cause : new AccountStoreError(cause instanceof SyntaxError ? 'corrupt' : 'unreadable', path)
+      return { store: emptyStore(), path, status: error.status, error }
     }
   }
-  return { store: emptyStore(), path: null }
+  return { store: emptyStore(), path: null, status: 'missing' }
 }
 
 /** Write the store atomically, with owner-only permissions. */
-async function writeStore(document, signal?: AbortSignal) {
-  signal?.throwIfAborted()
+async function writeStore(document, signal?: AbortSignal, shouldContinue?: () => boolean) {
+  const assertOwner = () => {
+    signal?.throwIfAborted()
+    if (shouldContinue && !shouldContinue()) throw new DOMException('账号任务已失效', 'AbortError')
+  }
+  assertOwner()
+  const existing = locateStore()
+  if (existing.error) throw existing.error
   await mkdir(CONFIG_DIR, { recursive: true })
   const body = `${JSON.stringify(document, null, 2)}\n`
   const temp = `${CREDENTIAL_PATH}.${randomUUID()}.tmp`
   try {
     await writeFile(temp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-    signal?.throwIfAborted()
+    assertOwner()
     await rename(temp, CREDENTIAL_PATH)
   } finally { await rm(temp, { force: true }) }
   try {
@@ -279,27 +341,48 @@ function mutateAccounts<T>(operation: () => Promise<T>): Promise<T> {
   return result
 }
 export const addAccount = (input: AccountInput) => mutateAccounts(() => addAccountUnlocked(input))
+/** Legacy saves select the saved pair within the same read-modify-write. */
+export const saveActiveAccount = (input: AccountInput) => mutateAccounts(() => addAccountUnlocked(input, true))
 export const addAccounts = (entries: AccountInput[]) => mutateAccounts(() => addAccountsUnlocked(entries))
 export const removeAccount = (id: string) => mutateAccounts(() => removeAccountUnlocked(id))
 /** An empty current document prevents read-only legacy files from restoring cleared accounts. */
 export const clearAccounts = () => mutateAccounts(() => writeStore(emptyStore()))
 export const setActiveAccount = (id: string) => mutateAccounts(() => setActiveAccountUnlocked(id))
 export const renameAccount = (id: string, label: string) => mutateAccounts(() => renameAccountUnlocked(id, label))
-export const rememberAccountName = (id: string, accountName: string) =>
-  mutateAccounts(() => rememberAccountNameUnlocked(id, accountName))
+/** Metadata updates own the exact credentials they inspected, even while queued. */
+export const rememberAccountName = (id: string, accountName: string, expected?: AccountCredentialSnapshot, owner: AccountTaskOwner = {}) => {
+  const snapshot = copyCredentialSnapshot(expected)
+  return mutateAccounts(() => rememberAccountNameUnlocked(id, accountName, snapshot, owner))
+}
+
+function copyCredentialSnapshot(expected?: AccountCredentialSnapshot): AccountCredentialSnapshot | undefined {
+  return expected ? { ...expected, ...(expected.browserAuth ? { browserAuth: { ...expected.browserAuth } } : {}) } : undefined
+}
+function matchesCredentialSnapshot(account: StoredAccount, expected?: AccountCredentialSnapshot) {
+  return !expected || account.ak === expected.ak && account.sk === expected.sk && account.securityToken === expected.securityToken &&
+    (!Object.hasOwn(expected, 'authType') || account.authType === expected.authType) &&
+    (!Object.hasOwn(expected, 'expiresAt') || account.expiresAt === expected.expiresAt) &&
+    (!Object.hasOwn(expected, 'browserAuth') || JSON.stringify(account.browserAuth) === JSON.stringify(expected.browserAuth))
+}
 
 /** Remember a verified principal only while the exact verified credentials remain current. */
-export const rememberAccountIdentity = (id: string, identity: AccountIdentity, expected?: { ak: string; sk: string; securityToken?: string }) => mutateAccounts(async () => {
-  const store = readStore()
-  const account = store.accounts.find(entry => entry.id === id)
-  if (!account || expected && (account.ak !== expected.ak || account.sk !== expected.sk || account.securityToken !== expected.securityToken)) return false
-  const identityKey = accountIdentityKey(identity)
-  if (account.identityKey && account.identityKey !== identityKey) throw new Error('账号身份与原记录不一致，请重新登录。')
-  if (account.identityKey === identityKey) return true
-  account.identityKey = identityKey
-  await writeStore(store)
-  return true
-})
+export const rememberAccountIdentity = (id: string, identity: AccountIdentity, expected?: AccountCredentialSnapshot, owner: AccountTaskOwner = {}) => {
+  const snapshot = copyCredentialSnapshot(expected)
+  const principal = { ...identity }
+  return mutateAccounts(async () => {
+    owner.signal?.throwIfAborted()
+    if (owner.shouldContinue && !owner.shouldContinue()) return false
+    const store = readStore()
+    const account = store.accounts.find(entry => entry.id === id)
+    if (!account || !matchesCredentialSnapshot(account, snapshot)) return false
+    const identityKey = accountIdentityKey(principal)
+    if (account.identityKey && account.identityKey !== identityKey) throw new Error('账号身份与原记录不一致，请重新登录。')
+    if (account.identityKey === identityKey) return true
+    account.identityKey = identityKey
+    await writeStore(store, owner.signal, owner.shouldContinue)
+    return true
+  })
+}
 
 /** Prefer the active principal entry, otherwise its oldest durable local identity. */
 function canonicalAccount(store: { accounts: StoredAccount[]; activeId: string | null }, identityKey: string): StoredAccount | undefined {
@@ -408,12 +491,13 @@ export const addBrowserAccount = (grant: BrowserGrant, options: { id?: string; l
  * @param {string} [input.label] display name.
  * @returns {Promise<{account: Account, added: boolean, store: StoreDocument}>} the outcome.
  */
-async function addAccountUnlocked({ ak, sk, label, id, identityKey, accountName, addedAt }: AccountInput) {
+async function addAccountUnlocked({ ak, sk, label, id, identityKey, accountName, addedAt }: AccountInput, activate = false) {
   const candidate = accountFrom({ ak, sk, label, id, identityKey, accountName, addedAt: addedAt ?? Date.now() })
   if (!candidate) throw new Error('Access Key ID 和 Secret Access Key 都要填。')
 
   const store = readStore()
   const result = upsertAccount(store, candidate)
+  if (activate) store.activeId = result.account.id
   await writeStore(store)
   return result
 }
@@ -505,13 +589,16 @@ async function renameAccountUnlocked(id, label) {
  * @param {string} accountName the name from the STS token.
  * @returns {Promise<void>} resolves when written.
  */
-async function rememberAccountNameUnlocked(id, accountName) {
-  if (!accountName) return
+async function rememberAccountNameUnlocked(id, accountName, expected?: AccountCredentialSnapshot, owner: AccountTaskOwner = {}) {
+  owner.signal?.throwIfAborted()
+  if (!accountName || owner.shouldContinue && !owner.shouldContinue()) return false
   const store = readStore()
   const account = store.accounts.find((entry) => entry.id === id)
-  if (!account || account.accountName === accountName) return
+  if (!account || !matchesCredentialSnapshot(account, expected)) return false
+  if (account.accountName === accountName) return true
   account.accountName = accountName
-  await writeStore(store)
+  await writeStore(store, owner.signal, owner.shouldContinue)
+  return true
 }
 
 /** The active account, or null when none is configured. */

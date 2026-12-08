@@ -56,7 +56,7 @@ export async function resolveExistingAccountIdentities(keys: string[], options: 
       if (options.readOnly) identities.set(previous.id, result.identityKey)
       else {
         const expected = previous.authType === 'browser' ? result.entry : previous
-        if (!await rememberAccountIdentity(previous.id, result.identity, expected)) unresolved.add(previous.id)
+        if (!await rememberAccountIdentity(previous.id, result.identity, expected, { signal: options.signal })) unresolved.add(previous.id)
       }
     } catch {
       options.signal?.throwIfAborted()

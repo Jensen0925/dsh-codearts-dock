@@ -45,6 +45,59 @@ function stored(accountId: string, campaignId = 34) {
   return JSON.parse(readFileSync(checkin.CHECKIN_STATE_PATH, 'utf8')).accounts[accountId][String(campaignId)]
 }
 
+test('cancellation during the final eligibility read sends no claim and restores its retry budget', async () => {
+  const gateway = fake({ outcomes: [network(), { code: 0 }], keepClaimable: true })
+  const first = await checkin.claimDaily(gateway.client, { accountId: 'cancel-before-post', now: clock })
+  const previous = stored('cancel-before-post')
+  assert.equal(first.campaigns[0].attemptCount, 1)
+  let include = true
+  const original = gateway.client.getJson
+  let reads = 0
+  gateway.client.getJson = async () => {
+    const result = await original()
+    if (++reads === 2) include = false
+    return result
+  }
+  const cancelled = await checkin.claimDaily(gateway.client, { accountId: 'cancel-before-post', now: later(60_000), shouldContinue: () => include })
+  assert.equal(cancelled.claimed, false)
+  assert.equal(gateway.calls.posts.length, 1, 'only the earlier failed POST was sent')
+  assert.deepEqual(stored('cancel-before-post'), previous, 'an unsent attempt does not consume a retry')
+  gateway.client.getJson = original
+  const retried = await checkin.claimDaily(gateway.client, { accountId: 'cancel-before-post', now: later(60_000) })
+  assert.equal(retried.claimed, true)
+  assert.equal(retried.campaigns[0].attemptCount, 2)
+})
+
+test('cancelling a first claim before its entitlement POST leaves no orphaned account record', async () => {
+  const gateway = fake()
+  let include = true
+  const original = gateway.client.getJson
+  let reads = 0
+  gateway.client.getJson = async () => {
+    const result = await original()
+    if (++reads === 2) include = false
+    return result
+  }
+  const result = await checkin.claimDaily(gateway.client, { accountId: 'removed-before-post', now: clock, shouldContinue: () => include })
+  assert.equal(result.claimed, false)
+  assert.equal(gateway.calls.posts.length, 0)
+  assert.equal(checkin.readCheckinState().accounts['removed-before-post'], undefined)
+})
+
+test('a failed eligibility re-read after cancellation does not reserve a retry', async () => {
+  const gateway = fake()
+  let include = true
+  const original = gateway.client.getJson
+  let reads = 0
+  gateway.client.getJson = async () => {
+    if (++reads === 2) { include = false; throw network() }
+    return original()
+  }
+  await checkin.claimDaily(gateway.client, { accountId: 'cancelled-list-failure', now: clock, shouldContinue: () => include })
+  assert.equal(gateway.calls.posts.length, 0)
+  assert.equal(checkin.readCheckinState().accounts['cancelled-list-failure'], undefined)
+})
+
 test('temporary failure waits one minute and a later retry succeeds', async () => {
   const { client, calls } = fake({ outcomes: [network(), { code: 0 }] })
   const first = await checkin.claimDaily(client, { accountId: 'retry', now: clock })
@@ -249,6 +302,37 @@ test.each(['exact', 'invalid'])('campaigns with %s expiry are excluded by both t
   await checkin.claimDaily(client, { accountId: 'expiry', now: clock })
   assert.equal((await claimBenefit(client, 34)).ok, false)
   assert.equal(calls.posts.length, 0)
+})
+
+test('claim idempotency keys share the Beijing midnight boundary with local attempts', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const gateway = fake({ keepClaimable: true })
+  const keys: string[] = []
+  const post = gateway.client.postJson
+  gateway.client.postJson = async (path, body) => {
+    keys.push(body.idempotentKey)
+    return post(path, body)
+  }
+  for (const instant of [
+    '2026-12-06T23:59:59.999+08:00',
+    '2026-12-07T00:00:00.000+08:00',
+    '2026-12-07T07:59:59.999+08:00',
+    '2026-12-07T08:00:00.000+08:00',
+    '2026-12-07T09:00:00.000+08:00',
+    '2026-12-08T00:01:00.000+08:00',
+  ]) {
+    vi.setSystemTime(new Date(instant))
+    assert.equal((await claimBenefit(gateway.client, 34)).ok, true)
+    assert.equal(keys.at(-1), `codearts-claim-34-${checkin.todayKey()}`)
+  }
+  assert.deepEqual(keys, [
+    'codearts-claim-34-2026-12-06',
+    'codearts-claim-34-2026-12-07',
+    'codearts-claim-34-2026-12-07',
+    'codearts-claim-34-2026-12-07',
+    'codearts-claim-34-2026-12-07',
+    'codearts-claim-34-2026-12-08',
+  ])
 })
 
 test('a malformed welfare response preserves pending claims and schedules a bounded read retry', async () => {

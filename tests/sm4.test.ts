@@ -125,3 +125,10 @@ test('both implementations reject a changed tag, key, IV, AAD, or ciphertext bef
   assert.throws(() => sm4GcmEncrypt(key, Buffer.alloc(13), plaintext), /IV must be 12/);
   assert.throws(() => sm4GcmDecrypt(key, iv, encrypted.ciphertext, Buffer.alloc(15)), /tag must be 16/);
 });
+
+test('rejects payloads that would wrap the GCM counter', () => {
+  const key = Buffer.alloc(16, 3), iv = Buffer.alloc(12, 5);
+  const oversized = { length: (2 ** 32 - 2) * 16 + 1 } as unknown as Uint8Array;
+  assert.throws(() => sm4GcmEncrypt(key, iv, oversized), /counter limit/);
+  assert.throws(() => sm4GcmDecrypt(key, iv, oversized, Buffer.alloc(16)), /counter limit/);
+});

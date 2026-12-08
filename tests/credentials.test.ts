@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeEach, test, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { spawnSync } from 'node:child_process'
 
 // Reading fallback sign-in state must stay inside this test's scratch home.
 vi.mock('node:os', async (original) => ({
@@ -19,7 +21,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'dca-credentials-'))
 process.env.APPDATA = scratch
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'old')
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'legacy.json')
-const { CredentialProvider, listCandidates, ENV_AK, ENV_SK, ENV_TOKEN } = await import('../src/credentials.ts')
+const { CredentialProvider, listCandidates, readCodeArtsSignIn, CREDENTIAL_PATH, ENV_AK, ENV_SK, ENV_TOKEN } = await import('../src/credentials.ts')
 const { addAccount, readStore, removeAccount, setActiveAccount } = await import('../src/accounts.ts')
 const originalFetch = globalThis.fetch
 const originalEnv = new Map([ENV_AK, ENV_SK, ENV_TOKEN].map((key) => [key, process.env[key]]))
@@ -40,10 +42,14 @@ const provider = () => {
 const saveBorrowedSignIn = () => {
   const stateDir = join(scratch, 'codearts-agent', 'User', 'globalStorage')
   mkdirSync(stateDir, { recursive: true })
-  writeFileSync(join(stateDir, 'state.vscdb'), JSON.stringify({
-    id: 'huawei-cloud-authentication', accessKey: 'BORROWED_TEST_AK', secretKey: 'borrowed-test-secret',
-    securityToken: 'borrowed-test-token', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-  }))
+  const database = new DatabaseSync(join(stateDir, 'state.vscdb'))
+  try {
+    database.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)')
+    database.prepare('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)').run('authentication', JSON.stringify({
+      id: 'huawei-cloud-authentication', accessKey: 'BORROWED_TEST_AK', secretKey: 'borrowed-test-secret',
+      securityToken: 'borrowed-test-token', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    }))
+  } finally { database.close() }
 }
 
 beforeEach(async () => {
@@ -256,4 +262,57 @@ test('disposing an in-flight provider prevents its credential from becoming curr
   release()
   await rejected
   assert.equal(credentials.accountId, undefined)
+})
+
+
+test('desktop state reads committed WAL rows and ignores removed page contents', () => {
+  saveBorrowedSignIn()
+  const path = join(scratch, 'codearts-agent', 'User', 'globalStorage', 'state.vscdb')
+  const database = new DatabaseSync(path)
+  try {
+    database.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)')
+    const old = JSON.parse(String(database.prepare('SELECT value FROM ItemTable').get()!.value))
+    database.prepare('UPDATE ItemTable SET value = ?').run(JSON.stringify({ ...old, accessKey: 'TEST_CURRENT_WAL_AK' }))
+    assert.equal(readFileSync(path, 'utf8').includes('TEST_CURRENT_WAL_AK'), false, 'the current credential exists only in committed WAL pages')
+    assert.equal(readCodeArtsSignIn()?.key.ak, 'TEST_CURRENT_WAL_AK')
+    database.exec('DELETE FROM ItemTable')
+    assert.equal(readCodeArtsSignIn(), null, 'a deleted credential cannot be recovered from historical pages')
+  } finally { database.close() }
+})
+
+test('binary-looking and malformed state blobs never become desktop credentials', () => {
+  const stateDir = join(scratch, 'codearts-agent', 'User', 'globalStorage')
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(join(stateDir, 'state.vscdb'), 'SQLite format 3\0' + JSON.stringify({
+    id: 'huawei-cloud-authentication', accessKey: 'TEST_GHOST_AK', secretKey: 'TEST_GHOST_SK',
+    securityToken: 'TEST_GHOST_TOKEN', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  }))
+  assert.equal(readCodeArtsSignIn(), null)
+})
+
+test('runtimes without node:sqlite can load credential resolution and leave desktop borrowing unavailable', () => {
+  const result = spawnSync(process.execPath, ['--no-experimental-sqlite', '--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { readCodeArtsSignIn } = await import('./src/credentials.ts');
+    console.log(JSON.stringify(readCodeArtsSignIn()));
+  `], { cwd: process.cwd(), env: process.env, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), 'null')
+})
+
+
+test('a damaged selected store cannot reuse cached credentials or switch to desktop sign-in', async () => {
+  saveBorrowedSignIn()
+  const credentials = provider()
+  await credentials.resolve()
+  const original = readFileSync(CREDENTIAL_PATH, 'utf8')
+  try {
+    writeFileSync(CREDENTIAL_PATH, '{ truncated')
+    assert.deepEqual(listCandidates(), [])
+    await assert.rejects(credentials.resolve(), /凭证文件损坏/)
+    process.env[ENV_AK] = 'TEST_EXPLICIT_RECOVERY_ENV_AK'
+    process.env[ENV_SK] = 'TEST_EXPLICIT_RECOVERY_ENV_SK'
+    process.env[ENV_TOKEN] = 'TEST_EXPLICIT_RECOVERY_ENV_TOKEN'
+    assert.equal((await credentials.resolve()).source, 'env', 'explicit environment configuration remains usable')
+    assert.equal(readFileSync(CREDENTIAL_PATH, 'utf8'), '{ truncated')
+  } finally { writeFileSync(CREDENTIAL_PATH, original) }
 })

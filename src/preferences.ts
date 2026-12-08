@@ -8,6 +8,7 @@ import { CONFIG_DIR, configCandidates } from './paths.js'
 import { isSupportedContext, MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
 
 export class InputError extends Error {}
+export class StateConflictError extends InputError { readonly status = 409 }
 export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] })
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (message) => { throw new InputError(message) }
@@ -72,6 +73,7 @@ export function validatePreferences(input) {
   return out
 }
 export const PREFERENCES_PATH = join(CONFIG_DIR, 'preferences.json')
+export const normalizeRefreshInterval = (value) => Number.isInteger(value) && value >= 60000 && value <= 86400000 ? value : 300000
 
 /** Drop obsolete context selections without discarding unrelated saved settings. */
 export function normalizeSavedModelOverrides(overrides) {
@@ -97,8 +99,13 @@ export function readPreferences() {
   return {}
 }
 let pending = Promise.resolve()
-export function persistPreferences(patch) {
+export function persistPreferences(patch, options = {}) {
   const write = pending.then(async () => {
+    const assertCurrent = () => {
+      options.signal?.throwIfAborted()
+      if (options.isCurrent?.() === false) throw new StateConflictError('设置操作已过期，请重试')
+    }
+    assertCurrent()
     await mkdir(CONFIG_DIR, { recursive: true })
     const path = `${PREFERENCES_PATH}.${randomUUID()}.tmp`
     const next = { ...readPreferences(), ...patch }
@@ -106,8 +113,14 @@ export function persistPreferences(patch) {
     delete next.modelPresets
     delete next.accountPoolEnabled
     delete next.accountPoolMemberIds
-    await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-    await rename(path, PREFERENCES_PATH)
+    try {
+      await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+      assertCurrent()
+      await rename(path, PREFERENCES_PATH)
+    } finally {
+      const { rm } = await import('node:fs/promises')
+      await rm(path, { force: true }).catch(() => {})
+    }
     return next
   })
   pending = write.catch(() => {})

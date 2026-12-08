@@ -152,10 +152,11 @@ test('draft model tests use the requested values without saving or enabling a mo
 test('small contexts are rejected consistently before saving or making model test requests', async () => {
   const before = readPreferences()
   const requestCount = sent.length
+  const scope = (await request('/models')).body.scope
   for (const context of [32768, 65536, 104025, 131071]) {
     for (const [path, body] of [
       ['/models/select', { enabledIds: null, overrides: { 'test-model': { context } } }],
-      ['/preferences/save', { modelOverrides: { 'test-model': { context } } }],
+      ['/preferences/save', { scope, modelOverrides: { 'test-model': { context } } }],
       ['/models/test', { modelId: 'test-model', overrides: { context } }],
     ] as const) {
       const result = await request(path, body)
@@ -209,10 +210,11 @@ test('invalid model requests reject before calling the gateway or modifying pref
 test('each model ceiling protects selection saves, preferences saves and draft tests', async () => {
   const before = readPreferences()
   const requestsBefore = sent.length
+  const scope = (await request('/models')).body.scope
   const overrides = { 'test-model': { context: 2097152 } }
   for (const [path, body] of [
     ['/models/select', { enabledIds: null, overrides }],
-    ['/preferences/save', { modelOverrides: overrides }],
+    ['/preferences/save', { scope, modelOverrides: overrides }],
     ['/models/test', { modelId: 'test-model', overrides: overrides['test-model'] }],
   ] as const) {
     const result = await request(path, body)
@@ -223,7 +225,7 @@ test('each model ceiling protects selection saves, preferences saves and draft t
   assert.deepEqual(readPreferences(), before, 'invalid saves leave persisted selections intact')
 
   const legal = { 'test-model': { context: 131072 } }
-  assert.equal((await request('/preferences/save', { modelOverrides: legal })).status, 200)
+  assert.equal((await request('/preferences/save', { scope, modelOverrides: legal })).status, 200)
   assert.equal((await request('/models')).body.models[0].context, 131072)
   assert.deepEqual(readPreferences().modelOverrides, legal)
   assert.equal((await request('/models/select', { enabledIds: before.enabledModelIds ?? null, overrides: before.modelOverrides ?? {} })).status, 200)

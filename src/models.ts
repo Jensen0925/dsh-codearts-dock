@@ -206,9 +206,9 @@ export async function verifyModelCatalog(client: CatalogClient, options: { signa
  * @param {import('./gateway.js').MadaoClient} client an authenticated client.
  * @returns {Promise<{models: ModelInfo[], source: 'gateway'|'fallback', error?: string, capabilitiesComplete?: boolean}>} the catalog.
  */
-export async function discoverModels(client) {
+export async function discoverModels(client, options: { signal?: AbortSignal } = {}) {
   try {
-    const { payload, models: list, count } = await readModelRoster(client)
+    const { payload, models: list, count } = await readModelRoster(client, options)
     if (count === 0) {
       return { models: FALLBACK_MODELS, source: 'fallback', error: '网关返回了空模型清单' }
     }
@@ -221,15 +221,18 @@ export async function discoverModels(client) {
     try {
       const reply = await client.postJson(THINKING_VARIANTS_PATH, {
         model_names: available.map((model) => model.model_id),
-      })
-      const roster = reply?.variants ?? reply?.data?.variants
-      if ((reply?.code === undefined || Number(reply.code) === 0) && roster && typeof roster === 'object' && !Array.isArray(roster)) {
+      }, options)
+      const payload = catalogPayload(reply, THINKING_VARIANTS_PATH)
+      const roster = reply?.variants ?? payload?.variants
+      if (roster && typeof roster === 'object' && !Array.isArray(roster)) {
         variants = roster
         capabilitiesComplete = true
       }
     } catch {
+      options.signal?.throwIfAborted()
       // The optional thinking roster must not prevent catalog discovery.
     }
+    options.signal?.throwIfAborted()
 
     const promoCandidates = parseWorkBuddyPromos(
       payload?.modelPromotions,

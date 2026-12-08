@@ -44,7 +44,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
   let composerSeat: any
   const exposed: Record<string, any> = {}
   let currentTree: any
-  const instances = new Map<string, { type: any; hooks: any[] }>()
+  const instances = new Map<string, { type: any; key?: unknown; hooks: any[] }>()
   const effects: Array<() => void> = []
   const intervals: Array<() => void> = []
   const pending: PendingRequest[] = []
@@ -98,7 +98,8 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
     },
   }
   const context = vm.createContext({
-    console, AbortController,
+    console, AbortController, AbortSignal, TextDecoder,
+    setTimeout: (handler: (...args: any[]) => void, timeout?: number) => { const timer = globalThis.setTimeout(handler, timeout); timer.unref(); return timer }, clearTimeout,
     Date: class extends Date { static now() { return controls.now } },
     Blob,
     URL: class extends URL {
@@ -176,8 +177,9 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
       if (typeof element.type === 'function') {
         live.add(path)
         let instance = instances.get(path)
-        if (!instance || instance.type !== element.type) {
-          instance = { type: element.type, hooks: [] }
+        if (!instance || instance.type !== element.type || instance.key !== element.props.key) {
+          instance?.hooks.forEach((hook) => hook?.cleanup?.())
+          instance = { type: element.type, key: element.props.key, hooks: [] }
           instances.set(path, instance)
         }
         active = instance

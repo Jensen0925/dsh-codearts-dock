@@ -14,12 +14,12 @@
  * otherwise leave the user stuck on a source that can never work.
  */
 
-import { mkdir, rename, writeFile } from 'node:fs/promises'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getSts } from './sts.js'
-import { activeAccount, clearAccounts, defaultLabel, locateStore, normaliseStore } from './accounts.js'
+import { activeAccount, clearAccounts, defaultLabel, locateStore, normaliseStore, saveActiveAccount } from './accounts.js'
 import { resolveBrowserAccount } from './browser-credentials.js'
 import {
   CONFIG_DIR,
@@ -27,7 +27,6 @@ import {
   ENV_AK,
   ENV_SK,
   ENV_TOKEN,
-  configCandidates,
   LEGACY_CONFIG_CREDENTIAL_PATH,
   LEGACY_CREDENTIAL_PATH,
 } from './paths.js'
@@ -95,21 +94,11 @@ export class CredentialError extends Error {
  * @returns {StoredKey|null} the parsed key, or null when absent.
  */
 export function readSavedCredentials(path = CREDENTIAL_PATH) {
-  const candidates = path === CREDENTIAL_PATH ? configCandidates('credentials.json') : [path]
-  for (const candidate of [...new Set(candidates)]) {
-    if (!existsSync(candidate)) continue
-    try {
-      const parsed = JSON.parse(readFileSync(candidate, 'utf8'))
-      if (Array.isArray(parsed) || Array.isArray(parsed?.accounts)) {
-        return normaliseKey(activeAccount(normaliseStore(parsed)))
-      }
-      const key = normaliseKey(parsed)
-      if (key) return key
-    } catch {
-      // A corrupt Dock file cannot revive credentials from the original plugin.
-    }
+  if (path === CREDENTIAL_PATH) {
+    const located = locateStore()
+    return located.error ? null : normaliseKey(activeAccount(located.store))
   }
-  return null
+  try { return normaliseKey(activeAccount(normaliseStore(JSON.parse(readFileSync(path, 'utf8'))))) } catch { return null }
 }
 
 /** Accept the field spellings a user may paste from the Huawei console. */
@@ -158,7 +147,8 @@ export function listCandidates(stopAfter?: CredentialCandidate['source']): Crede
       ...(active.authType === 'browser' ? { browser: true } : {}),
     })
   }
-  if (stopAfter === 'file') return candidates
+  // A damaged selected store cannot silently select another billing identity.
+  if (stopAfter === 'file' || located.error) return candidates
 
   const borrowed = readCodeArtsSignIn()
   if (borrowed) {
@@ -173,87 +163,65 @@ export function listCandidates(stopAfter?: CredentialCandidate['source']): Crede
 }
 
 /**
- * Read the signed-in credential the CodeArts client keeps on this machine.
- *
- * The VS Code-derived client stores its global state in a SQLite database
- * (`state.vscdb`). Reading SQLite properly would need a native module the Host
- * does not carry — but the credential blob sits inside that file as plain JSON
- * text, so this reads the file as a string and pulls the fields out of the one
- * region that matters.
- *
- * The anchor is what makes that safe. The file is mostly binary, and brace
- * matching from an arbitrary `{` walks into unrelated data; the known marker
- * `"id":"huawei-cloud-authentication"` says "the sign-in JSON starts just after
- * here", so a short window past it is enough.
- *
- * Adopted from dsh-connect-madao (MIT, Copyright (c) 2026 XLNC-L): the anchor
- * approach, the field spellings, and the min-remaining guard are that project's.
- *
- * @param {number} [minRemainingMs] treat a token that expires sooner as absent.
- * @returns {{key: StoredKey, where: string, expiresAtMs: number|null}|null} the borrowed credential.
+ * Read current CodeArts state through SQLite, including committed WAL changes.
+ * Runtimes without the supported built-in reader leave this source unavailable;
+ * raw pages and deleted rows must never become authentication credentials.
  */
 export function readCodeArtsSignIn(minRemainingMs = 5 * 60 * 1000): {
   key: StoredKey
   where: string
   expiresAtMs: number | null
 } | null {
+  let DatabaseSync: typeof import('node:sqlite').DatabaseSync
+  try { ({ DatabaseSync } = requireSqlite('node:sqlite')) } catch { return null }
   for (const path of candidateStateFiles()) {
-    if (!existsSync(path)) continue
-    let raw
+    let database: InstanceType<typeof DatabaseSync> | undefined
     try {
-      // Large file, but read whole: the anchor's offset is not predictable and a
-      // chunked scan would have to stitch JSON across chunk boundaries.
-      raw = readFileSync(path, 'utf8')
+      database = new DatabaseSync(path, { readOnly: true, timeout: 100, allowExtension: false })
+      const rows = database.prepare(`SELECT CAST(value AS TEXT) AS value FROM ItemTable
+        WHERE length(value) <= 1048576 AND instr(CAST(value AS TEXT), ?) > 0 LIMIT 64`).all(SIGN_IN_ID)
+      for (const row of rows) {
+        if (typeof row.value !== 'string') continue
+        const found = parseSignInValue(row.value, path)
+        if (!found || found.expiresAtMs - Date.now() < minRemainingMs) continue
+        return found
+      }
     } catch {
-      continue
-    }
-    const found = parseSignInBlob(raw, path)
-    if (!found) continue
-    // Found but nearly dead: skip rather than adopt a credential that will fail
-    // on the first request. The next candidate may still work.
-    if (found.expiresAtMs !== null && found.expiresAtMs - Date.now() < minRemainingMs) continue
-    return found
+      // Missing, locked, corrupt, encrypted, or unsupported state is unavailable.
+    } finally { try { database?.close() } catch {} }
   }
   return null
 }
 
-/** The known sign-in marker inside the client's state database. */
-const SIGN_IN_ANCHOR = '"id":"huawei-cloud-authentication"'
+const requireSqlite = createRequire(import.meta.url)
+const SIGN_IN_ID = 'huawei-cloud-authentication'
 
-/**
- * Pull the credential out of the region that follows the anchor.
- * @param {string} raw the whole state database as text.
- * @param {string} where the file it came from, for the settings page.
- * @returns {{key: StoredKey, where: string, expiresAtMs: number|null}|null} the credential.
- */
-function parseSignInBlob(raw, where) {
-  const at = raw.indexOf(SIGN_IN_ANCHOR)
-  if (at < 0) return null
-  // Fixed window rather than brace matching: the surrounding bytes are SQLite
-  // pages, and a brace walk from here can wander into an unrelated object.
-  const segment = raw.slice(at, at + 8192)
-  const grab = (key) => {
-    const match = new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`).exec(segment)
-    return match?.[1] || undefined
+/** Parse complete JSON values; never combine fields from adjacent records. */
+function parseSignInValue(raw: string, where: string) {
+  let visited = 0
+  const find = (value: unknown, depth = 0): { key: StoredKey; where: string; expiresAtMs: number } | null => {
+    if (depth > 12 || ++visited > 4096) return null
+    if (typeof value === 'string') {
+      try { return find(JSON.parse(value), depth + 1) } catch { return null }
+    }
+    if (!value || typeof value !== 'object') return null
+    const entry = value as Record<string, any>
+    if (!Array.isArray(entry) && entry.id === SIGN_IN_ID) {
+      const data = entry.originData ?? entry
+      const { accessKey: ak, secretKey: sk, securityToken, expiresAt } = data
+      if ([ak, sk, securityToken].some(value => typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) ||
+        typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))) return null
+      const expiresAtMs = Date.parse(expiresAt)
+      return { key: { ak, sk, securityToken, expiresAt: expiresAtMs,
+        ...(typeof data.account?.label === 'string' ? { account: data.account.label } : {}) }, where, expiresAtMs }
+    }
+    for (const child of Object.values(entry)) {
+      const found = find(child, depth + 1)
+      if (found) return found
+    }
+    return null
   }
-  const ak = grab('accessKey')
-  const sk = grab('secretKey')
-  const securityToken = grab('securityToken')
-  if (!ak || !sk || !securityToken) return null
-  const expires = grab('expiresAt')
-  const expiresAtMs = expires ? Date.parse(expires) : NaN
-  const account = /"account"\s*:\s*\{[^}]*"label"\s*:\s*"([^"]+)"/.exec(segment)?.[1]
-  return {
-    key: {
-      ak,
-      sk,
-      securityToken,
-      ...(Number.isFinite(expiresAtMs) ? { expiresAt: expiresAtMs } : {}),
-      ...(account ? { account } : {}),
-    },
-    where,
-    expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : null,
-  }
+  try { return find(JSON.parse(raw)) } catch { return null }
 }
 
 /** The locations the CodeArts client has used for its state database. */
@@ -289,13 +257,8 @@ export async function saveCredentials(ak: string, sk: string): Promise<StoredKey
     throw new CredentialError('Access Key ID 和 Secret Access Key 都要填。')
   }
 
-  await mkdir(CONFIG_DIR, { recursive: true })
   const key = { ak: trimmedAk, sk: trimmedSk }
-  // Write-then-rename so an interrupted save cannot leave a half file that
-  // the next start would read as credentials.
-  const temp = `${CREDENTIAL_PATH}.tmp`
-  await writeFile(temp, `${JSON.stringify(key, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  await rename(temp, CREDENTIAL_PATH)
+  await saveActiveAccount(key)
   return key
 }
 
@@ -376,6 +339,11 @@ export class CredentialProvider {
   /** Try each source in order, adopting the first that verifies. */
   async #resolveUncached(candidates: CredentialCandidate[], generation: number): Promise<ResolvedCredential> {
     if (candidates.length === 0) {
+      const located = locateStore()
+      if (located.error) {
+        this.lastError = located.error.message
+        throw located.error
+      }
       throw new CredentialError(
         '未找到码道凭证。任选其一：\n' +
           `  A) 环境变量 ${ENV_AK} / ${ENV_SK}\n` +
@@ -418,7 +386,9 @@ export class CredentialProvider {
   /** Exchange (or accept) one candidate's credentials. */
   async #verify(candidate: CredentialCandidate): Promise<ResolvedCredential> {
     if (candidate.browser && candidate.accountId) {
-      const stored = locateStore().store.accounts.find(account => account.id === candidate.accountId)
+      const located = locateStore()
+      if (located.error) throw located.error
+      const stored = located.store.accounts.find(account => account.id === candidate.accountId)
       if (!stored) throw new CredentialError('浏览器账号已移除，请重新授权。')
       const account = await resolveBrowserAccount(stored)
       candidate.key = { ak: account.ak, sk: account.sk, securityToken: account.securityToken, expiresAt: account.expiresAt,

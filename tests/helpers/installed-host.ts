@@ -130,3 +130,16 @@ export async function loadInstalledHost(location: HostLocation, packages: readon
     throw error
   }
 }
+
+/** Load an additional Host contract through the same directory/ASAR discovery. */
+export async function loadInstalledHostPackage(location: HostLocation, name: string) {
+  const materialized = location.kind === 'asar' ? materializeHostArchive(location.path, [name]) : { base: location.path, cleanup() {} }
+  try {
+    const req = createRequire(join(materialized.base, 'package.json'))
+    const module = await import(pathToFileURL(req.resolve(name)).href)
+    return { module, cleanup: materialized.cleanup }
+  } catch (error) {
+    materialized.cleanup()
+    throw error
+  }
+}

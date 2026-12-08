@@ -82,7 +82,7 @@ await check('concurrent account imports and name discovery cannot overwrite othe
   const [one] = await Promise.all([accounts.addAccount(secretAccount), accounts.addAccount({ ak: 'SECOND_TEST_AK', sk: 'SECOND_TEST_SK' })])
   await Promise.all([accounts.rememberAccountName(one.account.id, 'Example name'), accounts.addAccount({ ak: 'THIRD_TEST_AK', sk: 'THIRD_TEST_SK' })])
   assert.equal(accounts.readStore().accounts.length, 3)
-  assert.equal(accounts.readStore().accounts.find((entry) => entry.id === one.account.id).accountName, 'Example name')
+  assert.equal(accounts.readStore().accounts.find((entry) => entry.id === one.account.id)?.accountName, 'Example name')
 })
 
 const originalFetch = globalThis.fetch
@@ -180,17 +180,25 @@ await check('legacy autoCheckin stays ignored and manual check-in remains availa
   assert.ok(benefitReads > 0, 'the manual request checks upstream eligibility')
 })
 await check('feature routes enforce POST and validate retained preferences', async () => {
-  for (const path of ['/preferences/save', '/accounts/check', '/accounts/check-all', '/checkin/claim-all']) assert.equal((await request(path)).status, 405)
-  assert.equal((await request('/preferences/save', { refreshIntervalMs: -1 })).status, 400)
-  assert.equal((await request('/preferences/save', { dailyCheckinEnabled: 'yes' })).status, 400)
-  const preferenceSave = await request('/preferences/save', { refreshIntervalMs: 75000, composerChip: true })
-  assert.equal(preferenceSave.body.preferences.refreshIntervalMs, 75000)
-  const readsBeforeAutoEnable = benefitReads
-  const checkinSave = await request('/preferences/save', { dailyCheckinEnabled: true })
-  assert.equal(checkinSave.body.preferences.dailyCheckinEnabled, true, 'the automatic check-in switch persists')
-  for (let attempt = 0; attempt < 10 && benefitReads === readsBeforeAutoEnable; attempt += 1) await new Promise(setImmediate)
-  assert.ok(benefitReads > readsBeforeAutoEnable, 'enabling the preference starts a daily-only background check')
-  assert.equal((await request('/models')).body.enabledIds, null)
+  // Automatic check-in is gated at 09:00 Beijing time. Freeze the test after
+  // that boundary so the assertion does not depend on the machine's wall clock.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-05T10:00:00+08:00'))
+  try {
+    for (const path of ['/preferences/save', '/accounts/check', '/accounts/check-all', '/checkin/claim-all']) assert.equal((await request(path)).status, 405)
+    assert.equal((await request('/preferences/save', { refreshIntervalMs: -1 })).status, 400)
+    assert.equal((await request('/preferences/save', { dailyCheckinEnabled: 'yes' })).status, 400)
+    const preferenceSave = await request('/preferences/save', { refreshIntervalMs: 75000, composerChip: true })
+    assert.equal(preferenceSave.body.preferences.refreshIntervalMs, 75000)
+    const readsBeforeAutoEnable = benefitReads
+    const checkinSave = await request('/preferences/save', { dailyCheckinEnabled: true })
+    assert.equal(checkinSave.body.preferences.dailyCheckinEnabled, true, 'the automatic check-in switch persists')
+    for (let attempt = 0; attempt < 10 && benefitReads === readsBeforeAutoEnable; attempt += 1) await new Promise(setImmediate)
+    assert.ok(benefitReads > readsBeforeAutoEnable, 'enabling the preference starts a daily-only background check')
+    assert.equal((await request('/models')).body.enabledIds, null)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 await check('retired model pins and presets are ignored by preferences and model status', async () => {
   const before = (await request('/models')).body.enabledIds
@@ -439,7 +447,8 @@ await check('activity routes are private, clearing is POST-only, and read pollin
 await check('business activities record success and failure without account, model, credential or error text', async () => {
   const account = accounts.readStore().accounts[0]
   assert.equal((await request('/accounts/rename', { id: account.id, label: 'PRIVATE_ACCOUNT_NAME' })).status, 200)
-  assert.equal((await request('/preferences/save', { enabledModelIds: null, modelOverrides: { PRIVATE_MODEL_ID: { images: true } } })).status, 200)
+  const scope = (await request('/models')).body.scope
+  assert.equal((await request('/preferences/save', { scope, enabledModelIds: null, modelOverrides: { PRIVATE_MODEL_ID: { images: true } } })).status, 200)
   assert.equal((await request('/accounts/import', { text: 'PRIVATE_INVALID_IMPORT' })).status, 400)
   const records = (await request('/activities')).body.records
   assert.deepEqual(records.map((entry) => [entry.action, entry.status]), [['account.import', 'error'], ['models.save', 'success'], ['account.rename', 'success']])

@@ -77,8 +77,19 @@ jobs:
       - name: Release metadata
         run: pnpm run check:release
 
+      - name: Generated client matches source
+        run: git diff --exit-code -- client.js
+
       - name: Package privacy and entry checks
         run: pnpm run check:package
+
+      - name: Pack and verify the release archive
+        run: |
+          pack_dir="$RUNNER_TEMP/dsh-codearts-pack"
+          mkdir -p "$pack_dir"
+          pnpm pack --pack-destination "$pack_dir"
+          node scripts/verify-package.mjs "$pack_dir"/*.tgz
+          tar -tzf "$pack_dir"/*.tgz
 
       - name: Refuse to republish an existing version
         run: |
@@ -91,16 +102,8 @@ jobs:
 
       - name: Publish
         if: github.event_name == 'push' || inputs.dry_run == false
-        run: npm publish --access public
+        run: npm publish "$RUNNER_TEMP/dsh-codearts-pack"/*.tgz --access public
         env:
           # Trusted publishing ignores any token; state it so a stray NPM_TOKEN
           # in the environment cannot silently change what gets published.
           NPM_CONFIG_PROVENANCE: 'true'
-
-      - name: Pack instead of publish
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run != false
-        run: |
-          pack_dir="$RUNNER_TEMP/dsh-codearts-pack"
-          mkdir -p "$pack_dir"
-          pnpm pack --pack-destination "$pack_dir"
-          tar -tzf "$pack_dir"/*.tgz

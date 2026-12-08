@@ -22,10 +22,41 @@ import { parseIdentity } from './account.js'
 import { resolveModelPromo } from './promo.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
 import { PROVIDER_ID, PROVIDER_NAME } from './identity.js'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, providerRetryCode } from './provider-errors.js'
 export { PROVIDER_ID, PROVIDER_NAME } from './identity.js'
 
 /** Unknown windows remain routable; known small windows cannot support Host compaction. */
 const supportsHostContext = (model) => !model || !(model.context > 0) || model.context >= MIN_CONTEXT_WINDOW
+const MAX_COMPLETION_BYTES = 16 * 1024 * 1024
+const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
+const MAX_TOOL_CALLS = 256
+
+/** Stop this waiter without cancelling shared credential or attachment work. */
+function waitWithSignal(work, signal) {
+  if (!signal) return work
+  let onAbort
+  const cancelled = new Promise((_resolve, reject) => {
+    onAbort = () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  return Promise.race([work, cancelled]).finally(() => signal.removeEventListener('abort', onAbort))
+}
+
+async function* cancellableEvents(events, signal) {
+  const iterator = events[Symbol.asyncIterator]()
+  let complete = false
+  try {
+    while (true) {
+      signal?.throwIfAborted()
+      const item = await waitWithSignal(iterator.next(), signal)
+      if (item.done) { complete = true; return }
+      yield item.value
+    }
+  } finally {
+    if (!complete && iterator.return) void Promise.resolve(iterator.return()).catch(() => {})
+  }
+}
 
 function assertHostContext(model) {
   if (supportsHostContext(model)) return
@@ -46,6 +77,7 @@ function assertHostContext(model) {
  * @property {(key: any) => MadaoClient} [createClient] client factory, injected by tests.
  * @property {(line: string) => void} [log] diagnostic sink.
  * @property {(error: unknown) => void|Promise<void>} [onError] best-effort request failure notification.
+ * @property {AbortSignal} [signal] owning plugin lifecycle.
  */
 
 /**
@@ -110,6 +142,43 @@ const HOST_EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max']
  */
 export function createCodeArtsAdapter(deps) {
   return new CodeArtsAdapter(deps)
+}
+
+/** Credential switches can create several clients for the same gateway session. */
+const sessionHeartbeats = new Map()
+const clientHeartbeats = new WeakMap()
+function acquireBusySession(client, ownerSignal) {
+  let sessionKey
+  if (typeof client.gateway === 'string' && typeof client.defaultSessionId === 'string' && client.defaultSessionId !== '') {
+    try { sessionKey = JSON.stringify([new URL(client.gateway).href.replace(/\/+$/, ''), client.defaultSessionId]) }
+    catch { /* Injected clients without a URL still own their object-local session. */ }
+  }
+  const states = sessionKey === undefined ? clientHeartbeats : sessionHeartbeats
+  const key = sessionKey ?? client
+  let state = states.get(key)
+  if (!state) {
+    state = { active: 0, pending: Promise.resolve() }
+    states.set(key, state)
+  }
+  const enqueue = (status) => {
+    state.pending = state.pending.then(() => {
+      if (ownerSignal?.aborted) return
+      // A queued transition may be superseded before an earlier heartbeat ends.
+      if ((status === 'idle') !== (state.active === 0)) return
+      return client.heartbeat(status)
+    }).catch(() => {})
+    const pending = state.pending
+    void pending.then(() => {
+      if (sessionKey !== undefined && state.active === 0 && state.pending === pending && states.get(key) === state) states.delete(key)
+    })
+  }
+  if (state.active++ === 0) enqueue('busy')
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (--state.active === 0) enqueue('idle')
+  }
 }
 
 /**
@@ -229,6 +298,7 @@ class CodeArtsAdapter extends LlmAdapter {
    * @returns {AsyncGenerator<any>} Host stream chunks.
    */
   async *stream(options) {
+    if (this.deps.signal) options = { ...options, signal: options.signal ? AbortSignal.any([options.signal, this.deps.signal]) : this.deps.signal }
     options.signal?.throwIfAborted()
     if (options.provider !== PROVIDER_ID) {
       throw new GatewayError(`码道驿站适配器不服务于 provider "${options.provider}"`)
@@ -238,7 +308,7 @@ class CodeArtsAdapter extends LlmAdapter {
     let resolved
     try {
       options.signal?.throwIfAborted()
-      resolved = binding ? await binding.resolve() : await this.deps.credentials.resolve()
+      resolved = await waitWithSignal(binding ? binding.resolve() : this.deps.credentials.resolve(), options.signal)
       options.signal?.throwIfAborted()
     } catch (error) {
       if (error?.name !== 'AbortError' && !options.signal?.aborted) this.#reportError(error)
@@ -260,7 +330,7 @@ class CodeArtsAdapter extends LlmAdapter {
       if (failure && !emitted && !options.signal?.aborted) {
         let next
         let cancelled = false
-        try { next = await binding?.next(failure) } catch (error) {
+        try { next = await waitWithSignal(Promise.resolve(binding?.next(failure)), options.signal) } catch (error) {
           // Ordinary credential failures retain the upstream error; cancellation does not.
           cancelled = error?.name === 'AbortError'
         }
@@ -301,8 +371,9 @@ class CodeArtsAdapter extends LlmAdapter {
     let sawToolCall = false
     /** Finish reason seen on the wire, emitted once the stream settles. */
     let pendingFinish
-    /** Busy heartbeat is best-effort, but idle must follow it to avoid a race. */
-    let busyHeartbeat = Promise.resolve()
+    let completionBytes = 0
+    /** Release only this stream's share of the client's session. */
+    let releaseSession
 
     const closeAll = function* () {
       if (textIndex !== undefined) {
@@ -353,14 +424,18 @@ class CodeArtsAdapter extends LlmAdapter {
 
       // The heartbeat only optimises the gateway's session quota; it must not
       // hold a model request behind a slow or unreachable heartbeat endpoint.
-      busyHeartbeat = Promise.resolve().then(() => client.heartbeat('busy')).catch(() => {})
+      releaseSession = acquireBusySession(client, this.deps.signal)
 
-      for await (const event of client.streamChat(request)) {
+      for await (const event of cancellableEvents(client.streamChat(request), options.signal)) {
         if (options.signal?.aborted) {
           yield* closeAll()
           yield { type: 'finish', reason: { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } } }
           return
         }
+
+        const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
+        completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
+        if (completionBytes > MAX_COMPLETION_BYTES) throw new GatewayError('码道回复超过总大小限制', { code: 'INVALID_RESPONSE' })
 
         if (event.reasoning) {
           if (reasoningIndex === undefined) {
@@ -383,12 +458,34 @@ class CodeArtsAdapter extends LlmAdapter {
 
         if (event.toolCalls?.length) {
           sawToolCall = true
-          for (const delta of event.toolCalls) {
-            const callIndex = typeof delta.index === 'number' ? delta.index : 0
-            if (delta.id) toolIds.set(callIndex, delta.id)
+          for (const [position, delta] of event.toolCalls.entries()) {
+            if (!delta || typeof delta !== 'object' || Array.isArray(delta) ||
+              (delta.index !== undefined && (!Number.isSafeInteger(delta.index) || delta.index < 0))) {
+              throw new GatewayError('码道返回了无效的工具调用索引', { code: 'INVALID_RESPONSE' })
+            }
+            let callIndex = delta.index
+            if (callIndex === undefined && delta.id) {
+              callIndex = [...toolIds].find(([, id]) => id === delta.id)?.[0]
+              if (callIndex === undefined) {
+                callIndex = position
+                while (toolBlocks.has(callIndex) || toolIds.has(callIndex)) callIndex++
+              }
+            }
+            if (callIndex === undefined) {
+              if (event.toolCalls.length !== 1 || toolBlocks.size > 1) {
+                throw new GatewayError('码道工具调用分片缺少可关联的索引或标识', { code: 'INVALID_RESPONSE' })
+              }
+              callIndex = toolBlocks.size === 1 ? toolBlocks.keys().next().value : 0
+            }
+            if (delta.id) {
+              const previousId = toolIds.get(callIndex)
+              if (previousId && previousId !== delta.id) throw new GatewayError('码道工具调用索引对应了多个标识', { code: 'INVALID_RESPONSE' })
+              toolIds.set(callIndex, delta.id)
+            }
 
             let blockIndex = toolBlocks.get(callIndex)
             if (blockIndex === undefined) {
+              if (toolBlocks.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
               blockIndex = nextIndex++
               toolBlocks.set(callIndex, blockIndex)
               // Close a pending text block first: a tool call terminates the
@@ -407,6 +504,9 @@ class CodeArtsAdapter extends LlmAdapter {
             const id = toolIds.get(callIndex) ?? `tool-${callIndex}`
             const nameDelta = delta.function?.name
             const argumentsDelta = delta.function?.arguments ?? ''
+            if (nameDelta != null && typeof nameDelta !== 'string' || typeof argumentsDelta !== 'string') {
+              throw new GatewayError('码道工具调用名称或参数增量无效', { code: 'INVALID_RESPONSE' })
+            }
             if (nameDelta) toolNames.set(callIndex, (toolNames.get(callIndex) ?? '') + nameDelta)
             if (argumentsDelta) toolArgs.set(callIndex, (toolArgs.get(callIndex) ?? '') + argumentsDelta)
             if (nameDelta || argumentsDelta) {
@@ -444,28 +544,15 @@ class CodeArtsAdapter extends LlmAdapter {
         if (event.done) break
       }
 
-      // A completed reply with reasoning but no visible text and no tool call
-      // is the failure mode this gateway produces when the output budget runs
-      // out inside the thinking phase: reasoning and content share
-      // `max_tokens`. The Host would otherwise report only "returned a
-      // completed response with no content", which names no cause and suggests
-      // no fix. Say what happened instead.
+      // Reasoning alone does not establish why visible output is absent. Keep
+      // diagnostics out of assistant text and preserve the provider's content.
       if (
         textContent === '' &&
         reasoningContent !== '' &&
         !sawToolCall &&
         (pendingFinish === undefined || pendingFinish.kind === 'stop')
       ) {
-        const budget = request.maxTokens ?? 0
-        const note =
-          `（模型把输出预算都用在思考上了：思考 ${reasoningContent.length} 字，正文 0 字，` +
-          `本次 max_tokens=${budget}。思考与正文共用这个预算——提高 max_tokens（几百以上）通常即可恢复。）`
-        if (textIndex === undefined) {
-          textIndex = nextIndex++
-          yield { type: 'block-start', index: textIndex, blockType: 'text' }
-        }
-        textContent = note
-        yield { type: 'text-delta', index: textIndex, text: note }
+        throw new GatewayError('码道回复仅包含思考，未收到正文或工具调用', { code: 'INVALID_RESPONSE' })
       }
 
       // Settle: close open blocks, then finish with whatever reason arrived.
@@ -491,7 +578,7 @@ class CodeArtsAdapter extends LlmAdapter {
     } finally {
       // Releasing the concurrency slot matters even on failure: the gateway
       // allows only a few sessions, and a held slot blocks every new turn.
-      void busyHeartbeat.then(() => client.heartbeat('idle')).catch(() => {})
+      releaseSession?.()
     }
   }
 
@@ -606,6 +693,7 @@ const REASONING_LABELS = {
 async function toGatewayMessages(options, attachments) {
   /** @type {Array<object>} */
   const messages = []
+  const attachmentBudget = { bytes: 0 }
 
   if (typeof options.system === 'string' && options.system !== '') {
     messages.push({ role: 'system', content: options.system })
@@ -621,7 +709,7 @@ async function toGatewayMessages(options, attachments) {
         break
 
       case 'user': {
-        const content = await toGatewayContent(message.content, attachments, options.signal)
+        const content = await toGatewayContent(message.content, attachments, options.signal, attachmentBudget)
         if (content !== '') messages.push({ role: 'user', content })
         break
       }
@@ -685,7 +773,7 @@ function flattenText(content) {
  * @param {AbortSignal} [signal] cancellation.
  * @returns {Promise<string|Array<object>>} gateway content.
  */
-async function toGatewayContent(content, attachments, signal) {
+async function toGatewayContent(content, attachments, signal, attachmentBudget) {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
 
@@ -696,7 +784,7 @@ async function toGatewayContent(content, attachments, signal) {
     } else if (block?.type === 'image' && block.attachment) {
       // A durable image block carries a reference; the bytes come from the
       // attachment service as a data URL the gateway understands.
-      const encoded = await encodeImage(block.attachment, attachments, signal)
+      const encoded = await encodeImage(block.attachment, attachments, signal, attachmentBudget)
       if (encoded) parts.push({ type: 'image_url', image_url: { url: encoded } })
       else parts.push({ type: 'text', text: '（图片附件无法读取，请重新上传。）' })
     }
@@ -721,25 +809,34 @@ async function toGatewayContent(content, attachments, signal) {
  * @param {AbortSignal} [signal] cancellation.
  * @returns {Promise<string|null>} the data URL, or null when unreadable.
  */
-async function encodeImage(ref, attachments, signal) {
+async function encodeImage(ref, attachments, signal, attachmentBudget) {
   try {
+    signal?.throwIfAborted()
+    const remaining = MAX_ATTACHMENT_BYTES - attachmentBudget.bytes
+    if (Number.isFinite(ref.bytes) && ref.bytes > remaining) throw new GatewayError('图片附件总大小超过限制', { status: 413, code: 'INVALID_REQUEST' })
+    const encode = (data, mediaType) => {
+      const bytes = Buffer.from(data)
+      attachmentBudget.bytes += bytes.byteLength
+      if (attachmentBudget.bytes > MAX_ATTACHMENT_BYTES) throw new GatewayError('图片附件总大小超过限制', { status: 413, code: 'INVALID_REQUEST' })
+      return `data:${mediaType};base64,${bytes.toString('base64')}`
+    }
     if (typeof attachments?.readImageRequest === 'function') {
       // Ask for the image at its stored size: the gateway does its own
       // resizing, and a second downscale here would only lose detail.
-      const read = await attachments.readImageRequest(
+      const read = await waitWithSignal(attachments.readImageRequest(
         ref,
-        { width: ref.width, height: ref.height, maxBytes: ref.bytes },
+        { width: ref.width, height: ref.height, maxBytes: Math.min(ref.bytes > 0 ? ref.bytes : remaining, remaining) },
         signal,
-      )
-      return `data:${read.mediaType};base64,${Buffer.from(read.data).toString('base64')}`
+      ), signal)
+      return encode(read.data, read.mediaType)
     }
     if (typeof attachments?.readImage === 'function') {
-      const read = await attachments.readImage(ref, signal)
-      return `data:${ref.mediaType};base64,${Buffer.from(read.data).toString('base64')}`
+      const read = await waitWithSignal(attachments.readImage(ref, signal), signal)
+      return encode(read.data, ref.mediaType)
     }
   } catch (error) {
     signal?.throwIfAborted()
-    if (error?.name === 'AbortError') throw error
+    if (error instanceof GatewayError || error?.name === 'AbortError') throw error
     return null
   }
   return null
@@ -789,16 +886,28 @@ function mapFinishReason(finish, sawToolCall) {
  * The gateway's queue codes are translated rather than relayed, because the
  * upstream text names a business code and not what the user should do.
  * @param {any} error the thrown error.
- * @returns {{message: string, code: string, status?: number}} Host failure facts.
+ * @returns {{message: string, code: string, status?: number, providerCode?: string, providerType?: string}} Host failure facts.
  */
 function describeFailure(error) {
   if (error instanceof GatewayError) {
+    const dedicated = error.code === CONTEXT_WINDOW_EXCEEDED_CODE || (error.providerCode === undefined &&
+      ['INVALID_MODEL_CONTEXT', 'INVALID_RESPONSE', 'ACCOUNT_POOL_EMPTY', 'ACCOUNT_POOL_UNAVAILABLE'].includes(error.code))
+    const transientCode = providerRetryCode({ message: error.message, code: error.providerCode ?? error.code, type: error.providerType })
+    const code = dedicated ? error.code
+      : error.status === 429 ? 'RATE_LIMITED'
+      : error.status >= 400 && error.status < 500 ? 'INVALID_REQUEST'
+      : error.status >= 500 ? 'PROVIDER_ERROR'
+      : transientCode ?? (error.retryable
+        ? (['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'].includes(error.code) ? error.code : 'REQUEST_FAILED')
+        : ['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'].includes(error.code) ? 'INVALID_RESPONSE'
+        : error.code ?? 'INVALID_RESPONSE')
+    const providerCode = error.providerCode ?? (error.providerType === undefined && error.code !== code ? error.code : undefined)
     return {
       message: error.message,
-      code: error.code ?? (error.status === 429 ? 'RATE_LIMITED'
-        : error.status >= 400 && error.status < 500 ? 'INVALID_REQUEST'
-        : error.status ? 'PROVIDER_ERROR' : 'REQUEST_FAILED'),
+      code,
       ...(error.status ? { status: error.status } : {}),
+      ...(providerCode === undefined ? {} : { providerCode }),
+      ...(error.providerType === undefined ? {} : { providerType: error.providerType }),
     }
   }
   if (error?.name === 'AbortError') {

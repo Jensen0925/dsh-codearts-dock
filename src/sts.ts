@@ -15,6 +15,7 @@
 
 import { signHuawei } from './protocol/sign.js'
 import { errorMessage } from './errors.js'
+import { readResponseText, ResponseSizeError } from './http-response.js'
 
 const IAM_HOST = 'iam.cn-north-4.myhuaweicloud.com'
 const IAM_REQUEST_PATH = '/v3.0/OS-CREDENTIAL/securitytokens'
@@ -31,9 +32,13 @@ const IAM_SIGN_PATH = `${IAM_REQUEST_PATH}/`
 
 /** A failure from the IAM exchange, with the upstream text preserved. */
 export class StsError extends Error {
-  constructor(message) {
+  status?: number
+  code?: string
+  constructor(message, options: { status?: number; code?: string } = {}) {
     super(message)
     this.name = 'StsError'
+    this.status = options.status
+    this.code = options.code
   }
 }
 
@@ -72,37 +77,43 @@ export async function getSts(ak, sk, durationSeconds = 3600, fetchImpl = globalT
   })
 
   let response
+  const signal = AbortSignal.timeout(30_000)
   try {
     response = await fetchImpl(`https://${IAM_HOST}${IAM_REQUEST_PATH}`, {
       method: 'POST',
       headers,
       body,
       redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
+      signal,
     })
   } catch (error) {
     throw new StsError(`无法连接华为云 IAM（${IAM_HOST}）：${errorMessage(error)}`)
   }
 
-  const text = await response.text()
+  let text: string
+  try { text = await readResponseText(response, 64 * 1024, signal) }
+  catch (error) {
+    if (error instanceof ResponseSizeError) throw new StsError('IAM 返回的响应过大。', { status: response.ok ? 502 : response.status, code: 'INVALID_RESPONSE' })
+    throw new StsError('读取华为云 IAM 响应失败，请稍后重试。', { status: response.ok ? 502 : response.status, code: signal.aborted ? 'ETIMEDOUT' : 'NETWORK_ERROR' })
+  }
   if (!response.ok) {
-    throw new StsError(describeIamFailure(response.status, text))
+    throw new StsError(describeIamFailure(response.status, text), { status: response.status })
   }
 
   let payload
   try {
     payload = JSON.parse(text)
   } catch {
-    throw new StsError(`IAM 返回非 JSON：${text.slice(0, 300)}`)
+    throw new StsError('IAM 返回非 JSON 响应，请稍后重试。', { status: 502, code: 'INVALID_RESPONSE' })
   }
 
   const credential = payload?.credential
   if (![credential?.access, credential?.secret, credential?.securitytoken].every(value => typeof value === 'string' && value.trim())) {
     // A partial credential response may already contain secret fields.
-    throw new StsError('IAM 响应缺少有效的 credential 字段。')
+    throw new StsError('IAM 响应缺少有效的 credential 字段。', { status: 502, code: 'INVALID_RESPONSE' })
   }
   if (typeof credential.expires_at !== 'string' || !Number.isFinite(Date.parse(credential.expires_at)) || Date.parse(credential.expires_at) <= Date.now()) {
-    throw new StsError('IAM 返回的临时凭证有效期无效或已过期。')
+    throw new StsError('IAM 返回的临时凭证有效期无效或已过期。', { status: 502, code: 'INVALID_RESPONSE' })
   }
 
   return {

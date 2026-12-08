@@ -48,6 +48,20 @@ export function providerFailureCode(failure: ProviderFailure): string | undefine
     : failure.code ?? failure.type
 }
 
+/** Only explicit transient semantics justify replaying an in-band failure. */
+export function providerRetryCode(failure: ProviderFailure): 'RATE_LIMITED' | 'PROVIDER_ERROR' | undefined {
+  const facts = [failure.code, failure.type].filter((value): value is string => typeof value === 'string')
+    .map(value => value.trim().toLowerCase().replace(/[ -]+/g, '_'))
+  if (facts.some(value => /^(?:insufficient_(?:quota|credits?|balance)|billing_hard_limit_reached|payment_required|(?:account|user|tenant)_quota_(?:exhausted|exceeded))$/.test(value))) return undefined
+  if (facts.some(value => /^(?:(?:(?:account|user|tenant)_)?rate_limit(?:ed|_exceeded|_error)?|too_many_requests|(?:request_)?throttl(?:ed|ing)(?:_error)?)$/.test(value))) return 'RATE_LIMITED'
+  if (facts.some(value => /^(?:service_unavailable|temporarily_unavailable|server_error|internal_server_error|overloaded(?:_error)?|(?:model|server|engine)_overloaded|gateway_timeout|upstream_timeout)$/.test(value))) return 'PROVIDER_ERROR'
+  // Do not infer retryability from arbitrary business messages carrying a code.
+  if (facts.length) return undefined
+  if (/\btoo many requests\b|请求过于频繁|请求频率过高|请求被限流/i.test(failure.message)) return 'RATE_LIMITED'
+  if (/\b(?:service|server|model) (?:is )?(?:temporarily unavailable|overloaded)\b|服务暂时不可用|模型(?:当前)?(?:繁忙|拥堵)/i.test(failure.message)) return 'PROVIDER_ERROR'
+  return undefined
+}
+
 /** Render only after extracting all facts from the full provider response. */
 export function providerFailureSummary(failure: ProviderFailure): string {
   const metadata = [

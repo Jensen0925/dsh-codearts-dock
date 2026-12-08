@@ -19,9 +19,10 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { findInstalledHost, loadInstalledHostPackage } from './helpers/installed-host.ts'
+import { compareVersions } from '../scripts/semver.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 type MarketVersion = {
@@ -39,23 +40,25 @@ const pkg = JSON.parse(read('package.json'))
 const index = JSON.parse(read('market-index.json'))
 
 // --- the installed validator, when this suite runs inside a DSH host ---------
-// Resolve through the installation anchor rather than a guessed nested path: on
-// Desktop the anchor lives inside app.asar, where only the Electron runtime (or
-// a plain Node reading the archive) can see it. Any failure just downgrades this
-// suite to the structural checks below instead of failing the run.
-const installDir = process.env.DSH_INSTALL_DIR
+// Reuse the Host discovery and ASAR loader. A present but invalid installation
+// must fail: silently downgrading would hide broken compatibility coverage.
+const location = findInstalledHost()
 let market: MarketIndexModule | null = null
-if (installDir) {
+if (location) {
+  const installed = await loadInstalledHostPackage(location, '@deepseek-ai/dsh-plugin-market-index')
   try {
-    const require = createRequire(import.meta.url)
-    const entry = require.resolve('@deepseek-ai/dsh-plugin-market-index', { paths: [installDir] })
-    market = await import(pathToFileURL(entry).href) as unknown as MarketIndexModule
-  } catch {
-    market = null
+    market = installed.module as unknown as MarketIndexModule
+    assert.equal(typeof market.parseMarketIndex, 'function', 'the installed Host exports its index parser')
+    assert.equal(typeof market.marketInstallTarget, 'function', 'the installed Host exports its install target resolver')
+    verifyInstalledMarket(market)
+  } finally {
+    installed.cleanup()
   }
+} else {
+  console.log('· format-1 validator unavailable (no installed Host); checked structurally instead')
 }
 
-if (market) {
+function verifyInstalledMarket(market: MarketIndexModule) {
   const parsed = market.parseMarketIndex(index, 'https://example.invalid/market-index.json')
   assert.equal(parsed.plugins.length, 1, 'the index lists exactly this plugin')
   const plugin = parsed.plugins[0]
@@ -70,8 +73,6 @@ if (market) {
     }
   }
   console.log('✓ the index passes DSH\'s own format-1 validator and yields an install target')
-} else {
-  console.log('· format-1 validator unavailable (no DSH_INSTALL_DIR); checked structurally instead')
 }
 
 // --- structure, also when the validator is unavailable ----------------------
@@ -85,14 +86,8 @@ assert.equal(plugin.repository.url, 'https://github.com/Jensen0925/dsh-codearts-
 // The index cannot carry a version the registry does not have, so a release in
 // flight legitimately lists the previous one. What must never happen is an index
 // that advertises something newer than this checkout describes.
-const semver = (value) => value.split('-')[0].split('.').map(Number)
-const compare = (a, b) => {
-  const [x, y] = [semver(a), semver(b)]
-  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] - y[i]
-  return 0
-}
 for (const entry of plugin.versions) {
-  assert.ok(compare(entry.version, pkg.version) <= 0, `index lists ${entry.version}, newer than package.json ${pkg.version}`)
+  assert.ok(compareVersions(entry.version, pkg.version) <= 0, `index lists ${entry.version}, newer than package.json ${pkg.version} or invalid SemVer`)
 }
 const current = plugin.versions.find((entry) => entry.version === pkg.version)
 if (!current) {

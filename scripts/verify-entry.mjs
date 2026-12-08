@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /** Verify declared package entry artifacts and import the built runtime entry. */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
@@ -44,8 +46,68 @@ for (const { label, relative } of entries) {
 }
 
 const mainPath = resolve(root, pkg.main)
+const register = process.argv.includes('--register')
+const scratch = register ? mkdtempSync(resolve(tmpdir(), 'dca-packed-entry-')) : null
+const nativeOs = createRequire(import.meta.url)('node:os')
+const originalHomedir = nativeOs.homedir
+const originalFetch = globalThis.fetch
+if (scratch) {
+  // This check runs in its own process. Redirect profile discovery without
+  // changing HOME, and forbid all real network traffic during registration.
+  nativeOs.homedir = () => scratch
+  syncBuiltinESMExports()
+  process.env.APPDATA = scratch
+  process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = resolve(scratch, 'legacy-config')
+  process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = resolve(scratch, 'legacy.json')
+  delete process.env.CODEARTS_DOCK_AK
+  delete process.env.CODEARTS_DOCK_SK
+  delete process.env.CODEARTS_DOCK_SECURITY_TOKEN
+  globalThis.fetch = async () => { throw new Error('Network is disabled in the packed-entry smoke check') }
+}
+try {
 const loaded = await import(`${pathToFileURL(mainPath).href}?entry-smoke=${Date.now()}`)
 assert.equal(typeof loaded, 'object', 'the package entry must import as an ES module')
 assert.equal(typeof loaded.apply, 'function', 'the package entry must expose the Harness apply hook')
 assert.equal(typeof loaded.meta, 'object', 'the package entry must expose plugin metadata')
+if (register) {
+  const registrations = { adapters: 0, directories: 0, discoveries: 0, routes: 0 }
+  const disposers = []
+  const ctx = {
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); return dispose },
+    get() {}, emit() {},
+    llm: {
+      registerAdapter(providers, adapter) {
+        assert.deepEqual(providers, ['codearts-dock'])
+        assert.equal(typeof adapter.stream, 'function')
+        registrations.adapters++
+        return () => {}
+      },
+      registerConfigurableProviders(entries) { assert.equal(entries[0].provider, 'codearts-dock'); registrations.directories++; return () => {} },
+      registerModelDiscovery(namespace, discover) { assert.equal(typeof discover, 'function'); registrations.discoveries++; return () => {} },
+    },
+    inject(services, activate) {
+      activate({ effect: ctx.effect, webServer: { register(route) { assert.equal(typeof route.handler, 'function'); registrations.routes++; return () => {} } } })
+    },
+  }
+  try {
+    loaded.apply(ctx, { dailyCheckinEnabled: false })
+    await new Promise(done => setImmediate(done))
+    assert.equal(registrations.adapters, 1)
+    assert.equal(registrations.directories, 1)
+    assert.equal(registrations.discoveries, 1)
+    assert.ok(registrations.routes > 0, 'the installed archive registers its HTTP routes')
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose()
+    await new Promise(done => setImmediate(done))
+  }
+  console.log('entry: installed archive registers adapter, provider directory, discovery and HTTP routes')
+}
 console.log(`entry: ${pkg.main} exists and imports successfully`)
+} finally {
+  if (scratch) {
+    globalThis.fetch = originalFetch
+    nativeOs.homedir = originalHomedir
+    syncBuiltinESMExports()
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}

@@ -128,6 +128,9 @@ window.__ModuleLoader__.load({
 
     /** Localisation text, with an English fallback per key. */
     const STRINGS = {
+      'request.timeout': ['请求超时，请重试', 'Request timed out. Please retry.'],
+      'request.tooLarge': ['响应过大，请缩小操作范围', 'Response is too large. Please reduce the operation scope.'],
+      'request.invalidResponse': ['服务返回了无效响应', 'The server returned an invalid response.'],
       'pool.autoSwitch': ['自动切换', 'Automatic switching'],
       'pool.autoSwitchLabel': ['账号池自动切换', 'Automatic account switching'],
       'pool.memberCount': ['已入池 {selected} / {total}', '{selected} / {total} in pool'],
@@ -553,35 +556,69 @@ window.__ModuleLoader__.load({
 
     /** Fetch one plugin route, tolerating a non-JSON answer. */
     async function getRoute(path, options = {}) {
-      const response = await fetch(`${ROUTE}${path}`, { ...options, headers: { accept: 'application/json' } })
-      const text = await response.text()
+      return requestRoute(path, { ...options, headers: { accept: 'application/json' } })
+    }
+
+    /** Bound the whole operation, including a slow or oversized response body. */
+    async function requestRoute(path, options) {
+      const controller = new AbortController()
+      // Keep the transport tied to its owner's lifetime even when the reply
+      // settles before a deferred navigation/configuration cleanup cancels it.
+      const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+      const timeoutMs = path === '/models/test' ? 210000 : ['/accounts/check-all', '/checkin/claim-all', '/accounts/import'].includes(path) ? 300000 : 60000
+      const timer = setTimeout(() => controller.abort(new Error(t('request.timeout'))), timeoutMs)
+      let reader
+      let onAbort
+      const cancelled = new Promise((_, reject) => {
+        onAbort = () => {
+          if (reader) void reader.cancel().catch(() => {})
+          reject(signal.reason ?? new Error(t('request.timeout')))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+      const wait = (operation) => signal.aborted ? Promise.reject(signal.reason) : Promise.race([operation, cancelled])
       try {
+        signal.throwIfAborted()
+        const response = await wait(fetch(`${ROUTE}${path}`, { ...options, signal, redirect: 'error' }))
+        const limit = 8 * 1024 * 1024
+        let text = ''
+        if (response.body?.getReader) {
+          reader = response.body.getReader()
+          let bytes = 0
+          const decoder = new TextDecoder()
+          while (true) {
+            const part = await wait(reader.read())
+            if (part.done) break
+            bytes += part.value.byteLength
+            if (bytes > limit) { void reader.cancel().catch(() => {}); throw new Error(t('request.tooLarge')) }
+            text += decoder.decode(part.value, { stream: true })
+          }
+          text += decoder.decode()
+        } else {
+          text = await wait(response.text())
+          if (new Blob([text]).size > limit) throw new Error(t('request.tooLarge'))
+        }
         const payload = JSON.parse(text)
         if (!response.ok) throw new Error(payload.error ?? `${path}: HTTP ${response.status}`)
         return payload
       } catch (error) {
-        if (error instanceof SyntaxError) throw new Error(`${path}: ${response.status} ${text.slice(0, 120)}`)
+        if (error instanceof SyntaxError) throw new Error(`${path}: ${t('request.invalidResponse')}`)
         throw error
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        reader?.releaseLock()
       }
     }
 
     /** POST JSON to one plugin route. */
     async function postRoute(path, body, options = {}) {
-      const response = await fetch(`${ROUTE}${path}`, {
+      return requestRoute(path, {
         ...options,
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(body ?? {}),
       })
-      const text = await response.text()
-      try {
-        const payload = JSON.parse(text)
-        if (!response.ok) throw new Error(payload.error ?? `${path}: HTTP ${response.status}`)
-        return payload
-      } catch (error) {
-        if (error instanceof SyntaxError) throw new Error(`${path}: ${response.status} ${text.slice(0, 120)}`)
-        throw error
-      }
     }
 
     function promoColorStyle(value) {
@@ -2664,8 +2701,8 @@ window.__ModuleLoader__.load({
       return JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths, model.context, model.maxOutput, model.defaultStrength])
     }
 
-    async function requestModelTest(modelId, override, signal) {
-      const result = await postRoute('/models/test', { modelId, overrides: override }, { signal })
+    async function requestModelTest(modelId, override, signal, scope) {
+      const result = await postRoute('/models/test', { modelId, overrides: override, scope }, { signal })
       if (typeof result.ok !== 'boolean') throw new Error(t('models.testInvalid'))
       return {
         ok: result.ok,
@@ -2738,7 +2775,7 @@ window.__ModuleLoader__.load({
         })
       const selectedIds = list.filter((model) => isEnabled(model.id)).map((model) => model.id)
       const selectedCount = selectedIds.length
-      const testConfiguration = JSON.stringify(list.map(model => [isEnabled(model.id), modelTestConfigurationKey(model, normalizeModelOverride(model, overrides[model.id]))]))
+      const testConfiguration = JSON.stringify([models?.scope ?? null, list.map(model => [isEnabled(model.id), modelTestConfigurationKey(model, normalizeModelOverride(model, overrides[model.id]))])])
       currentTestConfiguration.current = testConfiguration
       const stopTests = () => {
         testRequest.current?.abort(); testRequest.current = null
@@ -2775,7 +2812,7 @@ window.__ModuleLoader__.load({
             const startedAt = Date.now()
             let outcome
             try {
-              outcome = { ...await requestModelTest(modelId, override, controller.signal), configurationKey }
+              outcome = { ...await requestModelTest(modelId, override, controller.signal, models?.scope), configurationKey }
               if (!isCurrent()) return
               creditsChanged()
             } catch (error) {
@@ -2837,6 +2874,7 @@ window.__ModuleLoader__.load({
         setBusy('save'); setNotice(null)
         try {
           const payload = {
+            scope: models?.scope,
             // A draft that matches the whole roster is the same thing as "all",
             // and storing `null` keeps the user's intent ("everything") intact
             // so a model the upstream adds later still appears.
@@ -3498,7 +3536,7 @@ window.__ModuleLoader__.load({
       const pool = data['/accounts']
       const tabs = [
         { id: 'account', count: Array.isArray(pool?.accounts) ? pool.accounts.length : null, paths: ['/accounts'], content: pool && h(AccountTab, { status, pool, onChanged: loadAll }) },
-        { id: 'models', count: Array.isArray(models?.models) ? models.models.length : null, paths: ['/models'], content: models && h(ModelsTab, { models, onRefresh: refreshModels, onSaved: loadModels, active: tab === 'models' }) },
+        { id: 'models', count: Array.isArray(models?.models) ? models.models.length : null, paths: ['/models'], content: models && h(ModelsTab, { key: models.scope ?? 'unscoped', models, onRefresh: refreshModels, onSaved: loadModels, active: tab === 'models' }) },
         { id: 'activity', count: null, paths: [], content: h(ActivityTab, { active: tab === 'activity' }) },
         { id: 'diagnostics', count: null, paths: ['/status', '/account'], content: status && h(DiagnosticsTab, { status, account, accountError: errors['/account'] }) },
       ]

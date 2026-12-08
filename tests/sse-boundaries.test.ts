@@ -77,8 +77,24 @@ test('malformed event types cannot inject objects as text or announce a bogus co
     { type: 'reasoning-delta', textDelta: ['invalid'] },
     { type: 'finish', finishReason: { invalid: true } },
     { choices: [{ finish_reason: true }] },
-  ]) assert.deepEqual(parseStreamEvent(JSON.stringify(data)), {})
+  ]) assert.throws(() => parseStreamEvent(JSON.stringify(data)), /无效/)
   assert.deepEqual(parseStreamEvent(JSON.stringify({ choices: [], usage: { prompt_tokens: -1, completion_tokens: '7', total_tokens: 3.9 } })), {
     usage: { inputTokens: 0, outputTokens: 0, totalTokens: 3 },
   })
+})
+
+test('complete messages receive tool-call indexes while stream delta identities remain untouched', () => {
+  const calls = [
+    { id: 'one', function: { name: 'first', arguments: '{}' } },
+    { id: 'two', function: { name: 'second', arguments: '{}' } },
+  ]
+  for (const delta of [undefined, null]) {
+    const event = parseStreamEvent(JSON.stringify({ choices: [{ delta, message: { tool_calls: calls } }] }))
+    assert.ok('toolCalls' in event)
+    assert.deepEqual(event.toolCalls, calls.map((call, index) => ({ ...call, index })))
+  }
+  const deltas = [{ index: 7, id: 'one', function: { arguments: '{' } }]
+  const event = parseStreamEvent(JSON.stringify({ choices: [{ delta: { tool_calls: deltas } }] }))
+  assert.ok('toolCalls' in event)
+  assert.deepEqual(event.toolCalls, deltas)
 })

@@ -108,13 +108,20 @@ export function initializeDataIsolation() {
       for (const source of document.candidates) {
         try {
           const parsed = JSON.parse(readFileSync(source, 'utf8'))
+          if (document.name === 'credentials.json' && (!parsed || typeof parsed !== 'object')) {
+            throw Object.assign(new Error('旧账号凭证文件结构无效，请恢复后重试。'), { code: 'CREDENTIAL_MIGRATION_CORRUPT', path: source })
+          }
           if (!parsed || typeof parsed !== 'object' || document.name !== 'credentials.json' && Array.isArray(parsed)) continue
           value = document.name === 'preferences.json'
             ? { ...parsed, dailyCheckinEnabled: false, accountAutoSwitchEnabled: false }
             : parsed
           break
         } catch (error) {
-          // Missing/invalid data can snapshot empty. A permission or I/O failure
+          if (document.name === 'credentials.json' && error instanceof SyntaxError) {
+            // A broken migration source is recoverable data, never an empty pool.
+            throw Object.assign(new Error('旧账号凭证文件损坏，请恢复后重试。'), { code: 'CREDENTIAL_MIGRATION_CORRUPT', path: source })
+          }
+          // Missing non-secret state may snapshot empty. A permission or I/O failure
           // must leave this document retryable instead of permanently hiding data.
           if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         }

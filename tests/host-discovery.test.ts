@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, test } from 'vitest'
-import { findInstalledHost, loadInstalledHost, materializeHostArchive } from './helpers/installed-host.ts'
+import { findInstalledHost, loadInstalledHost, loadInstalledHostPackage, materializeHostArchive } from './helpers/installed-host.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dca-host-discovery-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -95,4 +95,9 @@ test('corrupt archives, missing required dependencies, and path traversal fail i
     packages['dsh-llm'].files!['..'] = { files: {} }
   })
   assert.throws(() => materializeHostArchive(unsafe), /Unsafe Host archive entry/)
+})
+
+test('an explicitly discovered Host with an unavailable market contract fails instead of downgrading', async () => {
+  const location = { kind: 'asar' as const, path: makeArchive('no-market.asar', fixtureFiles) }
+  await assert.rejects(loadInstalledHostPackage(location, '@deepseek-ai/dsh-plugin-market-index'), /Missing installed Host dependency/)
 })

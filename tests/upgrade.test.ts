@@ -97,18 +97,19 @@ test('corrupt or deleted current files never revive legacy credentials or schedu
   writeFileSync(CREDENTIAL_PATH, '{ not json')
   writeFileSync(join(CONFIG_DIR, 'preferences.json'), '{ not json')
   rmSync(join(CONFIG_DIR, 'checkin-state.json'))
-  assert.deepEqual(accounts.readStore(), accounts.emptyStore())
+  assert.throws(() => accounts.readStore(), /文件损坏/)
+  assert.equal(accounts.locateStore().status, 'corrupt')
   assert.equal(readSavedCredentials(), null)
   assert.deepEqual(preferences.readPreferences(), {})
   assert.deepEqual(readCheckinState(), { accounts: {}, readFailures: {} })
   const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
-    const { readStore } = await import('./src/accounts.ts');
+    const { locateStore } = await import('./src/accounts.ts');
     const { readPreferences } = await import('./src/preferences.ts');
     const { readCheckinState } = await import('./src/checkin.ts');
-    console.log(JSON.stringify({ count: readStore().accounts.length, preferences: readPreferences(), checkin: readCheckinState() }));
+    console.log(JSON.stringify({ status: locateStore().status, preferences: readPreferences(), checkin: readCheckinState() }));
   `], { cwd: process.cwd(), env: process.env, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout.trim()), { count: 0, preferences: {}, checkin: { accounts: {}, readFailures: {} } }, 'the boundary survives a process restart')
+  assert.deepEqual(JSON.parse(result.stdout.trim()), { status: 'corrupt', preferences: {}, checkin: { accounts: {}, readFailures: {} } }, 'the boundary survives a process restart')
 })
 
 test('environment credentials use the Dock namespace exclusively', () => {
@@ -157,7 +158,7 @@ test('an existing Dock file wins during an interrupted import, and absent legacy
   assert.deepEqual(lines[1], { count: 0, checkin: { accounts: {}, readFailures: {} } }, 'later original-plugin additions remain isolated')
 })
 
-test('a pre-account-store pair can still be imported when the old config file is corrupt', () => {
+test('a corrupt legacy credential blocks automatic migration until explicitly repaired', () => {
   const nested = mkdtempSync(join(scratch, 'single-pair-'))
   const legacy = join(nested, 'legacy')
   const pair = join(nested, 'legacy-pair.json')
@@ -166,12 +167,16 @@ test('a pre-account-store pair can still be imported when the old config file is
   const source = JSON.stringify({ accessKeyId: 'TEST_OLD_SINGLE_PAIR_AK', secretAccessKey: 'TEST_OLD_SINGLE_PAIR_SK' })
   writeFileSync(pair, source)
   const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
-    const { readStore } = await import('./src/accounts.ts');
-    const { readSavedCredentials } = await import('./src/credentials.ts');
-    console.log(JSON.stringify({ ak: readStore().accounts[0]?.ak, savedAk: readSavedCredentials()?.ak }));
+    const { locateStore, addAccount } = await import('./src/accounts.ts');
+    const { DATA_ISOLATION_PATH, CREDENTIAL_PATH } = await import('./src/paths.ts');
+    const { existsSync } = await import('node:fs');
+    let blocked = false;
+    try { await addAccount({ ak: 'TEST_REPLACEMENT_AK', sk: 'TEST_REPLACEMENT_SK' }); } catch { blocked = true; }
+    console.log(JSON.stringify({ status: locateStore().status, blocked, completed: existsSync(DATA_ISOLATION_PATH), saved: existsSync(CREDENTIAL_PATH) }));
   `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy, DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL: pair }, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout.trim()), { ak: 'TEST_OLD_SINGLE_PAIR_AK', savedAk: 'TEST_OLD_SINGLE_PAIR_AK' })
+  assert.deepEqual(JSON.parse(result.stdout.trim()), { status: 'corrupt', blocked: true, completed: false, saved: false })
+  assert.equal(readFileSync(join(legacy, 'credentials.json'), 'utf8'), '{ invalid json')
   assert.equal(readFileSync(pair, 'utf8'), source)
 })
 

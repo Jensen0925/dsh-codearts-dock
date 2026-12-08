@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-07",
+  "sourceCommit": "a195242d36877d7ed988eb230d5c39cce965a706",
+  "packageVersion": "1.9.1",
+  "environment": { "platform": "darwin", "architecture": "arm64", "node": "v26.13.1" },
+  "scope": "Offline review of the source commit. Findings have not been fixed by this review.",
+  "checks": {
+    "typecheck": "passed",
+    "offlineTests": {
+      "suiteExecutions": 114,
+      "zones": ["default", "UTC", "Pacific/Kiritimati"],
+      "perZone": { "suites": 38, "passed": 688, "skipped": 1, "failed": 0 },
+      "total": { "passed": 2064, "skipped": 3, "failed": 0 },
+      "skippedReason": "Actual dsh-codearts@1.4.18 peer package requires DSH_CODEARTS_ORIGINAL_DIR."
+    },
+    "release": "passed",
+    "packagePrivacy": "passed"
+  },
+  "observations": {
+    "crossOrigin307": { "receivedSecurityToken": "FAKE_TOKEN", "receivedMethod": "GET" },
+    "malformedFrame": [
+      { "text": "before|" },
+      {},
+      { "text": "|after", "finish": "stop" },
+      { "done": true }
+    ],
+    "finishStepThenTruncation": [
+      { "text": "first step" },
+      { "finish": "tool-calls" },
+      { "text": "UNFINISHED NEXT STEP" }
+    ],
+    "catalogIdentitySwitch": {
+      "callsAfterOldCompletion": ["A"],
+      "modelsAfterSwitch": ["model-A"],
+      "callsAfterExplicitRefresh": ["A", "B"],
+      "modelsAfterBRefresh": [{ "id": "model-B", "enabled": false }],
+      "savedEnabledIds": ["model-A"]
+    },
+    "lifecycle": { "lateEvents": ["llm/models-updated"], "cacheWrittenAfterDispose": true },
+    "accountState": {
+      "corruptWasReportedAsEmpty": true,
+      "corruptWasOverwritten": true,
+      "browserReplacesPermanent": true,
+      "untrustedHostExportStatus": 200,
+      "untrustedHostExportContainsTestSecret": true,
+      "mixedProbeResponse": { "sameStableId": true, "currentMask": "TEST…W_AK", "staleProbeIdentity": true, "credit": 10 }
+    },
+    "heartbeatsWhileSecondStreamActive": ["busy", "busy", "idle"],
+    "claimKeys": [
+      { "time": "2026-12-07T09:00:00+08:00", "key": "codearts-claim-34-2026-12-07" },
+      { "time": "2026-12-08T00:01:00+08:00", "key": "codearts-claim-34-2026-12-07" },
+      { "time": "2026-12-08T07:59:00+08:00", "key": "codearts-claim-34-2026-12-07" },
+      { "time": "2026-12-08T08:01:00+08:00", "key": "codearts-claim-34-2026-12-08" }
+    ],
+    "sqliteWal": { "mainFileContainsOld": true, "mainFileContainsNew": false, "sqliteCurrentContainsNew": true },
+    "prereleaseComparison": { "rc9ToRc10": "rejected", "rc10ToRc9": "accepted" }
+  },
+  "limitations": [
+    "Probes used mocked methods, synthetic SQLite data, fixed clocks, or loopback HTTP with fake credentials.",
+    "No real gateway, authentication, model, or benefit requests were performed.",
+    "The browser DNS rebinding attack chain was not tested.",
+    "Upstream heartbeat and idempotency semantics and the actual CodeArts SQLite journal mode remain unverified.",
+    "Inline supplementary probes were not added to the maintained test suite."
+  ]
+}
