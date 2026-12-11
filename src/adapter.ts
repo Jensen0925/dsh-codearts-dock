@@ -227,12 +227,14 @@ class CodeArtsAdapter extends LlmAdapter {
    * The provider-owned retry policy.
    *
    * A rejected request body is never worth retrying: the same bytes produce
-   * the same 400 whoever sends them. Transport failures and 5xx are.
+   * the same 400 whoever sends them. Transport failures, 5xx, and throttling
+   * are retryable; nine backoff attempts give a one-minute gateway limit time
+   * to clear even at the low end of the configured jitter range.
    */
   providerRetryPolicy() {
     return {
       mode: 'normal',
-      maxRetries: 2,
+      maxRetries: 9,
       retryableCodes: ['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'],
       initialDelayMs: 1000,
       maxDelayMs: 15_000,

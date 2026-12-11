@@ -21,6 +21,17 @@ const withClient = (client: any) => createCodeArtsAdapter({
   credentials: { resolve: async () => ({ key: credentials }) }, catalog, createClient: () => client,
 })
 
+test('provider retry budget can outlast the gateway one-minute throttle window', () => {
+  const policy = withClient({}).providerRetryPolicy()
+  let minimumWaitMs = 0
+  for (let retry = 0; retry < policy.maxRetries; retry++) {
+    const delayMs = Math.min(policy.initialDelayMs * 2 ** retry, policy.maxDelayMs)
+    minimumWaitMs += delayMs * (1 - policy.jitterRatio)
+  }
+  assert.ok(policy.retryableCodes.includes('RATE_LIMITED'))
+  assert.ok(minimumWaitMs > 60_000, `worst-case backoff was only ${minimumWaitMs}ms`)
+})
+
 test('HTTP business codes do not override retry policy, while provider facts remain available', async () => {
   for (const [status, providerCode, expectedCode] of [
     [429, 'rate_limit_exceeded', 'RATE_LIMITED'],
