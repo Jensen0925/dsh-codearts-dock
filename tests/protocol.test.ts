@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { createECDH, createHash, createHmac } from 'node:crypto'
 import { canonicalUri, formatSdkDate, signRequest } from '../src/protocol/sign.ts'
 import { deriveSessionKey, deriveRequestEnvelope, openChunk } from '../src/protocol/crypto.ts'
@@ -18,7 +19,8 @@ type ParsedEvent = {
   reasoning?: string;
   toolCalls?: Array<{ id?: string }>;
   finish?: string;
-  usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
+  stepFinish?: string;
+  usage?: TokenUsage;
   error?: string;
   errorCode?: string;
   errorType?: string;
@@ -144,6 +146,157 @@ check('a plain OpenAI chunk yields text, finish reason, and usage', () => {
 
   const usage = parse('{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}')
   assert.deepEqual(usage.usage, { inputTokens: 3, outputTokens: 4, totalTokens: 7 })
+})
+
+const parseUsage = (usage: Record<string, unknown>): TokenUsage => {
+  const event = parse(JSON.stringify({ choices: [], usage }))
+  assert.ok(event.usage, 'expected a usage event')
+  return event.usage
+}
+
+check('the reported gateway cache hit is split out of inclusive prompt tokens', () => {
+  assert.deepEqual(parseUsage({
+    prompt_tokens: 1952, completion_tokens: 3, total_tokens: 1955,
+    prompt_tokens_details: { cached_tokens: 1920 },
+    completion_tokens_details: { reasoning_tokens: 0 },
+  }), { inputTokens: 32, outputTokens: 3, totalTokens: 1955, cacheReadTokens: 1920, reasoningTokens: 0 })
+})
+
+check('cache reads and writes are separate input buckets while reasoning stays within output', () => {
+  const usage = parseUsage({
+    prompt_tokens: 1200, completion_tokens: 40, total_tokens: 1240,
+    prompt_tokens_details: { cached_tokens: 1000, cache_write_tokens: 152 },
+    completion_tokens_details: { reasoning_tokens: 32 },
+  })
+  assert.deepEqual(usage, {
+    inputTokens: 48, outputTokens: 40, totalTokens: 1240,
+    cacheReadTokens: 1000, cacheWriteTokens: 152, reasoningTokens: 32,
+  })
+  assert.equal(usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0) + usage.outputTokens, usage.totalTokens)
+})
+
+check('supported inclusive prompt aliases select one read and write count without adding duplicates', () => {
+  const aliases: Record<string, unknown>[] = [
+    { prompt_tokens_details: { cached_tokens: 180, cache_creation_tokens: 10 }, completion_tokens_details: { reasoning_tokens: 3 } },
+    { promptTokensDetails: { cachedTokens: 180, cacheWriteTokens: 10 }, completionTokensDetails: { reasoningTokens: 3 } },
+    { cached_tokens: 180, cache_creation_input_tokens: 10, reasoning_tokens: 3 },
+    { cachedTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 },
+    { cache_read_input_tokens: 180, cache_creation_input_tokens: 10, reasoning_tokens: 3 },
+    { prompt_cache_hit_tokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 },
+    { cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 },
+    { prompt_tokens_details: { cached_tokens: 180 }, prompt_cache_hit_tokens: 180, cached_tokens: 180, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 },
+  ]
+  for (const detail of aliases) {
+    assert.deepEqual(parseUsage({ promptTokens: 200, completionTokens: 5, totalTokens: 205, ...detail }), {
+      inputTokens: 10, outputTokens: 5, totalTokens: 205, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3,
+    }, JSON.stringify(detail))
+  }
+})
+
+check('Anthropic and Host input buckets are not reduced by their separate cache counts', () => {
+  for (const usage of [
+    { input_tokens: 10, output_tokens: 5, total_tokens: 205, cache_read_input_tokens: 180, cache_creation_input_tokens: 10, reasoning_tokens: 3 },
+    { inputTokens: 10, outputTokens: 5, totalTokens: 205, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 },
+  ]) assert.deepEqual(parseUsage(usage), {
+    inputTokens: 10, outputTokens: 5, totalTokens: 205, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3,
+  })
+})
+
+check('Responses input details identify inclusive input_tokens instead of an Anthropic bucket', () => {
+  for (const usage of [
+    { input_tokens: 200, output_tokens: 5, total_tokens: 205, input_tokens_details: { cached_tokens: 180 }, output_tokens_details: { reasoning_tokens: 3 } },
+    { inputTokens: 200, outputTokens: 5, totalTokens: 205, inputTokensDetails: { cachedTokens: 180 }, outputTokensDetails: { reasoningTokens: 3 } },
+  ]) assert.deepEqual(parseUsage(usage), { inputTokens: 20, outputTokens: 5, totalTokens: 205, cacheReadTokens: 180, reasoningTokens: 3 })
+})
+
+check('AI SDK finish and finish-step events use the same usage normalization', () => {
+  for (const type of ['finish', 'finish-step']) {
+    const event = parse(JSON.stringify({ type, finishReason: 'stop', usage: {
+      promptTokens: 200, completionTokens: 5, totalTokens: 205, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3,
+    } }))
+    assert.equal(type === 'finish' ? event.finish : event.stepFinish, 'stop')
+    assert.deepEqual(event.usage, { inputTokens: 10, outputTokens: 5, totalTokens: 205, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 })
+  }
+})
+
+check('explicit zero usage counters survive while missing or invalid optional counters are omitted', () => {
+  assert.deepEqual(parseUsage({
+    prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+    prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    completion_tokens_details: { reasoning_tokens: 0 },
+  }), { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 })
+  assert.deepEqual(parseUsage({}), { inputTokens: 0, outputTokens: 0 })
+  for (const invalid of [-1, '7', null, false, {}, [], Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.deepEqual(parseUsage({ prompt_tokens: 10, completion_tokens: 1,
+      prompt_tokens_details: { cached_tokens: invalid, cache_write_tokens: invalid },
+      completion_tokens_details: { reasoning_tokens: invalid }, total_tokens: invalid,
+    }), { inputTokens: 10, outputTokens: 1 }, JSON.stringify(invalid))
+  }
+})
+
+check('valid aliases survive invalid primary values and explicit zero aliases take precedence', () => {
+  assert.deepEqual(parseUsage({
+    prompt_tokens: -1, promptTokens: 200.9, completion_tokens: 'invalid', outputTokens: 5.9,
+    total_tokens: -1, totalTokens: 205.9,
+    prompt_tokens_details: { cached_tokens: -1, cachedTokens: 180.9 },
+    cache_creation_input_tokens: 'invalid', cacheWriteTokens: 10.9,
+    completion_tokens_details: { reasoning_tokens: -1 }, reasoningTokens: 3.9,
+  }), { inputTokens: 10, outputTokens: 5, totalTokens: 205, cacheReadTokens: 180, cacheWriteTokens: 10, reasoningTokens: 3 })
+  assert.deepEqual(parseUsage({
+    prompt_tokens: 10, completion_tokens: 1,
+    prompt_tokens_details: { cached_tokens: 0 }, cacheReadTokens: 8,
+    completion_tokens_details: { reasoning_tokens: 0 }, reasoningTokens: 1,
+  }), { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, reasoningTokens: 0 })
+  assert.deepEqual(parseUsage({ prompt_tokens: 100, completion_tokens: 5,
+    prompt_tokens_details: { cached_tokens: -1, cache_write_tokens: -1 },
+    promptTokensDetails: { cachedTokens: 80, cacheWriteTokens: 10 },
+    completion_tokens_details: false, completionTokensDetails: { reasoningTokens: 3 },
+  }), { inputTokens: 10, outputTokens: 5, cacheReadTokens: 80, cacheWriteTokens: 10, reasoningTokens: 3 })
+})
+
+check('invalid input detail shapes cannot change disjoint input accounting', () => {
+  for (const invalid of [false, 1, 'invalid', [], null]) {
+    assert.deepEqual(parseUsage({ input_tokens: 10, output_tokens: 5,
+      input_tokens_details: invalid, cache_read_input_tokens: 180,
+    }), { inputTokens: 10, outputTokens: 5, cacheReadTokens: 180 })
+  }
+  assert.deepEqual(parseUsage({ inputTokens: 200, outputTokens: 5,
+    input_tokens_details: false, inputTokensDetails: { cachedTokens: 180 },
+  }), { inputTokens: 20, outputTokens: 5, cacheReadTokens: 180 })
+})
+
+check('inconsistent cache and reasoning details stay within known aggregates', () => {
+  assert.deepEqual(parseUsage({ prompt_tokens: 100, completion_tokens: 5, total_tokens: 105,
+    cacheReadTokens: 80, cacheWriteTokens: 50, reasoningTokens: 9,
+  }), { inputTokens: 0, outputTokens: 5, totalTokens: 105, cacheReadTokens: 80, cacheWriteTokens: 20, reasoningTokens: 5 })
+  assert.deepEqual(parseUsage({ prompt_tokens: 100, completion_tokens: 5, cacheReadTokens: 120, cacheWriteTokens: 10 }), {
+    inputTokens: 0, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 0,
+  })
+  assert.deepEqual(parseUsage({ prompt_tokens: 0, cacheReadTokens: 20, cacheWriteTokens: 10 }), {
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+  })
+  assert.deepEqual(parseUsage({ cacheReadTokens: 20, cacheWriteTokens: 10, reasoningTokens: 5 }), {
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 20, cacheWriteTokens: 10, reasoningTokens: 5,
+  }, 'missing aggregates cannot be used as zero budgets')
+})
+
+check('provider totals are omitted when missing or inconsistent with known input and output', () => {
+  assert.deepEqual(parseUsage({ prompt_tokens: 100, completion_tokens: 5, total_tokens: 185, cacheReadTokens: 80 }), {
+    inputTokens: 20, outputTokens: 5, cacheReadTokens: 80,
+  })
+  assert.deepEqual(parseUsage({ input_tokens: 20, output_tokens: 5, total_tokens: 25, cache_read_input_tokens: 80 }), {
+    inputTokens: 20, outputTokens: 5, cacheReadTokens: 80,
+  })
+  for (const usage of [
+    { prompt_tokens: 100, total_tokens: 1 },
+    { output_tokens: 100, total_tokens: 1 },
+    { cacheReadTokens: 80, total_tokens: 1 },
+    { reasoningTokens: 5, total_tokens: 1 },
+    { inputTokens: 20, outputTokens: 5, cacheReadTokens: 80, cacheWriteTokens: 0, totalTokens: 106 },
+  ]) assert.equal('totalTokens' in parseUsage(usage), false, JSON.stringify(usage))
+  assert.deepEqual(parseUsage({ inputTokens: 20, outputTokens: 5, totalTokens: 105 }), {
+    inputTokens: 20, outputTokens: 5, totalTokens: 105,
+  }, 'unreported cache counts may explain a larger provider total')
 })
 
 check('reasoning and tool calls survive parsing', () => {

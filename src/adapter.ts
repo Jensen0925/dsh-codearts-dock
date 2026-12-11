@@ -530,7 +530,12 @@ class CodeArtsAdapter extends LlmAdapter {
             usage: {
               inputTokens: event.usage.inputTokens,
               outputTokens: event.usage.outputTokens,
-              ...(event.usage.totalTokens ? { totalTokens: event.usage.totalTokens } : {}),
+              ...(event.usage.totalTokens === undefined ? {} : { totalTokens: event.usage.totalTokens }),
+              // The parser has already split inclusive prompt totals into the
+              // Host's uncached/read/write buckets. Preserve optional zeros.
+              ...(event.usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: event.usage.cacheReadTokens }),
+              ...(event.usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: event.usage.cacheWriteTokens }),
+              ...(event.usage.reasoningTokens === undefined ? {} : { reasoningTokens: event.usage.reasoningTokens }),
             },
           }
         }

@@ -17,7 +17,7 @@ import { readProviderFailure } from '../provider-errors.js'
  * @property {Array<object>} [toolCalls] tool-call deltas; complete messages receive positional indexes.
  * @property {string} [finish] finish reason.
  * @property {string} [stepFinish] a completed intermediate step, not the response.
- * @property {{inputTokens: number, outputTokens: number, totalTokens: number}} [usage] usage.
+ * @property {import('@deepseek-ai/dsh-llm').TokenUsage} [usage] disjoint Host token counts.
  * @property {string} [error] upstream error text.
  * @property {string} [errorCode] original upstream error code.
  * @property {string} [errorType] original upstream error type.
@@ -228,12 +228,74 @@ function errorEvent(value) {
   }
 }
 
-/** Normalise a usage object, accepting both snake_case and camelCase. */
+/** Convert wire usage into the Host's disjoint input/cache buckets. */
 function readUsage(usage) {
-  const count = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+  // Validate each alias before choosing it: an invalid primary field must not
+  // hide a valid fallback, and an explicit zero must win over later aliases.
+  const count = (...values) => {
+    const value = values.find(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)
+    return value === undefined ? undefined : Math.floor(value)
+  }
+  const details = value => value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+  const promptDetails = details(usage.prompt_tokens_details)
+  const camelPromptDetails = details(usage.promptTokensDetails)
+  const responseDetails = details(usage.input_tokens_details)
+  const camelResponseDetails = details(usage.inputTokensDetails)
+  const outputDetails = details(usage.completion_tokens_details)
+  const camelOutputDetails = details(usage.completionTokensDetails)
+  let cacheRead = count(
+    promptDetails?.cached_tokens, promptDetails?.cachedTokens,
+    camelPromptDetails?.cached_tokens, camelPromptDetails?.cachedTokens,
+    responseDetails?.cached_tokens, responseDetails?.cachedTokens,
+    camelResponseDetails?.cached_tokens, camelResponseDetails?.cachedTokens,
+    usage.cached_tokens, usage.cachedTokens,
+    usage.cache_read_input_tokens, usage.prompt_cache_hit_tokens, usage.cacheReadTokens,
+  )
+  let cacheWrite = count(
+    promptDetails?.cache_write_tokens, promptDetails?.cache_creation_tokens, promptDetails?.cacheWriteTokens,
+    camelPromptDetails?.cache_write_tokens, camelPromptDetails?.cache_creation_tokens, camelPromptDetails?.cacheWriteTokens,
+    responseDetails?.cache_write_tokens, responseDetails?.cacheWriteTokens,
+    camelResponseDetails?.cache_write_tokens, camelResponseDetails?.cacheWriteTokens,
+    usage.cache_creation_input_tokens, usage.cacheWriteTokens,
+  )
+  const output = count(usage.completion_tokens, usage.completionTokens, usage.output_tokens, usage.outputTokens)
+  let reasoning = count(
+    outputDetails?.reasoning_tokens, outputDetails?.reasoningTokens,
+    camelOutputDetails?.reasoning_tokens, camelOutputDetails?.reasoningTokens,
+    usage.output_tokens_details?.reasoning_tokens, usage.outputTokensDetails?.reasoningTokens,
+    usage.reasoning_tokens, usage.reasoningTokens,
+  )
+
+  // OpenAI/DeepSeek prompt counts include cache reads and writes. Responses'
+  // input_tokens_details also describes an aggregate input count.
+  // Anthropic input_tokens and Host inputTokens, without those detail shapes,
+  // already exclude cache buckets and must not have them subtracted again.
+  const prompt = count(usage.prompt_tokens, usage.promptTokens)
+  const input = count(usage.input_tokens, usage.inputTokens)
+  const aggregateInput = prompt ?? (responseDetails !== undefined || camelResponseDetails !== undefined ? input : undefined)
+  let uncached = prompt ?? input ?? 0
+  if (aggregateInput !== undefined) {
+    // Inconsistent detail counts cannot exceed their aggregate. Prefer reads,
+    // then bound writes by the remaining input; all buckets stay nonnegative.
+    if (cacheRead !== undefined) cacheRead = Math.min(cacheRead, aggregateInput)
+    if (cacheWrite !== undefined) cacheWrite = Math.min(cacheWrite, aggregateInput - (cacheRead ?? 0))
+    uncached = aggregateInput - (cacheRead ?? 0) - (cacheWrite ?? 0)
+  }
+  if (reasoning !== undefined && output !== undefined) reasoning = Math.min(reasoning, output)
+
+  const total = count(usage.total_tokens, usage.totalTokens)
+  const knownInput = aggregateInput ?? (uncached + (cacheRead ?? 0) + (cacheWrite ?? 0))
+  const knownTotal = knownInput + (output ?? reasoning ?? 0)
+  const completeInput = aggregateInput !== undefined || input !== undefined && cacheRead !== undefined && cacheWrite !== undefined
+  // Missing buckets are unknown, not confirmed zero: a partial report only
+  // establishes a lower bound. Complete aggregates must match exactly.
+  const totalConsistent = completeInput && output !== undefined ? total === knownTotal : total >= knownTotal
   return {
-    inputTokens: count(usage.prompt_tokens ?? usage.promptTokens ?? usage.inputTokens),
-    outputTokens: count(usage.completion_tokens ?? usage.completionTokens ?? usage.outputTokens),
-    totalTokens: count(usage.total_tokens ?? usage.totalTokens),
+    inputTokens: uncached,
+    outputTokens: output ?? 0,
+    ...(total === undefined || !totalConsistent ? {} : { totalTokens: total }),
+    ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
+    ...(reasoning === undefined ? {} : { reasoningTokens: reasoning }),
   }
 }
