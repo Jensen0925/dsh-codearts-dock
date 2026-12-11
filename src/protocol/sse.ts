@@ -17,7 +17,7 @@ import { readProviderFailure } from '../provider-errors.js'
  * @property {Array<object>} [toolCalls] tool-call deltas; complete messages receive positional indexes.
  * @property {string} [finish] finish reason.
  * @property {string} [stepFinish] a completed intermediate step, not the response.
- * @property {{inputTokens: number, outputTokens: number, totalTokens: number}} [usage] usage.
+ * @property {{inputTokens: number, outputTokens: number, totalTokens: number, cacheReadTokens?: number, cacheWriteTokens?: number, reasoningTokens?: number}} [usage] usage.
  * @property {string} [error] upstream error text.
  * @property {string} [errorCode] original upstream error code.
  * @property {string} [errorType] original upstream error type.
@@ -231,9 +231,38 @@ function errorEvent(value) {
 /** Normalise a usage object, accepting both snake_case and camelCase. */
 function readUsage(usage) {
   const count = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+  // Prompt-cache and reasoning counters arrive in nested detail objects on the
+  // OpenAI-compatible wire (`prompt_tokens_details.cached_tokens`,
+  // `completion_tokens_details.reasoning_tokens`). Some gateways also accept
+  // flat camelCase spellings; read both.
+  //
+  // Only attach a figure the upstream actually sent. The Host reads an absent
+  // cache count as "the gateway reported no cache", while a fabricated 0 reads
+  // as "the gateway confirmed a full-price miss" — so omitting is the honest
+  // choice when the field is missing.
+  const optional = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+  const inputDetails = usage.prompt_tokens_details ?? usage.promptTokensDetails ?? {}
+  const outputDetails = usage.completion_tokens_details ?? usage.completionTokensDetails ?? {}
+  const cacheRead = optional(
+    inputDetails.cached_tokens ?? inputDetails.cachedTokens
+    ?? usage.cached_tokens ?? usage.cachedTokens
+    ?? usage.cache_read_input_tokens ?? usage.prompt_cache_hit_tokens
+    ?? usage.cacheReadTokens,
+  )
+  const cacheWrite = optional(
+    usage.cache_creation_input_tokens ?? usage.cacheWriteTokens
+    ?? inputDetails.cache_creation_tokens ?? inputDetails.cacheWriteTokens,
+  )
+  const reasoning = optional(
+    outputDetails.reasoning_tokens ?? outputDetails.reasoningTokens
+    ?? usage.reasoning_tokens ?? usage.reasoningTokens,
+  )
   return {
     inputTokens: count(usage.prompt_tokens ?? usage.promptTokens ?? usage.inputTokens),
     outputTokens: count(usage.completion_tokens ?? usage.completionTokens ?? usage.outputTokens),
     totalTokens: count(usage.total_tokens ?? usage.totalTokens),
+    ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
+    ...(reasoning === undefined ? {} : { reasoningTokens: reasoning }),
   }
 }

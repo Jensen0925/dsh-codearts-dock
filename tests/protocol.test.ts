@@ -146,6 +146,47 @@ check('a plain OpenAI chunk yields text, finish reason, and usage', () => {
   assert.deepEqual(usage.usage, { inputTokens: 3, outputTokens: 4, totalTokens: 7 })
 })
 
+check('prompt-cache and reasoning counters survive usage parsing', () => {
+  // The gateway reports cache hits in `prompt_tokens_details.cached_tokens`
+  // and reasoning in `completion_tokens_details.reasoning_tokens`. Dropping
+  // them makes the Host bill every tool step at the full input price even
+  // though the gateway reused the cached prefix.
+  const cached = parse(JSON.stringify({
+    choices: [],
+    usage: {
+      prompt_tokens: 1200,
+      completion_tokens: 40,
+      total_tokens: 1240,
+      prompt_tokens_details: { cached_tokens: 1152 },
+      completion_tokens_details: { reasoning_tokens: 32 },
+    },
+  }))
+  assert.deepEqual(cached.usage, {
+    inputTokens: 1200,
+    outputTokens: 40,
+    totalTokens: 1240,
+    cacheReadTokens: 1152,
+    reasoningTokens: 32,
+  })
+})
+
+check('a reported zero cache count is kept, an absent one is omitted', () => {
+  // Zero means "the gateway confirmed no cache hit"; absent means "the gateway
+  // said nothing about cache". The Host treats those differently, so the parser
+  // must not paper over the difference with a fabricated 0.
+  const zero = parse('{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":0}}}')
+  assert.equal(zero.usage.cacheReadTokens, 0)
+
+  const absent = parse('{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}')
+  assert.ok(!('cacheReadTokens' in absent.usage), 'no cache field is invented')
+  assert.ok(!('reasoningTokens' in absent.usage), 'no reasoning field is invented')
+})
+
+check('flat camelCase cache spellings are accepted too', () => {
+  const flat = parse('{"choices":[],"usage":{"promptTokens":200,"completionTokens":5,"totalTokens":205,"cacheReadTokens":180}}')
+  assert.equal(flat.usage.cacheReadTokens, 180)
+})
+
 check('reasoning and tool calls survive parsing', () => {
   const reasoning = parse('{"choices":[{"delta":{"reasoning_content":"think"}}]}')
   assert.equal(reasoning.reasoning, 'think')

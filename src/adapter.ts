@@ -227,14 +227,12 @@ class CodeArtsAdapter extends LlmAdapter {
    * The provider-owned retry policy.
    *
    * A rejected request body is never worth retrying: the same bytes produce
-   * the same 400 whoever sends them. Transport failures, 5xx, and throttling
-   * are retryable; nine backoff attempts give a one-minute gateway limit time
-   * to clear even at the low end of the configured jitter range.
+   * the same 400 whoever sends them. Transport failures and 5xx are.
    */
   providerRetryPolicy() {
     return {
       mode: 'normal',
-      maxRetries: 9,
+      maxRetries: 2,
       retryableCodes: ['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'],
       initialDelayMs: 1000,
       maxDelayMs: 15_000,
@@ -531,6 +529,14 @@ class CodeArtsAdapter extends LlmAdapter {
               inputTokens: event.usage.inputTokens,
               outputTokens: event.usage.outputTokens,
               ...(event.usage.totalTokens ? { totalTokens: event.usage.totalTokens } : {}),
+              // Prompt-cache and reasoning counters, when the gateway reported
+              // them. Dropping these makes the Host bill every step at the full
+              // input price even though the gateway reused the cached prefix;
+              // for a long Session that re-sends a growing context on every
+              // tool step, the difference is large.
+              ...(event.usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: event.usage.cacheReadTokens }),
+              ...(event.usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: event.usage.cacheWriteTokens }),
+              ...(event.usage.reasoningTokens === undefined ? {} : { reasoningTokens: event.usage.reasoningTokens }),
             },
           }
         }
