@@ -129,8 +129,8 @@ test('cancellation and removed accounts cannot save or resurrect browser credent
 test('a refresh started before re-login cannot overwrite newer credentials even when the refresh token repeats', async () => {
   const identity = { domainId: 'SAME_REFRESH_DOMAIN', userId: 'SAME_REFRESH_USER' }
   const original = await accounts.addBrowserAccount(grant({
-    ak: 'ORIGINAL_AK', sk: 'ORIGINAL_SK', securityToken: 'ORIGINAL_TOKEN',
-    expiration: new Date(Date.now() + 60_000).toISOString(), refreshToken: 'REUSED_REFRESH_TOKEN',
+    ak: 'ORIGINAL_AK', sk: 'ORIGINAL_SK', securityToken: 'TEST_ORIGINAL_TOKEN',
+    expiration: new Date(Date.now() + 60_000).toISOString(), refreshToken: 'TEST_REUSED_REFRESH_TOKEN',
   }), { identity })
   let unblock!: () => void
   const gate = new Promise<void>(resolve => { unblock = resolve })
@@ -139,21 +139,21 @@ test('a refresh started before re-login cannot overwrite newer credentials even 
     return new Response(JSON.stringify({ credentials: {
       access_key_id: 'STALE_REFRESH_AK', secret_access_key: 'STALE_REFRESH_SK', security_token: 'STALE_REFRESH_TOKEN',
       expiration: new Date(Date.now() + 3_600_000).toISOString(),
-    }, refresh_token: 'REUSED_REFRESH_TOKEN' }))
+    }, refresh_token: 'TEST_REUSED_REFRESH_TOKEN' }))
   } })
   await accounts.addBrowserAccount(grant({
-    ak: 'RELOGIN_AK', sk: 'RELOGIN_SK', securityToken: 'RELOGIN_TOKEN',
-    expiration: new Date(Date.now() + 60_000).toISOString(), refreshToken: 'REUSED_REFRESH_TOKEN',
+    ak: 'RELOGIN_AK', sk: 'RELOGIN_SK', securityToken: 'TEST_RELOGIN_TOKEN',
+    expiration: new Date(Date.now() + 60_000).toISOString(), refreshToken: 'TEST_REUSED_REFRESH_TOKEN',
   }), { identity })
   unblock()
   await assert.rejects(refreshing, /授权续期失败/)
   const saved = accounts.readStore().accounts.find(account => account.id === original.account.id)!
   assert.equal(saved.ak, 'RELOGIN_AK')
-  assert.equal(saved.securityToken, 'RELOGIN_TOKEN')
+  assert.equal(saved.securityToken, 'TEST_RELOGIN_TOKEN')
   const renewed = await resolveBrowserAccount(saved, { fetch: async () => new Response(JSON.stringify({ credentials: {
     access_key_id: 'CURRENT_REFRESH_AK', secret_access_key: 'CURRENT_REFRESH_SK', security_token: 'CURRENT_REFRESH_TOKEN',
     expiration: new Date(Date.now() + 3_600_000).toISOString(),
-  }, refresh_token: 'REUSED_REFRESH_TOKEN' })) })
+  }, refresh_token: 'TEST_REUSED_REFRESH_TOKEN' })) })
   assert.equal(renewed.ak, 'CURRENT_REFRESH_AK', 'the stale refresh failure must not block the new login')
 })
 
