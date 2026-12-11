@@ -1,9 +1,11 @@
 // Adapter-level checks against a fake gateway client: no network involved.
 import assert from 'node:assert/strict'
 import { test } from 'vitest';
+import type { TokenUsage } from '@deepseek-ai/dsh-llm/types';
 import { createCodeArtsAdapter, PROVIDER_ID } from '../src/adapter.ts';
 import { Catalog } from '../src/catalog.ts';
 import { parseWorkBuddyPromos, type ModelPromoCandidate } from '../src/promo.ts';
+import { parseStreamEvent } from '../src/protocol/sse.ts';
 
 type CatalogModel = {
   id: string;
@@ -23,7 +25,7 @@ type GatewayEvent = {
   text?: string;
   reasoning?: string;
   finish?: string;
-  usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
+  usage?: TokenUsage;
   toolCalls?: Array<{
     index: number;
     id?: string;
@@ -44,7 +46,7 @@ type StreamChunk =
   | { type: 'reasoning-delta'; text: string }
   | { type: 'text-delta'; text: string }
   | { type: 'tool-call-delta'; id: string; name: string; argumentsDelta: string }
-  | { type: 'usage'; usage: { inputTokens: number; outputTokens: number; totalTokens: number } }
+  | { type: 'usage'; usage: TokenUsage }
   | { type: 'finish'; reason: { kind: string; failure?: { message: string; code?: string } } };
 
 function fakeCatalog(models: CatalogModel[]) {
@@ -542,6 +544,58 @@ await check('usage arriving after finish is still reported, in stream order', as
   assert.equal(usage.usage.inputTokens, 17);
   assert.equal(usage.usage.outputTokens, 600);
   assert.equal(finishChunk(out).reason.kind, 'max-tokens');
+});
+
+await check('OpenAI prompt-cache usage reaches the Host as disjoint input buckets', async () => {
+  const parsed = parseStreamEvent(JSON.stringify({ choices: [], usage: {
+    prompt_tokens: 1952,
+    completion_tokens: 3,
+    total_tokens: 1955,
+    prompt_tokens_details: { cached_tokens: 1920 },
+    completion_tokens_details: { reasoning_tokens: 0 },
+  } }));
+  const { adapter } = adapterWith([{ finish: 'stop' }, parsed as GatewayEvent, { done: true }]);
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+  const usage = out.find((chunk): chunk is Extract<StreamChunk, { type: 'usage' }> => chunk.type === 'usage');
+  assert.ok(usage, 'usage must be emitted');
+  assert.deepEqual(usage.usage, {
+    inputTokens: 32,
+    outputTokens: 3,
+    totalTokens: 1955,
+    cacheReadTokens: 1920,
+    reasoningTokens: 0,
+  });
+  assert.equal(usage.usage.inputTokens + (usage.usage.cacheReadTokens ?? 0), 1952);
+  assert.equal(out.at(-1)?.type, 'finish');
+});
+
+await check('already disjoint cache and reasoning counters pass through without another subtraction', async () => {
+  const expected: TokenUsage = {
+    inputTokens: 4,
+    outputTokens: 9,
+    totalTokens: 333,
+    cacheReadTokens: 300,
+    cacheWriteTokens: 20,
+    reasoningTokens: 7,
+  };
+  const { adapter } = adapterWith([{ usage: expected }, { done: true }]);
+  const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+  const usage = out.find((chunk): chunk is Extract<StreamChunk, { type: 'usage' }> => chunk.type === 'usage');
+  assert.ok(usage, 'usage must be emitted');
+  assert.deepEqual(usage.usage, expected);
+});
+
+await check('usage preserves explicit zero counters and omits unreported optional counters', async () => {
+  for (const expected of [
+    { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+    { inputTokens: 10, outputTokens: 2 },
+  ] satisfies TokenUsage[]) {
+    const { adapter } = adapterWith([{ usage: expected }, { done: true }]);
+    const out = await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [] });
+    const usage = out.find((chunk): chunk is Extract<StreamChunk, { type: 'usage' }> => chunk.type === 'usage');
+    assert.ok(usage, 'usage must be emitted');
+    assert.deepEqual(usage.usage, expected);
+  }
 });
 
 await check('exactly one finish chunk is emitted', async () => {
