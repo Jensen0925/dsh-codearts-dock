@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { request } from 'node:http'
 import { createHash, createPrivateKey } from 'node:crypto'
 import { test } from 'vitest'
-import { BrowserAuthorization, CALLBACK_PATH, ProbeError, TOKEN_URL, TICKET_URL, createDpopKey, createPkce, refreshBrowserGrant, startCallback, type BrowserGrant } from '../src/browser-auth.ts'
+import { BrowserAuthorization, CALLBACK_PATH, ProbeError, TOKEN_URL, TICKET_URL, createDpopKey, createPkce, exchangeTicket, refreshBrowserGrant, startCallback, tokenRequest, type BrowserGrant } from '../src/browser-auth.ts'
 
 const credentials = (suffix = 'one') => ({ credentials: { access_key_id: `TEST_AK_${suffix}`, secret_access_key: `TEST_SK_${suffix}`, security_token: `TEST_TOKEN_${suffix}`, expiration: new Date(Date.now() + 3600000).toISOString() }, refresh_token: `TEST_REFRESH_${suffix}` })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -147,7 +147,7 @@ test('cancellation during an in-flight exchange prevents late account writes', a
 test('failed token exchange and account validation expose no upstream or credential messages', async () => {
   for (const phase of ['exchange', 'persist']) {
     const auth = new BrowserAuthorization({
-      fetch: async () => phase === 'exchange' ? json({ error: 'invalid_grant', message: 'TEST_SECRET_UPSTREAM' }, 400) : json(credentials()),
+      fetch: async () => phase === 'exchange' ? json({ error: 'invalid_client', message: 'TEST_SECRET_UPSTREAM' }, 401) : json(credentials()),
       onAuthorized: async () => { throw new Error('TEST_PRIVATE_KEY_DETAILS') },
     })
     try {
@@ -155,7 +155,7 @@ test('failed token exchange and account validation expose no upstream or credent
       await callback(url.searchParams.get('port')!, { code: 'TEST_CODE' })
       const failed = await settled(auth, started.sessionId)
       assert.equal(failed.stage, 'failed'); assert.doesNotMatch(JSON.stringify(failed), /TEST_|invalid_grant|PRIVATE/)
-      if (phase === 'exchange') assert.match(failed.error!, /HTTP 400/)
+      if (phase === 'exchange') assert.match(failed.error!, /HTTP 401/)
     } finally { auth.dispose() }
   }
 })
@@ -183,6 +183,31 @@ test('refresh rotates token credentials while retaining original client and proo
   await assert.rejects(refreshBrowserGrant(grant, { signal: controller.signal, fetch: async () => { throw new Error('must not send') } }), ProbeError)
 })
 
+test('OAuth token, ticket, and error responses enforce the shared byte ceiling', async () => {
+  const key = createDpopKey()
+  const oversized = () => new Response('x', { headers: { 'content-length': String(64 * 1024 + 1) } })
+  const oversizedChunked = (status = 200) => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(64 * 1024 + 1)); controller.close() },
+  }), { status })
+  const signal = new AbortController().signal
+  await assert.rejects(tokenRequest({ clientId: 'test', privateKey: key, params: { grant_type: 'authorization_code' }, signal, fetch: async () => oversized() }),
+    error => error instanceof ProbeError && error.reason === 'token_response_invalid')
+  await assert.rejects(tokenRequest({ clientId: 'test', privateKey: key, params: { grant_type: 'authorization_code' }, signal, fetch: async () => new Response('x', { status: 400, headers: { 'content-length': String(64 * 1024 + 1) } }) }),
+    error => error instanceof ProbeError && error.reason === 'token_http_failed' && error.upstreamCode === undefined)
+  await assert.rejects(exchangeTicket({ ticketId: 'ticket', secret: 'secret', signal, fetch: async () => oversized() }),
+    error => error instanceof ProbeError && error.reason === 'ticket_response_invalid')
+  await assert.rejects(exchangeTicket({ ticketId: 'ticket', secret: 'secret', signal, fetch: async () => new Response('x', { status: 400, headers: { 'content-length': String(64 * 1024 + 1) } }) }),
+    error => error instanceof ProbeError && error.reason === 'ticket_http_failed' && error.upstreamCode === undefined)
+  await assert.rejects(tokenRequest({ clientId: 'test', privateKey: key, params: { grant_type: 'authorization_code' }, signal, fetch: async () => oversizedChunked() }),
+    error => error instanceof ProbeError && error.reason === 'token_response_invalid')
+  await assert.rejects(tokenRequest({ clientId: 'test', privateKey: key, params: { grant_type: 'authorization_code' }, signal, fetch: async () => oversizedChunked(400) }),
+    error => error instanceof ProbeError && error.reason === 'token_http_failed' && error.upstreamCode === undefined)
+  await assert.rejects(exchangeTicket({ ticketId: 'ticket', secret: 'secret', signal, fetch: async () => oversizedChunked() }),
+    error => error instanceof ProbeError && error.reason === 'ticket_response_invalid')
+  await assert.rejects(exchangeTicket({ ticketId: 'ticket', secret: 'secret', signal, fetch: async () => oversizedChunked(400) }),
+    error => error instanceof ProbeError && error.reason === 'ticket_http_failed' && error.upstreamCode === undefined)
+})
+
 test('portal callbacks accept opaque server state while retaining ticket, duplicate-field and input checks', async () => {
   const ticketId = 'b'.repeat(64)
   const session = await startCallback({ ticketId, stateMode: 'portal' })
@@ -195,29 +220,81 @@ test('portal callbacks accept opaque server state while retaining ticket, duplic
       req.on('error', reject); req.end()
     })
     assert.equal(duplicate, 400)
+    assert.equal(await callback(session.port, { error: 'access_denied', state: 'opaque-untrusted-state', ticket_id: ticketId }), 400)
     assert.equal(await callback(session.port, { code: 'TEST_CODE', state: 'c'.repeat(68) }), 200)
     assert.deepEqual(await session.result, { kind: 'code', code: 'TEST_CODE' })
+    assert.equal(await callback(session.port, { code: 'TEST_CODE_2', state: 'opaque-state-2' }), 200)
+    assert.deepEqual(await session.nextResult(), { kind: 'code', code: 'TEST_CODE_2' })
+    assert.equal(await callback(session.port, { code: 'TEST_CODE_3', state: 'opaque-state-3' }), 200)
+    assert.equal(await callback(session.port, { code: 'TEST_CODE_4', state: 'opaque-state-4' }), 200)
+    assert.deepEqual(await session.nextResult(), { kind: 'code', code: 'TEST_CODE_4' }, 'the newest candidate remains available when callbacks overlap')
+    const waiting = [session.nextResult(), session.nextResult()]
+    session.close()
+    await Promise.all(waiting.map(pending => assert.rejects(pending, error => error instanceof ProbeError && error.reason === 'cancelled')))
   } finally { session.close() }
 })
 
-test('an injected code bound to another PKCE challenge cannot authorize an account despite accepted portal state', async () => {
+test('portal callback timeout rejects pending retry waiters and closes the listener', async () => {
+  const session = await startCallback({ ticketId: 'timeout-ticket', stateMode: 'portal', timeoutMs: 20 })
+  const pending = session.nextResult()
+  await assert.rejects(session.result, error => error instanceof ProbeError && error.reason === 'timeout')
+  await assert.rejects(pending, error => error instanceof ProbeError && error.reason === 'timeout')
+  await assert.rejects(callback(session.port, { code: 'too-late' }), /ECONNREFUSED|ECONNRESET/)
+})
+
+test('an injected portal code rejected by PKCE does not consume the callback before the real code arrives', async () => {
   const foreignChallenge = createPkce().challenge
-  let saved = 0
+  let saved = 0, tokenRequests = 0
   const auth = new BrowserAuthorization({
-    onAuthorized: async () => { saved++; return { id: 'must-not-authorize' } },
-    fetch: async (_input, init) => {
+    onAuthorized: async grant => { saved++; assert.equal(grant.ak, 'TEST_AK_real'); return { id: 'real-account' } },
+    fetch: async (input, init) => {
+      if (String(input) !== TOKEN_URL) return json({})
       const params = new URLSearchParams(String(init?.body))
       const submittedChallenge = createHash('sha256').update(params.get('code_verifier')!).digest('base64url')
       assert.notEqual(submittedChallenge, foreignChallenge, 'the session never adopts a verifier from the callback')
-      assert.equal(params.get('code'), 'TEST_FOREIGN_CODE')
-      return json({ error: 'invalid_grant', message: 'foreign code verifier does not match' }, 400)
+      tokenRequests++
+      if (params.get('code') === 'TEST_FOREIGN_CODE') return json({ error: 'invalid_grant', message: 'foreign code verifier does not match' }, 400)
+      assert.equal(params.get('code'), 'TEST_REAL_CODE')
+      return json(credentials('real'))
     },
   })
   try {
     const started = await auth.start(), url = new URL(started.authorizeUrl)
     assert.equal(await callback(url.searchParams.get('port')!, { code: 'TEST_FOREIGN_CODE', state: 'different-opaque-portal-state' }), 200)
-    const state = await settled(auth, started.sessionId)
-    assert.equal(state.stage, 'failed'); assert.match(state.error!, /HTTP 400/)
+    for (let attempt = 0; attempt < 100 && auth.status(started.sessionId).stage !== 'waiting_browser'; attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(auth.status(started.sessionId).stage, 'waiting_browser')
     assert.equal(saved, 0)
+    assert.equal(await callback(url.searchParams.get('port')!, { code: 'TEST_REAL_CODE', state: 'another-opaque-state' }), 200)
+    const state = await settled(auth, started.sessionId)
+    assert.equal(state.stage, 'complete')
+    assert.equal(state.accountId, 'real-account')
+    assert.equal(saved, 1)
+    assert.equal(tokenRequests, 2)
+  } finally { auth.dispose() }
+})
+
+test('an invalid ticket callback also leaves the portal listener open for a later valid callback', async () => {
+  let saved = 0
+  const auth = new BrowserAuthorization({
+    onAuthorized: async grant => { saved++; assert.equal(grant.ak, 'TEST_AK_ticket-real'); return { id: 'real-ticket-account' } },
+    fetch: async (input) => {
+      if (String(input).startsWith(TICKET_URL)) {
+        const url = new URL(String(input))
+        if (url.searchParams.get('secret') === 'TEST_FAKE_TICKET_SECRET') return json({ error: 'invalid_grant' }, 400)
+        return json({ credential: { access: 'TEST_AK_ticket-real', secret: 'TEST_SK_ticket-real', securitytoken: 'TEST_TOKEN_ticket-real', expires_at: new Date(Date.now() + 3600000).toISOString() } })
+      }
+      return json({})
+    },
+  })
+  try {
+    const started = await auth.start(), url = new URL(started.authorizeUrl)
+    const fake = { secret: 'TEST_FAKE_TICKET_SECRET', redirect: 'https://codearts.huaweicloud.com/portal/success' }
+    assert.equal(await callback(url.searchParams.get('port')!, fake), 307)
+    for (let attempt = 0; attempt < 100 && auth.status(started.sessionId).stage !== 'waiting_browser'; attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(auth.status(started.sessionId).stage, 'waiting_browser')
+    assert.equal(saved, 0)
+    assert.equal(await callback(url.searchParams.get('port')!, { secret: 'TEST_REAL_TICKET_SECRET', redirect: 'https://codearts.huaweicloud.com/portal/success' }), 307)
+    assert.equal((await settled(auth, started.sessionId)).stage, 'complete')
+    assert.equal(saved, 1)
   } finally { auth.dispose() }
 })

@@ -62,6 +62,7 @@ type Benefit = {
   extra: { triggerMode: string; endTime?: string }
 }
 type CheckinCampaign = { key: string; label?: string; claimed: boolean; reason?: string }
+const { listBenefits } = await import('../src/account.ts')
 type CheckinApi = {
   dailyCampaignOf(items: Array<{ campaignId: number; title?: string }>): { campaignId: number; title?: string } | undefined
   readCheckin(client: unknown, options: { now?: Date; accountId?: string }): Promise<{
@@ -257,6 +258,15 @@ function fakeGateway(overrides: Partial<GatewayState> = {}) {
   }
   return { client, state }
 }
+
+await check('benefit campaign ids reject booleans, empty strings and unsafe numeric values', async () => {
+  for (const campaignId of [true, false, '', ' ', null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(listBenefits({ getJson: async () => ({ items: [{ campaignId }] }) }),
+      error => (error as { code?: string })?.code === 'INVALID_RESPONSE')
+  }
+  const valid = await listBenefits({ getJson: async () => ({ items: [{ campaignId: '34' }] }) })
+  assert.equal(valid[0].campaignId, 34)
+})
 
 await check('the daily campaign is still matched by id, then by title', () => {
   const items = [{ campaignId: 40, title: 'Skill创新赛每日签到礼' }, { campaignId: 34, title: '每日签到领100积分' }]

@@ -449,12 +449,13 @@ function upsertAccount(store: AccountStore, candidate: StoredAccount) {
 }
 
 /** Save verified browser grants under one stable principal, preserving user choices. */
-export const addBrowserAccount = (grant: BrowserGrant, options: { id?: string; label?: string; signal?: AbortSignal; expectedRefreshToken?: string; identity?: AccountIdentity } = {}) => mutateAccounts(async () => {
+export const addBrowserAccount = (grant: BrowserGrant, options: { id?: string; label?: string; signal?: AbortSignal; expectedRefreshToken?: string; expectedCredentials?: AccountCredentialSnapshot; identity?: AccountIdentity } = {}) => mutateAccounts(async () => {
   options.signal?.throwIfAborted()
   const store = readStore()
   const byId = options.id ? store.accounts.find(account => account.id === options.id) : undefined
   if (options.id && (!byId || byId.authType !== 'browser')) throw new Error('浏览器账号已移除，请重新授权。')
   if (options.expectedRefreshToken !== undefined && byId?.browserAuth?.refreshToken !== options.expectedRefreshToken) throw new Error('浏览器账号凭证已更新，请重试。')
+  if (options.expectedCredentials && (!byId || !matchesCredentialSnapshot(byId, options.expectedCredentials))) throw new Error('浏览器账号凭证已更新，请重试。')
   const explicitIdentity = options.identity ? accountIdentityKey(options.identity) : undefined
   if (!options.id && !explicitIdentity) throw new Error('未取得完整账号身份，请重新登录。')
   const tokenIdentity = tokenIdentityKey(grant.securityToken)

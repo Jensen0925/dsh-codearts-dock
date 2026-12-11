@@ -328,8 +328,14 @@ export function claimableCampaigns(items) {
       if (rankA !== undefined) return -1
       if (rankB !== undefined) return 1
       // Then the rest by value, so the biggest reward is never buried.
-      return (b.pendingAmount || b.amount || 0) - (a.pendingAmount || a.amount || 0)
+      return rewardAmount(b) - rewardAmount(a)
     })
+}
+
+/** Honor explicit zero values and ignore malformed upstream reward amounts. */
+function rewardAmount(item) {
+  const validAmount = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  return validAmount(item?.pendingAmount) ?? validAmount(item?.amount) ?? 0
 }
 
 /**
@@ -392,7 +398,7 @@ export async function readCheckin(client, options = {}) {
     if (rankA !== undefined && rankB !== undefined) return rankA - rankB
     if (rankA !== undefined) return -1
     if (rankB !== undefined) return 1
-    return (b.pendingAmount || b.amount || 0) - (a.pendingAmount || a.amount || 0)
+    return rewardAmount(b) - rewardAmount(a)
   })
   const campaigns = roster.map((item) => {
     // The upstream flag is authoritative about *today*; the local record only
@@ -410,7 +416,7 @@ export async function readCheckin(client, options = {}) {
       available: true,
       claimable,
       status: item.status ?? null,
-      amount: item.pendingAmount || item.amount || 0,
+      amount: rewardAmount(item),
       title: item.title,
       claimedToday,
       ...retry,
@@ -631,7 +637,7 @@ async function claimOne(client, { clock, item, accountId, signal, shouldContinue
   const attemptCount = retry.attemptCount + 1
   const base = { day: todayKey(now), at: now.getTime(), claimed: false, attemptCount, daily: isDailyCampaign(item), retryable: true, inProgress: true, nextRetryAt: now.getTime() + CHECKIN_RETRY_DELAYS_MS[Math.min(attemptCount - 1, 1)] }
   await storeAttempt(accountId, key, base, { signal, shouldContinue })
-  const amount = item.pendingAmount || item.amount || 0
+  const amount = rewardAmount(item)
   let result
   try {
     // claimBenefit re-reads the current upstream eligibility before any POST.

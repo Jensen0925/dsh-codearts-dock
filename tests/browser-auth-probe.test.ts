@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { request } from 'node:http'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { test, vi } from 'vitest'
-import { allowedPortalRedirect, authorizeUrl, CALLBACK_PATH, createDpopKey, createPkce, dpopProof, parseArgs, parseToken, ProbeError, startCallback, TOKEN_URL, TICKET_URL, tokenRequest, verifyTicket, verifyTokens } from '../scripts/verify-browser-auth.ts'
+import { allowedPortalRedirect, authorizeUrl, CALLBACK_PATH, createDpopKey, createPkce, dpopProof, main, parseArgs, parseToken, ProbeError, startCallback, TOKEN_URL, TICKET_URL, tokenRequest, verifyTicket, verifyTokens } from '../scripts/verify-browser-auth.ts'
 
 const ticketId = 'a'.repeat(64)
 const sample = (suffix = 'one') => ({ credentials: { access_key_id: `TEST_AK_${suffix}`, secret_access_key: `TEST_SK_${suffix}`, security_token: `TEST_TOKEN_${suffix}`, expiration: new Date(Date.now() + 3600000).toISOString() }, refresh_token: `TEST_REFRESH_${suffix}` })
@@ -134,6 +134,84 @@ test('code exchange and refresh reuse one DPoP key and verify the real signed re
   assert.equal(new URLSearchParams(String(tokenCalls[0].init.body)).get('redirect_uri'), 'http://127.0.0.1:34567/oauth/callback')
   assert.equal(new URLSearchParams(String(tokenCalls[1].init.body)).get('refresh_token'), 'TEST_REFRESH_1')
   assert.ok(!JSON.stringify(stages).includes('TEST_')); assert.ok(!JSON.stringify(result).includes('TEST_'))
+})
+
+test('the probe reports refresh invalid_grant immediately after a successful code exchange', async () => {
+  const records: Array<Record<string, any>> = []
+  const grantTypes: Array<string | null> = []
+  const previousExitCode = process.exitCode
+  let callbackWork: ReturnType<typeof callback> | undefined
+  const log = vi.spyOn(console, 'log').mockImplementation((line) => {
+    const record = JSON.parse(String(line))
+    records.push(record)
+    if (record.authorizeUrl) callbackWork = callback(record.port, `${CALLBACK_PATH}?code=TEST_CODE`)
+  })
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
+    const url = new URL(String(input))
+    if (url.toString() === TOKEN_URL) {
+      const grantType = new URLSearchParams(String(init.body)).get('grant_type')
+      grantTypes.push(grantType)
+      return grantType === 'authorization_code' ? json(sample()) : json({ error: 'invalid_grant' }, 400)
+    }
+    if (url.pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+    assert.equal(url.pathname, '/v1/model/builtin')
+    return json({ builtinModels: [{ modelId: 'read-only-model' }] })
+  })
+  try {
+    await main(['--timeout-ms', '1000'])
+    assert.equal((await callbackWork)?.status, 200)
+    assert.deepEqual(grantTypes, ['authorization_code', 'refresh_token'])
+    assert.deepEqual(records.filter(record => record.stage).map(record => record.stage), [
+      'waiting_browser', 'callback_received', 'exchange_success', 'catalog_success', 'failed',
+    ])
+    assert.equal(records.at(-1)?.reason, 'token_http_failed')
+    assert.equal(records.at(-1)?.httpStatus, 400)
+    assert.equal(records.at(-1)?.upstreamCode, 'invalid_grant')
+  } finally {
+    fetcher.mockRestore(); log.mockRestore(); process.exitCode = previousExitCode
+  }
+})
+
+test('the probe still accepts a real callback after an invalid authorization code', async () => {
+  const stages: string[] = []
+  const callbackWork: Array<ReturnType<typeof callback>> = []
+  const previousExitCode = process.exitCode
+  let exchanges = 0
+  const log = vi.spyOn(console, 'log').mockImplementation((line) => {
+    const record = JSON.parse(String(line))
+    if (record.stage) stages.push(record.stage)
+    if (record.authorizeUrl) callbackWork.push(callback(record.port, `${CALLBACK_PATH}?code=TEST_INVALID_CODE`))
+    else if (record.stage === 'waiting_browser' && callbackWork.length) {
+      callbackWork.push(callback(record.port, `${CALLBACK_PATH}?code=TEST_REAL_CODE`))
+    }
+  })
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
+    const url = new URL(String(input))
+    if (url.toString() === TOKEN_URL) {
+      const params = new URLSearchParams(String(init.body))
+      if (params.get('grant_type') === 'authorization_code') {
+        exchanges++
+        if (params.get('code') === 'TEST_INVALID_CODE') return json({ error: 'invalid_grant' }, 400)
+        assert.equal(params.get('code'), 'TEST_REAL_CODE')
+      }
+      return json(sample())
+    }
+    if (url.pathname === TENANT_SETTINGS_PATH) return json({ third_party_model_enabled: false })
+    assert.equal(url.pathname, '/v1/model/builtin')
+    return json({ builtinModels: [{ modelId: 'read-only-model' }] })
+  })
+  try {
+    await main(['--timeout-ms', '1000'])
+    assert.deepEqual((await Promise.all(callbackWork)).map(reply => reply.status), [200, 200])
+    assert.equal(exchanges, 2)
+    assert.deepEqual(stages, [
+      'waiting_browser', 'callback_received', 'waiting_browser', 'callback_received',
+      'exchange_success', 'catalog_success', 'refresh_success', 'complete',
+    ])
+    assert.equal(process.exitCode, previousExitCode)
+  } finally {
+    fetcher.mockRestore(); log.mockRestore(); process.exitCode = previousExitCode
+  }
 })
 
 test('ticket flow binds original ticket and secret, signs the catalog read, and reports no refresh support', async () => {

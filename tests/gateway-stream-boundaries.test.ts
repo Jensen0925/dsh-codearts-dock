@@ -114,6 +114,11 @@ test('content after a final completion marker fails instead of extending a compl
     error => error instanceof GatewayError && error.code === 'INVALID_RESPONSE')
 })
 
+test('a second final completion marker is rejected instead of replacing the first reason', async () => {
+  await assert.rejects(collect(clientFor('data: {"type":"finish","finishReason":"stop"}\n\ndata: {"type":"finish","finishReason":"length"}\n\n')),
+    error => error instanceof GatewayError && error.code === 'INVALID_RESPONSE' && !error.retryable)
+})
+
 function clientFor(body: string | ReadableStream<Uint8Array>) {
   const client: any = new MadaoClient({
     credentials: { ak: 'offline-ak', sk: 'offline-sk', securityToken: 'offline-token' },

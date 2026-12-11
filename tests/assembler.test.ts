@@ -57,4 +57,24 @@ if (!location) {
     if (plainText !== '只有文字，没有工具调用') throw new Error(`settle text mismatch: ${plainText}`)
     if (plainReasoning !== '先想') throw new Error(`settle reasoning mismatch: ${plainReasoning}`)
   })
+
+  test.each(['length', 'max_tokens'])('the Host drops truncated tool calls after %s', async (finish) => {
+    const { createCodeArtsAdapter } = await import(new URL('../src/adapter.ts', import.meta.url).href)
+    const adapter = createCodeArtsAdapter({
+      credentials: { resolve: async () => ({ key: { ak: 'A', sk: 'S', securityToken: 'T' } }) },
+      catalog: { models: () => [], find: () => undefined },
+      createClient: () => ({ heartbeat: async () => true, streamChat: async function* () {
+        yield { text: '正在读取' }
+        yield { toolCalls: [{ index: 0, id: 'truncated', function: { name: 'read', arguments: '{"path":"long' } }] }
+        yield { finish }
+      } }),
+    })
+    const asm = new BlockAssembler()
+    for await (const chunk of adapter.stream({ provider: 'codearts-dock', model: 'm', messages: [] })) asm.push(chunk)
+    if (asm.finish.kind !== 'max-tokens') throw new Error(`finish mismatch: ${asm.finish.kind}`)
+    const blocks = asm.blocks()
+    if (blocks.length !== 1 || blocks[0].type !== 'text' || blocks[0].text !== '正在读取') {
+      throw new Error(`truncated blocks mismatch: ${JSON.stringify(blocks)}`)
+    }
+  })
 }

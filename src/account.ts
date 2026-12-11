@@ -169,7 +169,7 @@ function findJsonEnd(raw, start) {
  * @property {string|null} status upstream status text.
  * @property {boolean} claimable whether it can be claimed right now.
  * @property {number} amount the campaign's full benefit amount.
- * @property {number} pendingAmount credits still on offer right now.
+ * @property {number} [pendingAmount] credits still on offer right now, if declared.
  * @property {string} unit benefit unit.
  * @property {string|null} description human description from the display config.
  * @property {string|null} expireAt ISO expiry, when one is declared.
@@ -203,22 +203,34 @@ function displayField(displayConfig, field) {
 export async function listBenefits(client) {
   const reply = await client.getJson(BENEFITS_PATH)
   const items = Array.isArray(reply) ? reply : reply?.data?.items ?? reply?.items
-  if (!Array.isArray(items) || !items.every(item => item && typeof item === 'object' && Number.isSafeInteger(Number(item.campaignId)) && Number(item.campaignId) > 0)) {
+  const validCampaignId = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') &&
+    Number.isSafeInteger(Number(value)) && Number(value) > 0
+  if (!Array.isArray(items) || !items.every(item => item && typeof item === 'object' && !Array.isArray(item) && validCampaignId(item.campaignId))) {
     throw new GatewayError('上游福利列表格式无效，请稍后重试。', { status: 502, code: 'INVALID_RESPONSE' })
   }
-  return items.map((item) => ({
-    campaignId: Number(item.campaignId ?? 0),
-    title: String(item.title ?? ''),
-    type: String(item.type ?? ''),
-    triggerMode: item.extra?.triggerMode ?? null,
-    status: item.status ?? null,
-    claimable: item.claimable === true,
-    amount: Number(item.benefitAmount ?? 0),
-    pendingAmount: Number(item.pendingTotalAmount ?? 0),
-    unit: String(item.benefitUnit ?? 'CREDIT'),
-    description: item.description ?? displayField(item.displayConfig, 'description'),
-    expireAt: item.expireAt ?? item.extra?.endTime ?? null,
-  }))
+  const rewardAmount = (value) => {
+    if (typeof value !== 'number' && typeof value !== 'string') return undefined
+    if (typeof value === 'string' && value.trim() === '') return undefined
+    const amount = Number(value)
+    return Number.isFinite(amount) && amount >= 0 ? amount : undefined
+  }
+  return items.map((item) => {
+    const amount = rewardAmount(item.benefitAmount)
+    const pendingAmount = rewardAmount(item.pendingTotalAmount)
+    return {
+      campaignId: Number(item.campaignId ?? 0),
+      title: String(item.title ?? ''),
+      type: String(item.type ?? ''),
+      triggerMode: item.extra?.triggerMode ?? null,
+      status: item.status ?? null,
+      claimable: item.claimable === true,
+      amount: amount ?? 0,
+      ...(pendingAmount === undefined ? {} : { pendingAmount }),
+      unit: String(item.benefitUnit ?? 'CREDIT'),
+      description: item.description ?? displayField(item.displayConfig, 'description'),
+      expireAt: item.expireAt ?? item.extra?.endTime ?? null,
+    }
+  })
 }
 
 /**

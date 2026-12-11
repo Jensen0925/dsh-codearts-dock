@@ -116,6 +116,39 @@ test('temporary failure waits one minute and a later retry succeeds', async () =
   assert.equal(stored('retry').nextRetryAt, undefined)
 })
 
+test.each([
+  ['an explicit zero pending reward', 0, 0],
+  ['a missing pending reward', undefined, 100],
+  ['a null pending reward', null, 100],
+  ['a negative pending reward', -1, 100],
+  ['a non-finite pending reward', Number.POSITIVE_INFINITY, 100],
+  ['a malformed pending reward', {}, 100],
+])('%s is normalized consistently in reads and claim records', async (_label, pendingTotalAmount, expected) => {
+  const gateway = fake({ items: [benefit(34, { pendingTotalAmount, benefitAmount: 100 })] })
+  const view = await checkin.readCheckin(gateway.client, { accountId: 'reward-boundary', now: clock })
+  assert.equal(view.claimable, true)
+  assert.equal(view.amount, expected)
+  assert.equal(view.campaigns[0].amount, expected)
+
+  const result = await checkin.claimDaily(gateway.client, { accountId: 'reward-boundary', now: clock })
+  assert.equal(result.claimed, true)
+  assert.equal(result.amount, expected)
+  assert.equal(result.campaigns[0].amount, expected)
+  assert.equal(stored('reward-boundary').amount, expected)
+})
+
+test('reward sorting honors zero pending amounts and excludes invalid or negative rewards', () => {
+  const campaign = (campaignId: number, pendingAmount: unknown, amount: unknown) => ({ campaignId, pendingAmount, amount, claimable: true, triggerMode: 'MANUAL_CLAIM' })
+  const sorted = checkin.claimableCampaigns([
+    campaign(100, 0, 500),
+    campaign(101, Number.NaN, 50),
+    campaign(102, -1, -20),
+    campaign(103, 25, 200),
+    campaign(104, undefined, Number.POSITIVE_INFINITY),
+  ])
+  assert.deepEqual(sorted.map(item => item.campaignId), [101, 103, 100, 102, 104])
+})
+
 test.each([[0, 60_000], [1, 300_000]])('a slow claim failure starts its full cooldown when attempt %i completes', async (previousFailures, delay) => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(clock)

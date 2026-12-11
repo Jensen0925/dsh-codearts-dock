@@ -127,7 +127,7 @@ globalThis.fetch = async (input, init) => {
     assert.equal(payload.htm, 'POST')
     assert.equal(payload.htu, url.toString())
     assert.ok(verify('sha256', Buffer.from(`${head}.${claims}`), { key: createPublicKey({ key: header.jwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')))
-    if (tokenMode === 'failure') return json({ error: 'invalid_grant', error_description: 'TEST_INTEGRATION_PRIVATE_UPSTREAM_ERROR' }, 400)
+    if (tokenMode === 'failure') return json({ error: 'invalid_client', error_description: 'TEST_INTEGRATION_PRIVATE_UPSTREAM_ERROR' }, 401)
     issueCredentials(refreshing ? 'refresh' : 'code', refreshSource?.identity)
     return json(credentialPayload())
   }

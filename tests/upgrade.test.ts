@@ -180,6 +180,53 @@ test('a corrupt legacy credential blocks automatic migration until explicitly re
   assert.equal(readFileSync(pair, 'utf8'), source)
 })
 
+test.each([
+  {},
+  { version: 999, accounts: [] },
+  { version: 2, accounts: [{ ak: 'TEST_BROKEN_AK' }] },
+  { version: 2, accounts: [], activeId: 'missing-account' },
+])('a schema-invalid legacy credential %j does not mask the later valid credential source', (invalidDocument) => {
+  const nested = mkdtempSync(join(scratch, 'invalid-schema-import-'))
+  const legacy = join(nested, 'legacy')
+  const pair = join(nested, 'legacy-pair.json')
+  mkdirSync(legacy)
+  const invalid = JSON.stringify(invalidDocument)
+  const source = JSON.stringify({ accessKeyId: 'TEST_FALLBACK_AK', secretAccessKey: 'TEST_FALLBACK_SK' })
+  writeFileSync(join(legacy, 'credentials.json'), invalid)
+  writeFileSync(pair, source)
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { readStore } = await import('./src/accounts.ts');
+    const { DATA_ISOLATION_PATH, CREDENTIAL_PATH } = await import('./src/paths.ts');
+    const { existsSync } = await import('node:fs');
+    const store = readStore();
+    console.log(JSON.stringify({ ak: store.accounts[0]?.ak, completed: existsSync(DATA_ISOLATION_PATH), saved: existsSync(CREDENTIAL_PATH) }));
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy, DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL: pair }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.trim()), { ak: 'TEST_FALLBACK_AK', completed: true, saved: true })
+  assert.equal(readFileSync(join(legacy, 'credentials.json'), 'utf8'), invalid, 'the invalid source remains untouched')
+  assert.equal(readFileSync(pair, 'utf8'), source, 'the chosen source remains untouched')
+})
+
+test('schema-invalid legacy credentials remain recoverable when no valid source exists', () => {
+  const nested = mkdtempSync(join(scratch, 'invalid-schema-only-'))
+  const legacy = join(nested, 'legacy')
+  const pair = join(nested, 'missing-pair.json')
+  mkdirSync(legacy)
+  const source = JSON.stringify({ version: 999, accounts: [] })
+  writeFileSync(join(legacy, 'credentials.json'), source)
+  const result = spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+    const { locateStore, addAccount } = await import('./src/accounts.ts');
+    const { DATA_ISOLATION_PATH, CREDENTIAL_PATH } = await import('./src/paths.ts');
+    const { existsSync } = await import('node:fs');
+    let blocked = false;
+    try { await addAccount({ ak: 'TEST_REPLACEMENT_AK', sk: 'TEST_REPLACEMENT_SK' }); } catch { blocked = true; }
+    console.log(JSON.stringify({ status: locateStore().status, blocked, completed: existsSync(DATA_ISOLATION_PATH), saved: existsSync(CREDENTIAL_PATH) }));
+  `], { cwd: process.cwd(), env: { ...process.env, APPDATA: nested, DSH_CODEARTS_LEGACY_CONFIG_DIR: legacy, DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL: pair }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.trim()), { status: 'corrupt', blocked: true, completed: false, saved: false })
+  assert.equal(readFileSync(join(legacy, 'credentials.json'), 'utf8'), source)
+})
+
 test('a legacy I/O failure cannot mark the import complete or permanently hide its data', () => {
   const nested = mkdtempSync(join(scratch, 'retry-import-'))
   const legacy = join(nested, 'legacy')

@@ -332,3 +332,63 @@ test('malformed tool parameters cannot be coerced into successful assistant outp
     assert.equal(chunks.some(chunk => chunk.type === 'tool-call-delta'), false)
   }
 })
+
+test('incomplete tool calls and tool_calls finish without calls fail closed', async () => {
+  const invalidStreams = [
+    async function* () { yield { toolCalls: [{ index: 0, id: 'missing-function' }], finish: 'tool_calls' } },
+    async function* () { yield { toolCalls: [{ index: 0, id: 'missing-function', function: null }], finish: 'tool_calls' } },
+    async function* () { yield { toolCalls: [{ index: 0, id: 'empty-function', function: {} }], finish: 'tool_calls' } },
+    async function* () { yield { toolCalls: [{ index: 0, id: 'missing-name', function: { arguments: '{}' } }], finish: 'tool_calls' } },
+    async function* () { yield { toolCalls: [{ index: 0, id: 'empty-name', function: { name: '  ', arguments: '{}' } }], finish: 'tool_calls' } },
+    async function* () { yield { toolCalls: [{ index: 0, id: 'invalid-json', function: { name: 'tool', arguments: '{"broken":' } }], finish: 'tool_calls' } },
+    ...['1', 'null', '[]'].map(argJson => async function* () {
+      yield { toolCalls: [{ index: 0, id: `non-object-${argJson}`, function: { name: 'tool', arguments: argJson } }], finish: 'tool_calls' }
+    }),
+    async function* () { yield { toolCalls: [{ index: 0, id: 'prefix-only' }] }; yield { finish: 'tool_calls' } },
+    async function* () { yield { finish: 'tool_calls' } },
+  ]
+  for (const streamChat of invalidStreams) {
+    const chunks = await collect(withClient({ heartbeat: async () => true, streamChat }))
+    assert.equal(chunks.at(-1).reason.kind, 'error')
+    assert.equal(chunks.at(-1).reason.failure.code, 'INVALID_RESPONSE')
+    assert.equal(chunks.some(chunk => chunk.type === 'finish' && chunk.reason.kind === 'tool-calls'), false)
+    assert.equal(chunks.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call'), false,
+      'an invalid or unfinished tool call must never become an authoritative Host block')
+  }
+})
+
+test('index/id-only tool prefixes preserve association until complete name and arguments arrive', async () => {
+  const chunks = await collect(withClient({ heartbeat: async () => true, streamChat: async function* () {
+    yield { toolCalls: [{ index: 0, id: 'prefixed' }] }
+    yield { toolCalls: [{ index: 0, function: { name: 'lookup', arguments: '{"key":' } }] }
+    yield { toolCalls: [{ index: 0, function: { arguments: '"value"}' } }] }
+    yield { finish: 'tool_calls' }
+  } }))
+  assert.equal(chunks.at(-1).reason.kind, 'tool-calls')
+  assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [
+    { type: 'tool-call', id: 'prefixed', name: 'lookup', arguments: '{"key":"value"}' },
+  ])
+})
+
+test.each(['length', 'max_tokens'])('%s preserves token exhaustion with unfinished tool calls', async (finish) => {
+  for (const call of [
+    { index: 0, id: 'prefix-only' },
+    { index: 0, id: 'name-only', function: { name: 'read' } },
+    { index: 0, id: 'partial-json', function: { name: 'read', arguments: '{"path":"long' } },
+  ]) {
+    const chunks = await collect(withClient({ heartbeat: async () => true, streamChat: async function* () {
+      yield { text: 'I will read it.' }
+      yield { toolCalls: [call] }
+      yield { finish }
+      yield { usage: { inputTokens: 5, outputTokens: 10 } }
+    } }))
+    assert.deepEqual(chunks.at(-1).reason, { kind: 'max-tokens' })
+    assert.equal(chunks.filter(chunk => chunk.type === 'finish').length, 1)
+    assert.deepEqual(chunks.filter(chunk => chunk.type === 'usage').map(chunk => chunk.usage), [
+      { inputTokens: 5, outputTokens: 10 },
+    ])
+    assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [
+      { type: 'text', text: 'I will read it.' },
+    ])
+  }
+})

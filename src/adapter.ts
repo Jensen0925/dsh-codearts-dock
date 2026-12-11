@@ -31,6 +31,15 @@ const MAX_COMPLETION_BYTES = 16 * 1024 * 1024
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 const MAX_TOOL_CALLS = 256
 
+function parseToolArguments(value) {
+  try {
+    const parsed = JSON.parse(value)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Stop this waiter without cancelling shared credential or attachment work. */
 function waitWithSignal(work, signal) {
   if (!signal) return work
@@ -360,6 +369,8 @@ class CodeArtsAdapter extends LlmAdapter {
     let reasoningIndex
     /** Open tool-call blocks, keyed by the upstream call index. */
     const toolBlocks = new Map()
+    /** Upstream calls seen, including index/id-only prefix fragments. */
+    const seenToolCalls = new Set()
     /** Tool-call ids by upstream index, so later argument frames match. */
     const toolIds = new Map()
     // The Host assembler treats a `block-end` block as authoritative: it
@@ -391,14 +402,18 @@ class CodeArtsAdapter extends LlmAdapter {
         reasoningIndex = undefined
       }
       for (const [callIndex, blockIndex] of toolBlocks) {
+        const name = toolNames.get(callIndex)
+        const args = toolArgs.get(callIndex)
+        if (typeof name !== 'string' || name.trim() === '' || typeof args !== 'string' || args === '') continue
+        if (parseToolArguments(args) === undefined) continue
         yield {
           type: 'block-end',
           index: blockIndex,
           block: {
             type: 'tool-call',
             id: toolIds.get(callIndex) ?? `tool-${callIndex}`,
-            name: toolNames.get(callIndex) ?? '',
-            arguments: toolArgs.get(callIndex) ?? '',
+            name,
+            arguments: args,
           },
         }
       }
@@ -470,21 +485,39 @@ class CodeArtsAdapter extends LlmAdapter {
               callIndex = [...toolIds].find(([, id]) => id === delta.id)?.[0]
               if (callIndex === undefined) {
                 callIndex = position
-                while (toolBlocks.has(callIndex) || toolIds.has(callIndex)) callIndex++
+                while (seenToolCalls.has(callIndex)) callIndex++
               }
             }
             if (callIndex === undefined) {
-              if (event.toolCalls.length !== 1 || toolBlocks.size > 1) {
+              if (event.toolCalls.length !== 1 || seenToolCalls.size > 1) {
                 throw new GatewayError('码道工具调用分片缺少可关联的索引或标识', { code: 'INVALID_RESPONSE' })
               }
-              callIndex = toolBlocks.size === 1 ? toolBlocks.keys().next().value : 0
+              callIndex = seenToolCalls.size === 1 ? seenToolCalls.values().next().value : 0
             }
+            if (!seenToolCalls.has(callIndex) && seenToolCalls.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
+            seenToolCalls.add(callIndex)
             if (delta.id) {
               const previousId = toolIds.get(callIndex)
               if (previousId && previousId !== delta.id) throw new GatewayError('码道工具调用索引对应了多个标识', { code: 'INVALID_RESPONSE' })
               toolIds.set(callIndex, delta.id)
             }
 
+            const fn = delta.function
+            if (fn !== undefined && (!fn || typeof fn !== 'object' || Array.isArray(fn))) {
+              throw new GatewayError('码道工具调用函数数据无效', { code: 'INVALID_RESPONSE' })
+            }
+            if (fn && (Object.hasOwn(fn, 'name') && typeof fn.name !== 'string' ||
+              Object.hasOwn(fn, 'arguments') && typeof fn.arguments !== 'string')) {
+              throw new GatewayError('码道工具调用名称或参数增量无效', { code: 'INVALID_RESPONSE' })
+            }
+
+            const id = toolIds.get(callIndex) ?? `tool-${callIndex}`
+            const nameDelta = fn?.name ?? ''
+            const argumentsDelta = fn?.arguments ?? ''
+            // Some providers send an index/id-only prefix frame. Keep its
+            // identity, but do not expose an empty Host tool block unless a
+            // name or argument fragment actually arrives.
+            if (!nameDelta && !argumentsDelta) continue
             let blockIndex = toolBlocks.get(callIndex)
             if (blockIndex === undefined) {
               if (toolBlocks.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
@@ -501,13 +534,6 @@ class CodeArtsAdapter extends LlmAdapter {
                 textIndex = undefined
               }
               yield { type: 'block-start', index: blockIndex, blockType: 'tool-call' }
-            }
-
-            const id = toolIds.get(callIndex) ?? `tool-${callIndex}`
-            const nameDelta = delta.function?.name
-            const argumentsDelta = delta.function?.arguments ?? ''
-            if (nameDelta != null && typeof nameDelta !== 'string' || typeof argumentsDelta !== 'string') {
-              throw new GatewayError('码道工具调用名称或参数增量无效', { code: 'INVALID_RESPONSE' })
             }
             if (nameDelta) toolNames.set(callIndex, (toolNames.get(callIndex) ?? '') + nameDelta)
             if (argumentsDelta) toolArgs.set(callIndex, (toolArgs.get(callIndex) ?? '') + argumentsDelta)
@@ -545,10 +571,28 @@ class CodeArtsAdapter extends LlmAdapter {
         // discard the token counts, so the reason is recorded and the finish
         // chunk is emitted once the stream is actually over.
         if (event.finish) {
+          if (['tool_calls', 'function_call'].includes(event.finish) && !sawToolCall) {
+            throw new GatewayError('码道声明了工具调用完成，但未返回工具调用', { code: 'INVALID_RESPONSE' })
+          }
           pendingFinish = mapFinishReason(event.finish, sawToolCall)
         }
 
         if (event.done) break
+      }
+
+      // Token exhaustion can cut through a name or JSON argument. Preserve that
+      // finish reason so the Host assembler discards the truncated tool calls.
+      if (pendingFinish?.kind !== 'max-tokens') {
+        for (const callIndex of seenToolCalls) {
+          const name = toolNames.get(callIndex)
+          const args = toolArgs.get(callIndex)
+          if (typeof name !== 'string' || name.trim() === '' || typeof args !== 'string' || args === '') {
+            throw new GatewayError('码道工具调用缺少完整名称或参数', { code: 'INVALID_RESPONSE' })
+          }
+          if (parseToolArguments(args) === undefined) {
+            throw new GatewayError('码道工具调用参数必须是完整的 JSON 对象', { code: 'INVALID_RESPONSE' })
+          }
+        }
       }
 
       // Reasoning alone does not establish why visible output is absent. Keep

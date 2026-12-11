@@ -38,13 +38,31 @@ export async function main(args = process.argv.slice(2)) {
     callback = await startCallback({ ticketId, stateMode: 'portal', signal: controller.signal, timeoutMs: options.timeoutMs })
     await output('waiting_browser', { port: callback.port })
     console.log(JSON.stringify({ authorizeUrl: authorizeUrl({ ...options, port: callback.port, ticketId, challenge: pkce.challenge }), port: callback.port }))
-    const returned = await callback.result
-    await output('callback_received')
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
-    const facts = returned.kind === 'code'
-      ? await verifyTokens({ ...options, privateKey, code: returned.code, verifier: pkce.verifier, port: callback.port, signal, onStage: output })
-      : await verifyTicket({ ticketId, secret: returned.secret, signal, onStage: output })
-    await output('complete', facts)
+    let returned = await callback.result
+    while (true) {
+      await output('callback_received')
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+      let codeExchanged = false
+      try {
+        const facts = returned.kind === 'code'
+          ? await verifyTokens({ ...options, privateKey, code: returned.code, verifier: pkce.verifier, port: callback.port, signal, onStage: async (stage, details) => {
+            if (stage === 'exchange_success') codeExchanged = true
+            await output(stage, details)
+          } })
+          : await verifyTicket({ ticketId, secret: returned.secret, signal, onStage: output })
+        await output('complete', facts)
+        break
+      } catch (error) {
+        const safe = error instanceof ProbeError ? error : new ProbeError('verification_failed')
+        // A refresh failure after a successful exchange is a probe result, not
+        // an invalid callback candidate that another browser return can fix.
+        const invalidAuthorizationCode = returned.kind === 'code' && !codeExchanged && safe.reason === 'token_http_failed' && safe.httpStatus === 400 && safe.upstreamCode === 'invalid_grant'
+        const invalidTicket = returned.kind === 'ticket' && (safe.reason === 'ticket_credentials_unavailable' || safe.reason === 'ticket_http_failed' && [400, 404].includes(safe.httpStatus ?? 0))
+        if (!invalidAuthorizationCode && !invalidTicket) throw error
+        await output('waiting_browser', { port: callback.port })
+        returned = await callback.nextResult()
+      }
+    }
   } catch (error) {
     const safe = error instanceof ProbeError ? error : new ProbeError('verification_failed')
     await output(timedOut || safe.reason === 'timeout' ? 'timeout' : controller.signal.aborted || safe.reason === 'cancelled' ? 'cancelled' : 'failed', { reason: safe.reason, ...(safe.httpStatus ? { httpStatus: safe.httpStatus } : {}), ...(safe.upstreamCode ? { upstreamCode: safe.upstreamCode } : {}) })

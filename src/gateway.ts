@@ -683,7 +683,7 @@ export class MadaoClient {
             const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
             completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
             if (completionBytes > this.maxCompletionBytes) throw invalidResponse('码道回复超过总大小限制')
-            if (sawFinish && (event.text || event.reasoning || event.toolCalls?.length || event.stepFinish)) {
+            if (sawFinish && (event.finish || event.text || event.reasoning || event.toolCalls?.length || event.stepFinish)) {
               throw invalidResponse('码道对话流在最终完成信号之后继续返回内容')
             }
             const finishesNow = event.finish && !sawFinish

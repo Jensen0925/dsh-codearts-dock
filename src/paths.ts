@@ -10,7 +10,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { PROVIDER_ID } from './identity.js'
 
 /** Configuration directory for this plugin. */
@@ -72,6 +72,75 @@ export function configCandidates(name) {
 /** A durable boundary also covers files that did not exist at import time. */
 export const DATA_ISOLATION_PATH = join(CONFIG_DIR, 'data-isolation-v1.json')
 
+const LEGACY_ACCOUNT_ID = /^(?:[a-f0-9]{16}|browser-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/
+const hasSafeCredentialText = (value: unknown) => typeof value === 'string' && value.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(value.trim())
+
+/** Validate the old account shapes before selecting one as a migration source. */
+function validLegacyAccount(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const entry = raw as Record<string, any>
+  const ak = entry.ak ?? entry.accessKeyId ?? entry.access_key_id ?? entry['Access Key Id']
+  const sk = entry.sk ?? entry.secretAccessKey ?? entry.secret_access_key ?? entry['Secret Access Key']
+  if (!hasSafeCredentialText(ak) || !hasSafeCredentialText(sk)) return undefined
+  if (entry.id !== undefined && (typeof entry.id !== 'string' || !LEGACY_ACCOUNT_ID.test(entry.id))) return undefined
+  if (['label', 'accountName', 'account'].some(field => entry[field] !== undefined && typeof entry[field] !== 'string')) return undefined
+  if (entry.addedAt !== undefined && (typeof entry.addedAt !== 'number' || !Number.isFinite(entry.addedAt))) return undefined
+  if (entry.identityKey !== undefined && (typeof entry.identityKey !== 'string' || !/^[a-f0-9]{64}$/i.test(entry.identityKey))) return undefined
+
+  const hasBrowserFields = entry.authType !== undefined || entry.browserAuth !== undefined || entry.securityToken !== undefined
+  if (hasBrowserFields) {
+    const auth = entry.browserAuth
+    if (entry.authType !== 'browser' || !hasSafeCredentialText(entry.securityToken) ||
+      typeof entry.expiresAt !== 'string' || !Number.isFinite(Date.parse(entry.expiresAt)) ||
+      !auth || typeof auth !== 'object' || Array.isArray(auth) ||
+      typeof auth.clientId !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(auth.clientId) ||
+      !['code', 'ticket'].includes(auth.authorizationMethod)) return undefined
+    if (auth.authorizationMethod === 'code' && (typeof auth.refreshToken !== 'string' || auth.refreshToken.trim() === '' ||
+      typeof auth.privateKeyPem !== 'string' || !auth.privateKeyPem.includes('PRIVATE KEY'))) return undefined
+  }
+  const akText = ak.trim()
+  return entry.id ?? createHash('sha256').update(akText).digest('hex').slice(0, 16)
+}
+
+/**
+ * A parseable object is not necessarily an account document. Reject unsupported
+ * or malformed sources before choosing them, while leaving their files intact.
+ */
+function validLegacyCredentialDocument(parsed: unknown): boolean {
+  if (Array.isArray(parsed)) {
+    const ids = parsed.map(validLegacyAccount)
+    return ids.every((id): id is string => id !== undefined) && new Set(ids).size === ids.length
+  }
+  if (!parsed || typeof parsed !== 'object') return false
+  const record = parsed as Record<string, any>
+  if (record.version !== undefined && record.version !== 1 && record.version !== 2) return false
+  let entries: unknown[]
+  if ('accounts' in record || record.version === 2) {
+    if (!Array.isArray(record.accounts) || record.version === 1 ||
+      record.activeId !== undefined && record.activeId !== null && typeof record.activeId !== 'string' ||
+      record.accountAliases !== undefined && (!record.accountAliases || typeof record.accountAliases !== 'object' || Array.isArray(record.accountAliases))) return false
+    entries = record.accounts
+  } else {
+    if ('activeId' in record || 'accountAliases' in record) return false
+    entries = [record]
+  }
+  const ids = entries.map(validLegacyAccount)
+  if (!ids.every((id): id is string => id !== undefined) || new Set(ids).size !== ids.length) return false
+  if (typeof record.activeId === 'string' && !ids.includes(record.activeId)) {
+    const aliases = record.accountAliases as Record<string, unknown> | undefined
+    if (!aliases || !LEGACY_ACCOUNT_ID.test(record.activeId)) return false
+    const seen = new Set([record.activeId])
+    let target = aliases[record.activeId]
+    while (typeof target === 'string' && !ids.includes(target) && !seen.has(target)) {
+      if (!LEGACY_ACCOUNT_ID.test(target)) return false
+      seen.add(target)
+      target = aliases[target]
+    }
+    if (typeof target !== 'string' || !ids.includes(target)) return false
+  }
+  return true
+}
+
 /** Publish a complete snapshot without replacing a concurrently saved Dock file. */
 function writeSnapshot(path: string, value: unknown) {
   const temp = `${path}.${randomUUID()}.tmp`
@@ -105,16 +174,23 @@ export function initializeDataIsolation() {
     if (existsSync(target)) continue
     try {
       let value: any = document.fallback
+      let foundCredentialSource = false
+      let invalidCredentialSource: string | undefined
       for (const source of document.candidates) {
         try {
           const parsed = JSON.parse(readFileSync(source, 'utf8'))
-          if (document.name === 'credentials.json' && (!parsed || typeof parsed !== 'object')) {
-            throw Object.assign(new Error('旧账号凭证文件结构无效，请恢复后重试。'), { code: 'CREDENTIAL_MIGRATION_CORRUPT', path: source })
+          if (document.name === 'credentials.json' && !validLegacyCredentialDocument(parsed)) {
+            // A bad source must not mask a later usable legacy credential file.
+            // Keep scanning; if there is no usable candidate, fail below without
+            // writing an empty snapshot over recoverable data.
+            invalidCredentialSource ??= source
+            continue
           }
           if (!parsed || typeof parsed !== 'object' || document.name !== 'credentials.json' && Array.isArray(parsed)) continue
           value = document.name === 'preferences.json'
             ? { ...parsed, dailyCheckinEnabled: false, accountAutoSwitchEnabled: false }
             : parsed
+          foundCredentialSource = document.name === 'credentials.json'
           break
         } catch (error) {
           if (document.name === 'credentials.json' && error instanceof SyntaxError) {
@@ -125,6 +201,9 @@ export function initializeDataIsolation() {
           // must leave this document retryable instead of permanently hiding data.
           if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         }
+      }
+      if (document.name === 'credentials.json' && invalidCredentialSource && !foundCredentialSource) {
+        throw Object.assign(new Error('旧账号凭证文件结构无效，请恢复后重试。'), { code: 'CREDENTIAL_MIGRATION_CORRUPT', path: invalidCredentialSource })
       }
       writeSnapshot(target, value)
     } catch (error) {

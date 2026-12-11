@@ -3,12 +3,14 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, randomI
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { MadaoClient, DEFAULT_GATEWAY } from './gateway.js'
+import { readResponseText } from './http-response.js'
 import { verifyModelCatalog } from './models.js'
 
 export const PORTAL = 'https://codearts.huaweicloud.com/portal/authorize'
 export const TOKEN_URL = 'https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens'
 export const CALLBACK_PATH = '/oauth/callback'
 export const TICKET_URL = 'https://snap-access.cn-north-4.myhuaweicloud.com/snap-manager/v1/login/ticket'
+const MAX_AUTH_RESPONSE_BYTES = 64 * 1024
 const PLUGIN_NAME = 'dsh-codearts-dock'
 const PLUGIN_VERSION = '1.6.0'
 export type AuthStyle = 'cli' | 'ide'
@@ -51,20 +53,46 @@ export type CallbackResult = { kind: 'code'; code: string } | { kind: 'ticket'; 
 export async function startCallback(options: { ticketId: string; stateMode?: 'echo' | 'portal'; signal?: AbortSignal; timeoutMs?: number }) {
   let port = 0, finished = false
   let resolveResult!: (value: CallbackResult) => void, rejectResult!: (reason: unknown) => void
+  let firstResultSettled = false
   const result = new Promise<CallbackResult>((resolve, reject) => { resolveResult = resolve; rejectResult = reject })
   // Attach immediately: cancellation may happen before the caller starts awaiting.
   void result.catch(() => {})
+  const queued: CallbackResult[] = []
+  const waiters: Array<{ resolve: (value: CallbackResult) => void; reject: (reason: unknown) => void }> = []
+  let terminalFailure: ProbeError | undefined
+  const enqueue = (value: CallbackResult) => {
+    if (options.stateMode !== 'portal') { stop(undefined, value); return }
+    if (!firstResultSettled) { firstResultSettled = true; resolveResult(value); return }
+    const waiter = waiters.shift()
+    if (waiter) waiter.resolve(value)
+    else {
+      // Keep only the newest unconsumed candidate. A burst of forged codes
+      // cannot permanently evict a later real code, and no list of callback
+      // secrets remains resident while the authorization is in progress.
+      if (queued.length) queued.shift()
+      queued.push(value)
+    }
+  }
+  const nextResult = () => {
+    if (queued.length) return Promise.resolve(queued.shift()!)
+    if (finished) return Promise.reject(terminalFailure ?? new ProbeError('cancelled'))
+    return new Promise<CallbackResult>((resolve, reject) => waiters.push({ resolve, reject }))
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   let server: Server
   const stop = (error?: ProbeError, value?: CallbackResult) => {
     if (finished) return
     finished = true
+    terminalFailure = error
+    queued.length = 0
     clearTimeout(timer); options.signal?.removeEventListener('abort', abort)
     server.close(); server.closeIdleConnections()
     // A partial POST must not keep a cancelled callback listener alive. Give a
     // successful response one event-loop turn to flush before closing peers.
     if (error) server.closeAllConnections(); else setImmediate(() => server.closeAllConnections())
-    if (error) rejectResult(error); else resolveResult(value!)
+    if (error && !firstResultSettled) { firstResultSettled = true; rejectResult(error) }
+    else if (value && !firstResultSettled) { firstResultSettled = true; resolveResult(value) }
+    if (error) for (const waiter of waiters.splice(0)) waiter.reject(error)
   }
   const abort = () => stop(new ProbeError('cancelled'))
   server = createServer(async (req, res) => {
@@ -95,7 +123,17 @@ export async function startCallback(options: { ticketId: string; stateMode?: 'ec
     // token endpoint through the unique PKCE verifier. Never treat portal state
     // as our ticket ID, and never establish an account before exchange succeeds.
     if (options.stateMode !== 'portal' && state !== null && state !== options.ticketId) return reply(403, 'Callback correlation mismatch.')
-    if (params.has('error')) { reply(400, 'Authorization was declined or failed.'); stop(new ProbeError('authorization_error')); return }
+    if (params.has('error')) {
+      reply(400, 'Authorization was declined or failed.')
+      // The portal owns its opaque state, so a cross-site request cannot be
+      // distinguished from a real denial here. Do not let an uncorrelated
+      // denial consume the callback before the real result arrives. The ticket
+      // id is present in the public authorization URL, so it is not proof of
+      // callback ownership either. Portal denials remain pending until cancel
+      // or timeout; the client cannot authenticate them without echoed state.
+      if (options.stateMode !== 'portal') stop(new ProbeError('authorization_error'))
+      return
+    }
     const code = params.get('code')
     const redirect = params.get('redirect')
     if (code && (redirect || params.has('secret'))) return reply(400, 'Ambiguous callback.')
@@ -103,11 +141,11 @@ export async function startCallback(options: { ticketId: string; stateMode?: 'ec
       const secret = params.get('secret')
       if (!secret || secret.length > 8192 || /[\u0000-\u001f]/.test(secret) || !allowedPortalRedirect(redirect)) return reply(400, 'Invalid authorization redirect.')
       res.writeHead(307, { Location: redirect }); res.end()
-      stop(undefined, { kind: 'ticket', secret }); return
+      enqueue({ kind: 'ticket', secret }); return
     }
     if (!code || code.length > 8192 || /[\u0000-\u001f]/.test(code)) return reply(400, 'Authorization code missing or invalid.')
     reply(200, '已收到授权返回，正在验证临时凭证。请回到发起授权的页面查看结果，本页可关闭。')
-    stop(undefined, { kind: 'code', code })
+    enqueue({ kind: 'code', code })
   })
   // Explicit high random port, loopback only. Retry collisions without exposing details.
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -123,7 +161,7 @@ export async function startCallback(options: { ticketId: string; stateMode?: 'ec
   }
   timer = setTimeout(() => stop(new ProbeError('timeout')), options.timeoutMs ?? 15 * 60_000)
   if (options.signal?.aborted) abort(); else options.signal?.addEventListener('abort', abort, { once: true })
-  return { port, result, close: abort }
+  return { port, result, nextResult, close: abort }
 }
 export type Token = { ak: string; sk: string; securityToken: string; expiration: string; refreshToken: string }
 export function parseCredentials(value: unknown): Omit<Token, 'refreshToken'> {
@@ -149,13 +187,23 @@ export function parseToken(value: unknown, previousRefreshToken?: string): Token
   if (typeof refreshToken !== 'string' || !refreshToken.trim() || refreshToken.length > 65_536) throw new ProbeError('token_fields_missing')
   return { ...temporary, refreshToken }
 }
-async function safeUpstreamCode(response: Response) {
+async function safeUpstreamCode(response: Response, signal?: AbortSignal) {
   try {
-    const value = await response.json() as Record<string, any>
+    const value = JSON.parse(await readResponseText(response, MAX_AUTH_RESPONSE_BYTES, signal)) as Record<string, any>
     const candidates = [value?.error, value?.error_code, value?.code, value?.error?.code]
     const oauthCodes = new Set(['invalid_client', 'invalid_grant', 'invalid_request', 'unauthorized_client', 'unsupported_grant_type', 'invalid_scope', 'access_denied', 'temporarily_unavailable', 'server_error'])
     return candidates.find(code => typeof code === 'string' && code.length <= 64 && (/^STS[0-9]{1,4}\.[0-9]{1,10}$/.test(code) || oauthCodes.has(code))) as string | undefined
-  } catch { return undefined }
+  } catch {
+    if (signal?.aborted) throw new ProbeError('cancelled_or_timeout')
+    return undefined
+  }
+}
+async function responseJson(response: Response, reason: string, signal?: AbortSignal) {
+  try { return JSON.parse(await readResponseText(response, MAX_AUTH_RESPONSE_BYTES, signal)) }
+  catch {
+    if (signal?.aborted) throw new ProbeError('cancelled_or_timeout')
+    throw new ProbeError(reason)
+  }
 }
 export async function tokenRequest(options: { clientId: string; privateKey: KeyObject; params: Record<string, string>; signal?: AbortSignal; fetch?: typeof fetch; previousRefreshToken?: string }) {
   if (options.signal?.aborted) throw new ProbeError('cancelled_or_timeout')
@@ -168,8 +216,8 @@ export async function tokenRequest(options: { clientId: string; privateKey: KeyO
     })
   } catch { throw new ProbeError(options.signal?.aborted ? 'cancelled_or_timeout' : 'token_network_failed') }
   if (options.signal?.aborted) throw new ProbeError('cancelled_or_timeout')
-  if (!response.ok) throw new ProbeError('token_http_failed', response.status, await safeUpstreamCode(response))
-  try { return parseToken(await response.json(), options.previousRefreshToken) } catch (error) { if (error instanceof ProbeError) throw error; throw new ProbeError('token_response_invalid') }
+  if (!response.ok) throw new ProbeError('token_http_failed', response.status, await safeUpstreamCode(response, options.signal))
+  return parseToken(await responseJson(response, 'token_response_invalid', options.signal), options.previousRefreshToken)
 }
 async function readCatalog(token: Pick<Token, 'ak' | 'sk' | 'securityToken'>, signal: AbortSignal, fetchImpl: typeof fetch) {
   const client = new MadaoClient({ credentials: token, gateway: DEFAULT_GATEWAY, fetch: (url, init) => fetchImpl(url, { ...init, redirect: 'error', signal }), identity: { pluginName: PLUGIN_NAME, pluginVersion: PLUGIN_VERSION } })
@@ -210,10 +258,10 @@ export async function exchangeTicket(options: { ticketId: string; secret: string
     if (options.signal.aborted) throw new ProbeError('cancelled_or_timeout')
     let payload: any
     if (!response.ok) {
-      const upstreamCode = await safeUpstreamCode(response)
+      const upstreamCode = await safeUpstreamCode(response, options.signal)
       if (attempt === 9 || ![404, 429].includes(response.status) && response.status < 500) throw new ProbeError('ticket_http_failed', response.status, upstreamCode)
     } else {
-      try { payload = await response.json() } catch { throw new ProbeError('ticket_response_invalid') }
+      payload = await responseJson(response, 'ticket_response_invalid', options.signal)
     }
     const cred = payload?.credential
     if (cred) {
@@ -370,16 +418,34 @@ export class BrowserAuthorization {
   private async authorize(session: AuthorizationSession) {
     const signal = session.controller.signal
     try {
-      const returned = await session.callback!.result
-      signal.throwIfAborted()
-      session.status.stage = 'exchanging'
       const clientId = this.options.clientId ?? PLUGIN_NAME
       let grant: BrowserGrant
-      if (returned.kind === 'code') {
-        const token = await tokenRequest({ clientId, privateKey: session.privateKey, params: { grant_type: 'authorization_code', code: returned.code, code_verifier: session.verifier, redirect_uri: `http://127.0.0.1:${session.callback!.port}${CALLBACK_PATH}` }, fetch: this.options.fetch, signal })
-        grant = { ...token, clientId, privateKeyPem: String(session.privateKey.export({ type: 'pkcs8', format: 'pem' })), authorizationMethod: 'code' }
-      } else {
-        grant = { ...await exchangeTicket({ ticketId: session.ticketId, secret: returned.secret, signal, fetch: this.options.fetch }), clientId, authorizationMethod: 'ticket' }
+      let returned = await session.callback!.result
+      while (true) {
+        signal.throwIfAborted()
+        session.status.stage = 'exchanging'
+        try {
+          if (returned.kind === 'code') {
+            const token = await tokenRequest({ clientId, privateKey: session.privateKey, params: { grant_type: 'authorization_code', code: returned.code, code_verifier: session.verifier, redirect_uri: `http://127.0.0.1:${session.callback!.port}${CALLBACK_PATH}` }, fetch: this.options.fetch, signal })
+            grant = { ...token, clientId, privateKeyPem: String(session.privateKey.export({ type: 'pkcs8', format: 'pem' })), authorizationMethod: 'code' }
+          } else {
+            grant = { ...await exchangeTicket({ ticketId: session.ticketId, secret: returned.secret, signal, fetch: this.options.fetch }), clientId, authorizationMethod: 'ticket' }
+          }
+          break
+        } catch (error) {
+          // Portal callbacks carry an opaque server-generated state that this
+          // client cannot verify. PKCE prevents a forged code from authorizing
+          // an account, but the callback must remain open so the real code can
+          // still arrive after a forged code receives invalid_grant.
+          const invalidAuthorizationCode = returned.kind === 'code' && error instanceof ProbeError &&
+            error.reason === 'token_http_failed' && error.httpStatus === 400 && error.upstreamCode === 'invalid_grant'
+          const invalidTicket = returned.kind === 'ticket' && error instanceof ProbeError &&
+            (error.reason === 'ticket_credentials_unavailable' || error.reason === 'ticket_http_failed' && [400, 404].includes(error.httpStatus ?? 0))
+          if (!invalidAuthorizationCode && !invalidTicket) throw error
+          signal.throwIfAborted()
+          session.status.stage = 'waiting_browser'
+          returned = await session.callback!.nextResult()
+        }
       }
       signal.throwIfAborted()
       const account = await this.options.onAuthorized(grant, signal)
