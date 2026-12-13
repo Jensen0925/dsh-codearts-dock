@@ -691,6 +691,8 @@ window.__ModuleLoader__.load({
         function keepCredit(previous, next) {
             if (!next)
                 return next;
+            if (next.stale === true)
+                return { ...next, credit: null, creditCheckedAt: null, creditStale: false };
             if (next.credit && Number.isFinite(next.credit.remain)) {
                 return { ...next, creditCheckedAt: next.creditCheckedAt ?? Date.now(), creditStale: false };
             }
@@ -736,18 +738,22 @@ window.__ModuleLoader__.load({
         function formatBalance(credit) {
             if (!credit)
                 return '';
-            const remain = Number(credit.remain ?? 0).toLocaleString();
-            const total = Number(credit.total ?? 0).toLocaleString();
+            const remain = Number.isFinite(credit.remain) ? credit.remain.toLocaleString() : '—';
+            const total = Number.isFinite(credit.total) ? credit.total.toLocaleString() : '—';
             return t('account.creditBalance').replace('{remain}', remain).replace('{total}', total);
+        }
+        // Match the Host's refreshIntervalMs range and default for older responses.
+        function pollInterval(value) {
+            return Number.isInteger(value) && value >= 60000 && value <= 86400000 ? value : 300000;
         }
         /** Compact a token count: 1048576 -> "1M". */
         function formatTokens(value) {
             if (typeof value !== 'number' || value <= 0)
                 return '—';
-            if (value >= 1_000_000)
-                return `${Math.round(value / 100_000) / 10}M`;
-            if (value >= 1000)
-                return `${Math.round(value / 100) / 10}K`;
+            if (value >= 1048576)
+                return `${Math.round(value / 1048576 * 10) / 10}M`;
+            if (value >= 1024)
+                return `${Math.round(value / 1024 * 10) / 10}K`;
             return String(value);
         }
         /**
@@ -2338,11 +2344,12 @@ window.__ModuleLoader__.load({
                     const result = await postRoute('/checkin/claim-all', {});
                     const summary = result.summary;
                     if (summary) {
+                        const failed = new Set(summary.failures.map(failure => failure.id)).size;
                         report({
-                            kind: summary.failures.length === 0 ? 'success' : 'warn',
+                            kind: failed === 0 ? 'success' : 'warn',
                             text: t('pool.checkinResult')
                                 .replace('{claimed}', summary.claimed)
-                                .replace('{failed}', summary.failures.length),
+                                .replace('{failed}', failed),
                         });
                         // A claimed bonus moves the balance, so the reading beside the
                         // composer is stale from here on. Announce only when something was
@@ -2504,13 +2511,16 @@ window.__ModuleLoader__.load({
          * and capability switches. Edits are local until saved; the panel keeps
          * selection changes separate from the live catalog refresh.
          */
+        // Matches MAX_CONTEXT_WINDOW on the server. Larger upstream windows
+        // remain available by restoring the default.
+        const MAX_CONTEXT_OVERRIDE = 2097152;
         const CONTEXT_OPTIONS = [
             [131072, '128K'], [204800, '200K'],
-            [262144, '256K'], [524288, '512K'], [1048576, '1M'], [2097152, '2M'],
+            [262144, '256K'], [524288, '512K'], [1048576, '1M'], [MAX_CONTEXT_OVERRIDE, '2M'],
         ];
         function modelContextLimit(model) {
             const limit = model.defaults?.context ?? model.context;
-            return Number.isSafeInteger(limit) && limit >= 1024 ? limit : null;
+            return Number.isSafeInteger(limit) && limit > 0 ? limit : null;
         }
         function modelContextMinimum(model) {
             return model.minContextWindow ?? 131072;
@@ -2520,13 +2530,13 @@ window.__ModuleLoader__.load({
             const override = { ...model.overrides, ...draft };
             const limit = modelContextLimit(model);
             if (override.context !== null && override.context !== undefined &&
-                (!Number.isSafeInteger(override.context) || override.context < modelContextMinimum(model) || limit === null || override.context > limit)) {
+                (!Number.isSafeInteger(override.context) || override.context < modelContextMinimum(model) || limit === null || override.context > Math.min(limit, MAX_CONTEXT_OVERRIDE))) {
                 override.context = null;
             }
             return override;
         }
         function modelTestConfigurationKey(model, override) {
-            return JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths, model.context, model.maxOutput, model.defaultStrength]);
+            return JSON.stringify([model.id, override, model.declaredImages, model.supportsImages, model.strengths, model.context, model.maxOutput, model.defaultStrength, model.declaredStrengths, model.declaredDefaultStrength]);
         }
         async function requestModelTest(modelId, override, signal, scope) {
             const result = await postRoute('/models/test', { modelId, overrides: override, scope }, { signal });
@@ -2574,17 +2584,10 @@ window.__ModuleLoader__.load({
             // The rows as they should LOOK: the draft when there is one, the saved
             // state otherwise. Without this the first paint after an edit would snap
             // back to the saved state.
-            const isEnabled = (id) => {
-                if (enabledIds !== null)
-                    return enabledIds.includes(id);
-                // No draft: trust what the Host said about the saved selection. When it
-                // sent no list at all, everything is offered.
-                const saved = models?.enabledIds;
-                if (Array.isArray(saved))
-                    return saved.includes(id);
-                return true;
-            };
-            const dirty = (enabledIds !== null && list.some((model) => enabledIds.includes(model.id) !== (selectionIsDefault || models.enabledIds.includes(model.id)))) ||
+            const savedIds = selectionIsDefault ? null : new Set(models.enabledIds);
+            const selected = enabledIds === null ? savedIds : new Set(enabledIds);
+            const isEnabled = (id) => selected === null || selected.has(id);
+            const dirty = (enabledIds !== null && list.some((model) => isEnabled(model.id) !== (savedIds === null || savedIds.has(model.id)))) ||
                 Object.entries(overrides).some(([id, patch]) => {
                     const model = list.find((entry) => entry.id === id);
                     if (!model)
@@ -2669,7 +2672,7 @@ window.__ModuleLoader__.load({
             const normalizedQuery = query.trim().toLowerCase();
             const visibleModels = list.filter((model) => (filter !== 'enabled' || isEnabled(model.id)) &&
                 (!imagesOnly || (overrides[model.id]?.images ?? model.supportsImages) === true) &&
-                (!reasoningOnly || model.strengths?.length > 0) &&
+                (!reasoningOnly || (model.declaredStrengths ?? model.strengths)?.length > 0) &&
                 (!normalizedQuery || `${model.name} ${model.id}`.toLowerCase().includes(normalizedQuery)));
             if (sort === 'ratio') {
                 const ratioOf = (model) => {
@@ -2714,7 +2717,8 @@ window.__ModuleLoader__.load({
                             : selectedIds.length === list.length
                                 ? null
                                 : selectedIds,
-                        overrides: Object.fromEntries(list.map((model) => [model.id, normalizeModelOverride(model, overrides[model.id])])),
+                        overrides: Object.fromEntries(list.map((model) => [model.id, normalizeModelOverride(model, overrides[model.id])])
+                            .filter(([, override]) => Object.keys(override).length > 0)),
                     };
                     const result = await postRoute('/models/select', payload);
                     // NOT just `result.ok`: a mis-routed request can land on a read route
@@ -2781,8 +2785,11 @@ window.__ModuleLoader__.load({
                         const on = isEnabled(model.id);
                         const override = normalizeModelOverride(model, overrides[model.id]);
                         const images = typeof override.images === 'boolean' ? override.images : model.supportsImages;
-                        const strengths = model.strengths ?? [];
-                        const preferredStrength = override.defaultStrength ?? model.defaultStrength;
+                        const declaredStrengths = model.declaredStrengths ?? model.strengths ?? [];
+                        const allowOff = (override.allowOff ?? model.allowOff) !== false;
+                        const strengths = allowOff ? declaredStrengths : declaredStrengths.filter(level => level !== 'off');
+                        const requested = override.defaultStrength === 'none' ? 'off' : override.defaultStrength;
+                        const preferredStrength = declaredStrengths.includes(requested) ? requested : model.declaredDefaultStrength ?? model.defaultStrength;
                         const defaultStrength = strengths.includes(preferredStrength) ? preferredStrength : strengths[0];
                         const savedTestResult = testResults[model.id];
                         const testResult = savedTestResult?.configurationKey === modelTestConfigurationKey(model, override) ? savedTestResult : null;
@@ -2790,7 +2797,7 @@ window.__ModuleLoader__.load({
                         const contextSupported = contextLimit === null || contextLimit >= modelContextMinimum(model);
                         const contextChoices = new Map(CONTEXT_OPTIONS.filter(([value]) => contextLimit !== null && value >= modelContextMinimum(model) && value <= contextLimit));
                         if (contextLimit !== null && contextSupported) {
-                            if (!contextChoices.has(contextLimit))
+                            if (contextLimit <= MAX_CONTEXT_OVERRIDE && !contextChoices.has(contextLimit))
                                 contextChoices.set(contextLimit, formatTokens(contextLimit));
                             if (typeof override.context === 'number' && !contextChoices.has(override.context)) {
                                 contextChoices.set(override.context, formatTokens(override.context));
@@ -2822,10 +2829,10 @@ window.__ModuleLoader__.load({
                             checked: images === true,
                             disabled: !on || busy !== null,
                             onChange: (event) => setOverride(model.id, { images: event.target.checked }),
-                        }), t('models.images')), strengths.length
-                            ? h('label', { className: `dcad-model-flag${(override.allowOff ?? model.allowOff) !== false ? ' dcad-model-flag-on' : ''}` }, h('input', {
+                        }), t('models.images')), declaredStrengths.length
+                            ? h('label', { className: `dcad-model-flag${allowOff ? ' dcad-model-flag-on' : ''}` }, h('input', {
                                 type: 'checkbox',
-                                checked: (override.allowOff ?? model.allowOff) !== false,
+                                checked: allowOff,
                                 disabled: !on || busy !== null,
                                 onChange: (event) => setOverride(model.id, { allowOff: event.target.checked }),
                             }), t('models.allowOff'))
@@ -3110,16 +3117,19 @@ window.__ModuleLoader__.load({
             }, [loadModels, loadRoute]);
             useEffect(() => {
                 void loadAll(true);
-                const timer = setInterval(() => void loadAll(true), 5 * 60 * 1000);
                 const activeRequests = requests.current;
                 return () => {
-                    clearInterval(timer);
                     for (const controller of activeRequests.values())
                         controller.abort();
                     activeRequests.clear();
                 };
             }, [loadAll]);
             const status = data['/status'];
+            const refreshIntervalMs = pollInterval(status?.settings?.refreshIntervalMs);
+            useEffect(() => {
+                const timer = setInterval(() => void loadAll(true), refreshIntervalMs);
+                return () => clearInterval(timer);
+            }, [loadAll, refreshIntervalMs]);
             const models = data['/models'];
             const account = data['/account'];
             const pool = data['/accounts'];
@@ -3227,7 +3237,8 @@ window.__ModuleLoader__.load({
             const container = useRef(null);
             const panel = useRef(null);
             const [panelOffset, setPanelOffset] = useState(0);
-            const loadSequence = useRef(0);
+            const pendingRead = useRef(null);
+            const subscribed = useRef(false);
             const [now, setNow] = useState(Date.now());
             const [actionNotice, setActionNotice] = useState(null);
             const [switchingId, setSwitchingId] = useState(null);
@@ -3296,45 +3307,71 @@ window.__ModuleLoader__.load({
                     setMigrationBusy(false);
                 }
             }, [canMigrateSelection, selected, props?.modelDirectory, props?.selectModel]);
-            const load = useCallback(async () => {
-                const sequence = ++loadSequence.current;
-                const [accountR, poolR] = await Promise.allSettled([getRoute('/account'), getRoute('/accounts')]);
-                if (sequence !== loadSequence.current)
+            const load = useCallback(async (background = false) => {
+                if (!subscribed.current || (background && pendingRead.current))
                     return;
+                pendingRead.current?.abort();
+                const request = new AbortController();
+                pendingRead.current = request;
+                const [accountR, poolR] = await Promise.allSettled([
+                    getRoute('/account', { signal: request.signal }), getRoute('/accounts', { signal: request.signal }),
+                ]);
+                if (request.signal.aborted)
+                    return;
+                pendingRead.current = null;
                 setNow(Date.now());
                 setAccountInfo((previous) => {
-                    const accountOk = accountR.status === 'fulfilled' && (accountR.value?.ok === true || accountR.value?.stage === 'credentials');
-                    const poolOk = poolR.status === 'fulfilled' && poolR.value?.ok === true && Array.isArray(poolR.value.accounts);
-                    const account = accountOk
-                        ? mergeCredits('/account', previous, accountR.value)
-                        : staleCredits('/account', previous) ?? { ok: false, stage: 'gateway' };
+                    const reply = accountR.status === 'fulfilled' ? accountR.value : null;
+                    const pool = poolR.status === 'fulfilled' && poolR.value?.ok === true && Array.isArray(poolR.value.accounts) ? poolR.value : null;
+                    const activeId = pool?.activeId ?? pool?.accounts.find(entry => entry.active)?.id;
+                    // These routes may straddle a switch. A different active account or
+                    // replaced credential invalidates even an otherwise successful read.
+                    const source = reply?.source ?? previous?.source;
+                    const id = reply?.accountId ?? previous?.accountId;
+                    const obsolete = reply?.stale === true || ((!source || source === 'file') && id && pool &&
+                        ((activeId && activeId !== id) || pool.accounts.some(entry => entry.id === id && entry.stale === true)));
+                    const account = obsolete ? { ok: false, stage: 'gateway' }
+                        : reply?.ok === true || reply?.stage === 'credentials'
+                            ? mergeCredits('/account', previous, reply)
+                            : staleCredits('/account', previous) ?? { ok: false, stage: 'gateway' };
                     return {
                         ...account,
-                        pool: poolOk ? mergeCredits('/accounts', previous?.pool, poolR.value) : staleCredits('/accounts', previous?.pool),
-                        accountReadFailed: !accountOk || accountR.value?.ok !== true || !accountR.value?.credit,
-                        poolReadFailed: !poolOk,
+                        composerChip: reply?.composerChip ?? previous?.composerChip,
+                        refreshIntervalMs: reply?.refreshIntervalMs ?? previous?.refreshIntervalMs,
+                        pool: pool ? mergeCredits('/accounts', previous?.pool, pool) : obsolete ? null : staleCredits('/accounts', previous?.pool),
+                        accountReadFailed: !!obsolete || reply?.ok !== true || !reply.credit,
+                        poolReadFailed: !pool,
                     };
                 });
             }, []);
             useEffect(() => {
                 // Nothing is fetched while another provider is selected: the readout is
-                // hidden then, and a 5-minute poll would ask the gateway on behalf of
+                // hidden then, and polling would ask the gateway on behalf of
                 // every session in the app.
                 if (!ownsSelection) {
                     setOpen(false);
                     return undefined;
                 }
-                void load();
-                const timer = setInterval(() => void load(), 5 * 60 * 1000);
+                subscribed.current = true;
                 // Claiming a bonus on the settings page changes the balance; without
                 // this the figure here would stay wrong until the next poll.
                 const unsubscribe = onCreditsChanged(load);
+                // An outstanding notification can already have started a fresh read.
+                void load(true);
                 return () => {
-                    clearInterval(timer);
                     unsubscribe();
-                    loadSequence.current += 1;
+                    subscribed.current = false;
+                    pendingRead.current?.abort();
+                    pendingRead.current = null;
                 };
             }, [load, ownsSelection]);
+            const refreshIntervalMs = pollInterval(accountInfo?.refreshIntervalMs);
+            useEffect(() => {
+                if (!ownsSelection || switchingId !== null)
+                    return undefined;
+                const timer = setInterval(() => void load(true), refreshIntervalMs);
+                return () => clearInterval(timer);
+            }, [load, ownsSelection, refreshIntervalMs, switchingId]);
             useEffect(() => {
                 if (!open)
                     return undefined;
@@ -3395,7 +3432,8 @@ window.__ModuleLoader__.load({
                 setBusy(true);
                 setActionNotice(null);
                 setSwitchingId(account.id);
-                loadSequence.current += 1;
+                pendingRead.current?.abort();
+                pendingRead.current = null;
                 try {
                     const result = await postRoute('/accounts/activate', { id: account.id });
                     if (!result.ok)

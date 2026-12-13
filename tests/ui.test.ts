@@ -47,6 +47,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
   const instances = new Map<string, { type: any; key?: unknown; hooks: any[] }>()
   const effects: Array<() => void> = []
   const intervals: Array<() => void> = []
+  const intervalDelays: number[] = []
   const pending: PendingRequest[] = []
   const writes: Write[] = []
   const posted: PostedRequest[] = []
@@ -120,7 +121,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
       },
     },
     navigator: { language: 'zh-CN', clipboard: { writeText: async (text) => copied.push(text) } },
-    setInterval: (fn) => { intervals.push(fn); return intervals.length }, clearInterval(id) { clearedIntervals.push(id) },
+    setInterval: (fn, delay) => { intervals.push(fn); intervalDelays.push(delay); return intervals.length }, clearInterval(id) { clearedIntervals.push(id) },
     fetch: async (url: string, options: { method?: string; body?: string; signal?: AbortSignal } = {}) => {
       const path = url.replace('/plugins/dsh-codearts-dock', '')
       if (options.method === 'POST') {
@@ -226,7 +227,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
   }
   render()
   const unmount = () => { for (const instance of instances.values()) instance.hooks.forEach((hook) => hook?.cleanup?.()); instances.clear() }
-  return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
+  return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
 }
 
 async function flushSettings(instance, responses) {
@@ -528,6 +529,65 @@ test.each(['codearts', 'deepseek'])('switching to %s hides Dock credits, closes 
     '/accounts': { ok: true, accounts: [] },
   })
   assert.match(app.text(trigger()), /积分 17/)
+  app.unmount()
+})
+
+test.each(['settings', 'composer'])('%s applies the configured poll interval without extra reads or cancelled initial requests', async surface => {
+  const app = harness(surface, { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const routes = surface === 'settings' ? ['/account', '/accounts', '/models', '/status'] : ['/account', '/accounts']
+  const response = (refreshIntervalMs: unknown) => ({
+    '/status': { ok: true, settings: { refreshIntervalMs } }, '/models': initialModels,
+    '/account': { ok: true, refreshIntervalMs, credit: { remain: 5 } }, '/accounts': { ok: true, accounts: [] },
+  })
+  for (const interval of [60_000, 86_400_000, 1]) {
+    assert.deepEqual(app.pending.map(request => request.path).sort(), routes)
+    const requests = [...app.pending]
+    await flushSettings(app, response(interval))
+    assert.ok(requests.every(request => request.options.signal?.aborted === false))
+    const polls = app.intervalDelays.flatMap((delay, i) => !app.clearedIntervals.includes(i + 1) && delay !== 30_000 ? [i] : [])
+    assert.equal(polls.length, 1)
+    assert.equal(app.intervalDelays[polls[0]], interval === 1 ? 300_000 : interval)
+    app.intervals[polls[0]]()
+    app.intervals[polls[0]]()
+  }
+  const pending = [...app.pending]
+  app.unmount()
+  assert.ok(pending.every(request => request.options.signal?.aborted))
+})
+
+test('composer protects manual refreshes from background reads and clears obsolete identities', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  const account = { ok: true, accountId: 'primary', credit: { remain: 77, total: null } }
+  const pool = { ok: true, activeId: 'primary', accounts: [] }
+  await app.settle('/account', account)
+  await app.settle('/accounts', pool)
+  trigger().props.onClick(); app.render()
+  assert.match(app.text(app.render()), /剩余 77 \/ 共 —/)
+  const manual = app.one(node => node.props.className === 'dcad-pop-refresh').props.onClick()
+  app.intervals[0]()
+  assert.equal(app.pending.length, 2)
+  await app.settle('/account', { ok: false, stale: true, stage: 'gateway' })
+  await app.settle('/accounts', pool)
+  await manual
+  assert.doesNotMatch(app.text(trigger()), /77/)
+  app.intervals[0]()
+  await app.settle('/account', account)
+  await app.settle('/accounts', { ...pool, activeId: 'backup' })
+  assert.doesNotMatch(app.text(trigger()), /77/)
+  app.unmount()
+})
+
+test('composer cannot revive a previous balance when an account record is marked obsolete', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const current = { id: 'primary', active: true, label: 'Primary' }
+  await app.settle('/account', { ok: true, accountId: current.id, credit: { remain: 77 } })
+  await app.settle('/accounts', { ok: true, accounts: [{ ...current, credit: { remain: 77 } }] })
+  app.one(node => node.props['aria-haspopup'] === 'dialog').props.onClick(); app.render()
+  app.intervals[0]()
+  await app.fail('/account')
+  await app.settle('/accounts', { ok: true, accounts: [{ ...current, stale: true, credit: null }] })
+  assert.doesNotMatch(app.text(app.render()), /77/)
   app.unmount()
 })
 
@@ -1395,7 +1455,6 @@ test('model context choices preserve existing values, save selections, and resto
     path: '/models/select',
     body: { enabledIds: null, overrides: {
       reasoner: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 },
-      coder: {},
     } },
   })
   assert.equal(button('保存模型配置').props.disabled, true, 'a successful reload clears the saved draft')
@@ -1497,6 +1556,41 @@ test('models whose real context is too small explain why availability tests are 
   assert.equal(select().props.disabled, true)
   assert.equal(testButton().props.disabled, true)
   assert.match(app.text(app.render()), /该模型上下文不足 128K/)
+})
+
+test('a 4M model retains its full default without offering an invalid override above 2M', async () => {
+  const { app, select, testButton } = await modelContextHarness(3145728, 4194304)
+  assert.equal(select().props.value, '')
+  const choices = app.findAll(node => node.type === 'option', select())
+  assert.match(app.text(choices[0]), /4M/)
+  assert.equal(Math.max(...choices.map(option => Number(option.props.value))), 2097152)
+  await testButton().props.onClick()
+  assert.equal(latest(app.writes).body.overrides.context, null)
+})
+
+test('the thinking switch updates draft defaults and remains usable when off is the only declared level', async () => {
+  for (const declaredStrengths of [['high', 'off'], ['off']]) {
+    const app = harness()
+    const strengths = declaredStrengths.filter(level => level !== 'off')
+    await app.settle('/models', { ...initialModels, models: [{
+      ...initialModels.models[0], strengths, declaredStrengths, defaultStrength: strengths[0] ?? null,
+      declaredDefaultStrength: 'off', allowOff: false, overrides: { allowOff: false },
+    }] })
+    app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+    app.render()
+    const setting = () => app.one(node => node.type === 'label' && app.text(node) === '可关闭思考')
+    const change = (checked: boolean) => {
+      app.one(node => node.type === 'input', setting()).props.onChange({ target: { checked } })
+      app.render()
+    }
+    const effort = () => app.findAll(node => node.type === 'select' && node.props['aria-label'] === '默认推理强度 — Reasoner')
+    assert.equal(effort()[0]?.props.value, strengths[0])
+    change(true)
+    assert.equal(effort()[0].props.value, 'off')
+    assert.deepEqual(app.findAll(node => node.type === 'option', effort()[0]).map(option => option.props.value), declaredStrengths)
+    change(false)
+    assert.equal(effort()[0]?.props.value, strengths[0])
+  }
 })
 
 test('outdated context overrides above the upstream limit render as default and are cleared in requests', async () => {
@@ -1682,6 +1776,10 @@ test('batch account actions include all accounts independently from opt-in membe
   await save(() => button('一键签到').props.onClick())
   assert.deepEqual(app.writes.at(-1), { path: '/checkin/claim-all', body: {} })
   assert.match(currentRow().props.className, /dcad-pool-row-current/, 'batch check-in preserves the manual account choice')
+
+  app.postResponses.set('/checkin/claim-all', { ok: true, summary: { claimed: 1, failures: [{ id: 'primary' }, { id: 'primary' }, { id: 'backup' }] } })
+  await save(() => button('一键签到').props.onClick())
+  assert.match(app.text(panel()), /1 个账号已签到，2 个失败/)
 
   responses['/accounts'].accounts = responses['/accounts'].accounts.map((account) => ({ ...account, checkin: { claimable: false } }))
   app.intervals[0]()

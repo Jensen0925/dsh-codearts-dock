@@ -69,6 +69,24 @@ test('thinking business failures preserve cached capabilities across error envel
   assert.deepEqual(catalog.find('m1')?.strengths, [])
 })
 
+test('a malformed thinking entry preserves only its own last good levels', async () => {
+  const catalog = new Catalog()
+  const models = [upstream, { ...upstream, model_id: 'm2' }]
+  await catalog.refresh(client({ variants: {
+    m1: { strengths: ['high'], default_strength: 'high' },
+    m2: { strengths: ['low'] },
+  } }, models))
+  for (const invalid of [null, [], {}, { strengths: 'high' }, { strengths: [false, ''] }]) {
+    await catalog.refresh(client({ variants: { m1: invalid, m2: { strengths: ['max'] } } }, models))
+    assert.deepEqual(catalog.find('m1')?.strengths, ['high'])
+    assert.equal(catalog.find('m1')?.defaultStrength, 'high')
+    assert.deepEqual(catalog.find('m2')?.strengths, ['max'])
+  }
+  await catalog.refresh(client({ variants: { m1: { strengths: [] } } }, models))
+  assert.deepEqual(catalog.find('m1')?.strengths, [])
+  assert.deepEqual(catalog.find('m2')?.strengths, [])
+})
+
 test('an offline refresh keeps cached models, selections, and overrides intact', async () => {
   const catalog = new Catalog()
   catalog.current = [{ ...base }]
@@ -83,6 +101,38 @@ test('an offline refresh keeps cached models, selections, and overrides intact',
   assert.deepEqual(catalog.enabledIds, ['m1'])
   assert.deepEqual(catalog.overrides, { m1: { context: 32768 } })
   assert.equal(catalog.lastChanges, null)
+})
+
+test('an aborted same-revision refresh cannot swallow its replacement or keep requesting metadata', async () => {
+  const catalog = new Catalog()
+  const controller = new AbortController()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const requests: string[] = []
+  const old = catalog.refresh({
+    async getJson(path: string) {
+      requests.push(path)
+      await gate
+      return { builtinModels: [upstream] }
+    },
+  }, { revision: 'one', signal: controller.signal })
+  controller.abort()
+  const current = catalog.refresh(client(), { revision: 'one' })
+  release()
+  assert.equal((await old).stale, true)
+  assert.equal((await current).source, 'gateway')
+  assert.equal(requests.length, 1)
+  assert.equal(catalog.models()[0].id, base.id)
+})
+
+test('an already stale caller cannot reset a working scope', async () => {
+  const catalog = new Catalog()
+  await catalog.refresh(client(), { scope: 'live' })
+  const previous = catalog.models()
+  const result = await catalog.refresh(client(), { scope: 'old', isCurrent: () => false })
+  assert.equal(result.stale, true)
+  assert.equal(catalog.scope, 'live')
+  assert.equal(catalog.models(), previous)
 })
 
 test('changes in output caps and equal-length thinking rosters notify consumers', async () => {
@@ -218,6 +268,16 @@ test('exact route IDs win over case-insensitive aliases and ambiguous aliases st
   assert.equal(catalog.resolveId('unknown-route'), 'unknown-route')
 })
 
+test('stale display ratios do not truncate names containing middle dots', () => {
+  const catalog = new Catalog()
+  catalog.current = [
+    { ...base, id: 'base', name: 'Alpha' },
+    { ...base, id: 'pro', name: 'Alpha · Pro', ratio: '1x' },
+  ]
+  assert.equal(catalog.resolveId('Alpha · Pro · 0.9x'), 'pro')
+  assert.equal(catalog.resolveId('Alpha · Missing · 0.9x'), 'Alpha · Missing · 0.9x')
+})
+
 test('cached catalogs reject incomplete entries and normalize legacy output reservations', () => {
   const directory = mkdtempSync(join(tmpdir(), 'codearts-catalog-budget-'))
   const path = join(directory, 'catalog.json')
@@ -227,7 +287,9 @@ test('cached catalogs reject incomplete entries and normalize legacy output rese
       { ...base, name: '' },
       { ...base, context: undefined },
       { ...base, context: '65536' },
+      { ...base, id: FALLBACK_MODELS[0].id, context: 0 },
       { ...base, maxOutput: undefined },
+      { ...base, maxOutput: -1 },
       { ...base, supportsImages: undefined },
       { ...base, strengths: undefined },
     ]
@@ -239,6 +301,14 @@ test('cached catalogs reject incomplete entries and normalize legacy output rese
       assert.equal(catalog.models(), previous)
     }
     const legacy = { ...base, context: 1048576, maxOutput: 65536, busyLevel: 'congested', promotion: { raw: 'retained' } }
+    for (const document of [
+      { models: [base, base] },
+      { version: 9, models: [base] },
+      { version: 1, source: 'fallback', models: [base] },
+    ]) {
+      writeFileSync(path, JSON.stringify(document))
+      assert.equal(new Catalog().loadPersisted(path), false)
+    }
     writeFileSync(path, JSON.stringify({ models: [legacy] }))
     const catalog = new Catalog()
     assert.equal(catalog.loadPersisted(path), true)

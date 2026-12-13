@@ -3,6 +3,14 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { readResponseText, ResponseSizeError } from '../src/http-response.ts'
 
+test('an already aborted read cancels its body before taking a lock', async () => {
+  let cancelled = false
+  const stream = new ReadableStream<Uint8Array>({ cancel() { cancelled = true } })
+  await assert.rejects(readResponseText(new Response(stream), 100, AbortSignal.abort()), { name: 'AbortError' })
+  assert.equal(cancelled, true)
+  assert.equal(stream.locked, false)
+})
+
 test('body limits count UTF-8 bytes and preserve characters split between chunks', async () => {
   const bytes = new TextEncoder().encode('中文🙂')
   const response = () => new Response(ReadableStream.from(Array.from(bytes, byte => Uint8Array.of(byte))))

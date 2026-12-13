@@ -118,10 +118,12 @@ export class SseDecoder {
 /**
  * Parse one SSE payload.
  * @param {string} data the text after `data:`, already joined.
+ * @param {string} [eventType] explicit SSE event name, when provided.
  * @returns {ParsedEvent} whatever the frame carries; empty when unrecognised.
  */
-export function parseStreamEvent(data) {
+export function parseStreamEvent(data, eventType = '') {
   const trimmed = data.trim()
+  if (eventType === 'error') return errorEvent(trimmed)
   if (trimmed === '') return {}
   if (trimmed === '[DONE]') return { done: true }
 
@@ -139,7 +141,8 @@ export function parseStreamEvent(data) {
   const out = {}
 
   // An upstream failure can arrive as a normal-looking frame.
-  if (obj.error) {
+  if (obj.error || obj.type === 'error' || obj.success === false || obj.ok === false ||
+    (obj.error_code != null && ![0, '0', '', 'SUCCESS', 'success'].includes(obj.error_code))) {
     return errorEvent(obj)
   }
 
@@ -159,7 +162,10 @@ export function parseStreamEvent(data) {
       if (delta[field] != null && typeof delta[field] !== 'string') throw new StreamProtocolError(`码道对话流 ${field} 字段无效`)
     }
     if (delta.tool_calls != null && !Array.isArray(delta.tool_calls)) throw new StreamProtocolError('码道对话流工具调用字段无效')
-    if (choice.finish_reason != null && typeof choice.finish_reason !== 'string') throw new StreamProtocolError('码道对话流完成原因无效')
+    if (choice.finish_reason != null && choice.finish_reason !== '') {
+      if (typeof choice.finish_reason !== 'string' || !choice.finish_reason.trim()) throw new StreamProtocolError('码道对话流完成原因无效')
+      out.finish = choice.finish_reason.trim()
+    }
     if (typeof delta.content === 'string' && delta.content !== '') out.text = delta.content
     if (typeof delta.reasoning_content === 'string' && delta.reasoning_content !== '') {
       out.reasoning = delta.reasoning_content
@@ -172,7 +178,6 @@ export function parseStreamEvent(data) {
         ? delta.tool_calls.map((call, index) => call && typeof call === 'object' && !Array.isArray(call) && call.index === undefined ? { ...call, index } : call)
         : delta.tool_calls
     }
-    if (typeof choice.finish_reason === 'string' && choice.finish_reason !== '') out.finish = choice.finish_reason
     return out
   }
 
@@ -192,16 +197,14 @@ export function parseStreamEvent(data) {
   }
   if (type === 'finish' || type === 'finish-step') {
     const finish = obj.finishReason ?? obj.finish_reason ?? 'stop'
-    if (typeof finish !== 'string' || finish === '') throw new StreamProtocolError('码道对话流完成原因无效')
-    if (typeof finish === 'string' && finish !== '') {
-      if (type === 'finish') out.finish = finish
-      else out.stepFinish = finish
-    }
+    if (typeof finish !== 'string' || !finish.trim()) throw new StreamProtocolError('码道对话流完成原因无效')
+    if (type === 'finish') out.finish = finish.trim()
+    else out.stepFinish = finish.trim()
     if (obj.usage) out.usage = readUsage(obj.usage)
     return out
   }
-  if (type === 'error') {
-    return errorEvent(obj)
+  if ((!type || type === 'usage') && obj.usage && typeof obj.usage === 'object' && !Array.isArray(obj.usage)) {
+    out.usage = readUsage(obj.usage)
   }
   if (type === 'message.part.updated') {
     throw new StreamProtocolError('码道对话流返回了不支持的消息快照事件')
@@ -233,7 +236,7 @@ function readUsage(usage) {
   // Validate each alias before choosing it: an invalid primary field must not
   // hide a valid fallback, and an explicit zero must win over later aliases.
   const count = (...values) => {
-    const value = values.find(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)
+    const value = values.find(value => typeof value === 'number' && value >= 0 && value <= Number.MAX_SAFE_INTEGER)
     return value === undefined ? undefined : Math.floor(value)
   }
   const details = value => value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined

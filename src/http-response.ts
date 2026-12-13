@@ -10,7 +10,6 @@ export class ResponseSizeError extends Error {
 /** Cancellation never waits for a transport's cancel implementation to settle. */
 export async function readResponseText(response: Response, maxBytes: number, signal?: AbortSignal): Promise<string> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('maxBytes must be a positive safe integer')
-  signal?.throwIfAborted()
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let complete = false
   let onAbort: (() => void) | undefined
@@ -28,6 +27,7 @@ export async function readResponseText(response: Response, maxBytes: number, sig
     return result
   }
   try {
+    signal?.throwIfAborted()
     const declared = response.headers?.get('content-length')
     if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) throw new ResponseSizeError(maxBytes)
     // Native empty responses have no body. Retain support for injected Fetch

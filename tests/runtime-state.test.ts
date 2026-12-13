@@ -176,3 +176,131 @@ test('removing an account cancels its queued single-account claim before any POS
     assert.equal(readCheckinState().readFailures[b.id], undefined)
   } finally { release(); benefitRead = undefined }
 })
+
+test('invalid explicit campaign or account IDs do not trigger a claim against a fallback target', async () => {
+  const before = claimPosts.length
+  let benefitReads = 0
+  benefitRead = async () => {
+    benefitReads++
+    return [{ campaignId: 1, title: 'test', claimable: true, extra: { triggerMode: 'MANUAL_CLAIM' } }]
+  }
+  try {
+    for (const id of [null, '', '   ', false, 42, {}, []]) {
+      assert.equal((await request('/checkin/claim', { id })).status, 400)
+    }
+    for (const campaignId of [true, null, [1], {}, 0, -1, '1.0', '1e0', Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal((await request('/claim', { campaignId })).status, 400)
+    }
+    assert.equal(benefitReads, 0)
+    assert.equal(claimPosts.length, before)
+  } finally { benefitRead = undefined }
+})
+
+test('a missing or invalid rename value cannot erase a saved label', async () => {
+  const { account } = await accounts.addAccount({ ak: 'TEST_LABEL_AK', sk: 'TEST_LABEL_SK', label: 'Visible' })
+  for (const label of [undefined, 0, null, []]) {
+    assert.equal((await request('/accounts/rename', { id: account.id, label })).status, 400)
+  }
+  assert.equal(accounts.readStore().accounts.find(a => a.id === account.id)?.label, 'Visible')
+  assert.equal((await request('/accounts/rename', { id: 'missing', label: 'name' })).status, 404)
+  assert.equal((await request('/accounts/rename', { id: account.id, label: '' })).status, 200)
+  assert.equal(accounts.readStore().accounts.find(a => a.id === account.id)?.label, undefined)
+})
+
+test('a full clear rejects malformed payloads and clears membership before an account is re-added', async () => {
+  const { account } = await accounts.addAccount({ ak: 'TEST_CLEAR_AK', sk: 'TEST_CLEAR_SK' })
+  await request('/preferences/save', { accountAutoSwitchEnabled: true, accountPoolIds: [account.id] })
+  assert.equal((await request('/clear', null)).status, 400)
+  assert.ok(accounts.readStore().accounts.length)
+  assert.equal((await request('/clear', {})).status, 200)
+  assert.deepEqual(accounts.readStore().accounts, [])
+  const preferences = (await request('/preferences')).body.preferences
+  assert.deepEqual(preferences.accountPoolIds, [])
+  assert.equal(preferences.accountAutoSwitchEnabled, false)
+  await accounts.addAccount(account)
+  assert.equal((await request('/accounts')).body.accounts[0].inPool, false)
+})
+
+test('a cached check-in expires at Beijing midnight even inside the one-minute credit cache window', async () => {
+  await accounts.clearAccounts()
+  await accounts.addAccount({ ak: 'TEST_MIDNIGHT_AK', sk: 'TEST_MIDNIGHT_SK' })
+  let signed = true
+  benefitRead = async () => [{ campaignId: 34, title: '每日签到', status: signed ? 'CONFIRMED' : 'ELIGIBLE', claimable: !signed, extra: { triggerMode: 'MANUAL_CLAIM' } }]
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(new Date('2026-12-11T23:59:59+08:00'))
+    const previous = (await request('/accounts')).body
+    assert.equal(previous.accounts[0].checkin.claimedToday, true)
+    assert.equal(previous.today.done, 1, 'claims from other clients also count')
+    signed = false
+    vi.setSystemTime(new Date('2026-12-12T00:00:01+08:00'))
+    const current = (await request('/accounts')).body
+    assert.equal(current.accounts[0].checkin.claimable, true)
+    assert.equal(current.today.done, 0)
+  } finally { vi.useRealTimers(); benefitRead = undefined }
+})
+
+test('a prepared single-account claim stops if the selected account is updated during eligibility reads', async () => {
+  await accounts.clearAccounts()
+  const { account } = await accounts.addAccount({ ak: 'TEST_REPLACED_AK', sk: 'TEST_REPLACED_SK' })
+  const before = claimPosts.length
+  let first = true
+  benefitRead = async () => {
+    if (first) {
+      first = false
+      await accounts.addAccount({ id: account.id, ak: account.ak, sk: 'TEST_UPDATED_SK' })
+    }
+    return [{ campaignId: 34, title: '每日签到', claimable: true, extra: { triggerMode: 'MANUAL_CLAIM' } }]
+  }
+  try {
+    const result = await request('/checkin/claim', { id: account.id })
+    assert.equal(result.body.claimed, false)
+    assert.equal(claimPosts.length, before)
+    const { readCheckinState } = await import('../src/checkin.ts')
+    assert.equal(readCheckinState().accounts[account.id], undefined)
+    assert.equal(readCheckinState().readFailures[account.id], undefined)
+  } finally { benefitRead = undefined }
+})
+
+test.each(['midnight', 'rotation'])('direct claims stop before submitting after %s during eligibility checks', async change => {
+  const before = claimPosts.length
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T23:59:59.999+08:00'))
+  vi.stubEnv('CODEARTS_DOCK_AK', resolvedKey.ak)
+  vi.stubEnv('CODEARTS_DOCK_SK', resolvedKey.sk)
+  benefitRead = async () => {
+    if (change === 'midnight') vi.setSystemTime(Date.now() + 1)
+    else vi.stubEnv('CODEARTS_DOCK_SK', 'TEST_NEW_SECRET')
+    return [{ campaignId: 34, title: '每日签到', claimable: true, extra: { triggerMode: 'MANUAL_CLAIM' } }]
+  }
+  try {
+    const result = await request('/claim', { campaignId: 34 })
+    assert.equal(claimPosts.length, before)
+    assert.equal(result.body.ok, false)
+    assert.match(result.body.error, /取消|变更/)
+  } finally { vi.useRealTimers(); vi.unstubAllEnvs(); benefitRead = undefined }
+})
+
+test.each(['midnight', 'remove', 'rotation'])('the check-in roster reconciles %s while waiting for upstream', async change => {
+  await accounts.clearAccounts()
+  const { account } = await accounts.addAccount({ ak: 'TEST_STATUS_AK', sk: 'TEST_STATUS_SK' })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T23:59:59.999+08:00'))
+  benefitRead = async () => {
+    if (change === 'midnight') vi.setSystemTime(Date.now() + 1)
+    if (change === 'remove') await accounts.removeAccount(account.id)
+    if (change === 'rotation') await accounts.addAccount({ ak: account.ak, sk: 'TEST_ROTATED_STATUS_SK' })
+    return [{ campaignId: 34, title: '每日签到', status: 'CONFIRMED', extra: { triggerMode: 'MANUAL_CLAIM' } }]
+  }
+  try {
+    const result = await request('/checkin')
+    assert.equal(result.status, 200)
+    assert.equal(result.body.today.total, change === 'remove' ? 0 : 1)
+    assert.equal(result.body.today.done, 0)
+    if (change === 'remove') assert.deepEqual(result.body.accounts, [])
+    else {
+      assert.equal(result.body.accounts[0].state, null)
+      assert.match(result.body.accounts[0].error, /变更/)
+    }
+  } finally { vi.useRealTimers(); benefitRead = undefined }
+})

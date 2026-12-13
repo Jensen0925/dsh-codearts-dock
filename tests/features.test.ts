@@ -35,6 +35,8 @@ await check('preferences validate retained settings and ignore retired fields', 
   assert.deepEqual(validatePreferences({ dailyCheckinEnabled: true }), { dailyCheckinEnabled: true })
   assert.deepEqual(validatePreferences({ favoriteModelIds: ['legacy-pin'] }), {})
   assert.throws(() => validatePreferences({ enabledModelIds: [], modelOverrides: {} }))
+  assert.throws(() => validatePreferences({ enabledModelIds: ['  '] }))
+  assert.throws(() => validatePreferences({ modelOverrides: null }))
   assert.throws(() => validatePreferences(JSON.parse('{"modelOverrides":{"__proto__":{"images":true}}}')))
   assert.deepEqual(validatePreferences({ modelPresets: Array(21).fill({}) }), {})
   assert.ok(!('modelPresets' in FEATURE_DEFAULTS))

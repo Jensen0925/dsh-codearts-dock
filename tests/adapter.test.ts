@@ -176,6 +176,16 @@ await check('listModels renders the credit ratio into the name', async () => {
   assert.deepEqual(list[1].inputModalities, ['text']);
 });
 
+await check('image request targets use the 0.3 attachment contract', async () => {
+  const { adapter } = adapterWith([]);
+  assert.deepEqual(adapter.imageRequestTarget(PROVIDER_ID, 'm1', { width: 640, height: 480, bytes: 12345 }), {
+    width: 640,
+    height: 480,
+    maxImageBytes: 12345,
+    imageTargetBytes: 12345,
+  });
+});
+
 await check('listModels keeps upstream promotions and ignores legacy congestion without inferring offers', async () => {
   const promoCandidates = parseWorkBuddyPromos([
     { modelIds: ['m1', 'm3'], badge: { label: '限时半价', labelEn: 'Limited-time half price' } },
@@ -802,6 +812,38 @@ await check('unreadable image attachments leave an explicit note in the user mes
   });
   await collect(adapter, { provider: PROVIDER_ID, model: 'm1', messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe this:' }, { type: 'image', attachment: { mediaType: 'image/png' } }] }] });
   assert.match(request.messages[0].content, /Describe this:.*图片.*无法读取/);
+});
+
+await check('the lazy Host attachment service receives the advertised target only for retained images', async () => {
+  const image = { width: 640, height: 480, bytes: 3, mediaType: 'image/png' };
+  const reads: unknown[] = [];
+  const sent: unknown[] = [];
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' } }) },
+    catalog: fakeCatalog(models),
+    attachments: () => ({
+      readImageRequest: async (ref, target) => {
+        reads.push({ ref, target });
+        return { data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' };
+      },
+    }),
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* (value) { sent.push(value); yield { text: 'ok' }; yield { finish: 'stop' }; } }),
+  });
+  await collect(adapter, {
+    provider: PROVIDER_ID,
+    model: 'm1',
+    messages: [{ role: 'user', content: [
+      { type: 'image', attachment: { ...image, attachmentId: 'old-image' }, offloaded: true },
+      { type: 'image', attachment: image },
+    ] }],
+  });
+  assert.deepEqual(reads, [{ ref: image, target: adapter.imageRequestTarget(PROVIDER_ID, 'm1', image) }]);
+  const parts = messagesFrom(sent[0])[0].content;
+  assert.ok(Array.isArray(parts));
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].type, 'text');
+  assert.match(parts[0].text, /old-image|省略/);
+  assert.deepEqual(parts[1], { type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } });
 });
 
 await check('cancelling while reading an image never sends a model request', async () => {

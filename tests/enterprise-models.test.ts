@@ -143,6 +143,19 @@ test('enterprise output windows preserve explicit token limits and nested metada
   ])
 })
 
+test('invalid nested token counts cannot hide valid alternate or top-level budgets', async () => {
+  const list = [
+    { model_id: 'nested', model_parameters: { context_window: -1, contextLength: 262144, max_tokens: 0, output_context_window: 2048 } },
+    { model_id: 'top', context_length: 131072, max_output_tokens: 4096, model_parameters: { context_window: 'invalid', max_output_tokens: -1 } },
+    { model_id: 'camel', contextLength: 524288, maxOutputTokens: 8192, model_parameters: { supportsImages: true } },
+    { model_id: 'small', context_window: 32768, max_tokens: 1024, model_parameters: { context_window: 1, max_tokens: 0 } },
+  ]
+  const result = await discoverModels(client({ builtin: [], pages: [{ list, total: list.length }] }))
+  assert.deepEqual(result.models.map(model => [model.id, model.context, model.maxOutput]), [
+    ['nested', 262144, 2048], ['top', 131072, 4096], ['camel', 524288, 8192], ['small', 32768, 1024],
+  ])
+})
+
 test.each([undefined, null, 0, -1, 1.5, '4096', '', false, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
   'invalid nested output window (%s) cannot mask a valid top-level output limit', async output => {
     const list = [
@@ -218,6 +231,9 @@ test('failed, malformed or incomplete enterprise discovery retains the last full
     { settings: Object.assign(new Error('not a gateway error'), { status: 403, code: 'TM.00001035' }) },
     { settings: {} },
     { settings: { code: 403, data: { third_party_model_enabled: false } } },
+    { settings: { success: false, data: { third_party_model_enabled: false } } },
+    { settings: { data: { ok: false, third_party_model_enabled: false } } },
+    { pages: [{ status: 'FAILED', list: [] }] },
     { pages: [unsupportedPlan()] },
     { pages: [{ error: 'permission denied', list: [] }] },
     { pages: [{ data: { status: 'PARTIAL_SUCCESS', list: [] } }] },

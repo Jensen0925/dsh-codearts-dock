@@ -132,10 +132,56 @@ test('a resolved request retains its credential snapshot across later switches a
   assert.deepEqual(f.resolved.map(a => a.id), ['a'])
 })
 
+test('concurrent readers share initial selection and a pending switch within one binding', async () => {
+  const f = enabled(['b', 'c'])
+  const binding = f.pool.bind()
+  const [first, second] = await Promise.all([binding.resolve(), binding.resolve()])
+  assert.equal(first.accountId, 'b')
+  assert.deepEqual(first, second)
+  assert.deepEqual(f.resolved.map(a => a.id), ['b'])
+  const moved = await Promise.all([binding.next(quota()), binding.next(quota()), binding.resolve()])
+  assert.deepEqual(moved.map(item => item?.accountId), ['c', 'c', 'c'])
+  assert.deepEqual(f.resolved.map(a => a.id), ['b', 'c'])
+  assert.deepEqual(f.switches.map(change => change.toId), ['b', 'c'])
+})
+
+test('a shared selection failure clears the pending resolution so later calls can retry', async () => {
+  const f = enabled()
+  const binding = f.pool.bind()
+  f.setResolveHook(async () => { throw new Error('temporary resolution error') })
+  const outcomes = await Promise.allSettled([binding.resolve(), binding.resolve()])
+  assert.deepEqual(outcomes.map(item => item.status), ['rejected', 'rejected'])
+  assert.equal(f.resolved.length, 1)
+  f.setResolveHook(undefined)
+  assert.equal((await binding.resolve()).accountId, 'a')
+  assert.equal(f.resolved.length, 2)
+})
+
+test('concurrent default reads share a binding without enabling account rotation', async () => {
+  const f = enabled()
+  f.state.environment = true
+  const binding = f.pool.bind()
+  await Promise.all([binding.resolve(), binding.resolve()])
+  assert.equal(f.defaultCalls(), 1)
+  assert.equal(await binding.next(quota()), null)
+})
+
+test('cancellation during switch history prevents a late successful resolution', async () => {
+  const f = enabled(['b'])
+  const controller = new AbortController()
+  f.setSwitchHook(() => controller.abort())
+  const binding = f.pool.bind(controller.signal)
+  await assert.rejects(binding.resolve(), { name: 'AbortError' })
+  assert.equal(await binding.next(limited()), null)
+  assert.deepEqual(f.resolved.map(account => account.id), ['b'])
+})
+
 test.each([
   ['HTTP 402', { status: 402 }],
   ['account quota code', { status: 400, code: 'ACCOUNT_QUOTA_EXHAUSTED' }],
   ['insufficient credits code', { status: 400, code: 'INSUFFICIENT_CREDITS' }],
+  ['normalized provider quota', { code: 'INVALID_REQUEST', providerCode: 'TENANT_QUOTA_EXHAUSTED' }],
+  ['provider type', { providerType: 'insufficient_balance' }],
   ['explicit credit text', { message: '用户积分不足' }],
 ])('only explicit account credit failure enables quota fallback: %s', (_name, error) => {
   assert.equal(accountSwitchReason(error), 'insufficient')
@@ -143,6 +189,8 @@ test.each([
 
 test.each([
   ['account code', { status: 429, code: 'ACCOUNT_RATE_LIMITED' }],
+  ['normalized stream code', { code: 'RATE_LIMITED', providerCode: 'USER_RATE_LIMIT_EXCEEDED' }],
+  ['provider type', { status: 429, providerType: 'tenant_throttling' }],
   ['tenant scope', { status: 429, scope: 'tenant' }],
   ['account text', { status: 429, message: 'account rate limit exceeded' }],
   ['Chinese account text', { status: 400, message: '账号请求频率超限' }],
@@ -153,6 +201,14 @@ test.each([
 test.each([
   ['bare 429', { status: 429 }],
   ['generic limit code', { status: 429, code: 'RATE_LIMITED', message: 'Too many requests' }],
+  ['partial code match', { status: 429, code: 'NOT_ACCOUNT_RATE_LIMITED' }],
+  ['unrelated account mention', { status: 429, message: 'user requested model rate limit exceeded' }],
+  ['model-scoped quota', { status: 429, scope: 'model', message: '模型额度不足' }],
+  ['structured model congestion', { providerType: 'model_overloaded', message: 'account rate limit exceeded' }],
+  ['structured context limit', { code: 'CONTEXT_WINDOW_EXCEEDED', providerCode: 'ACCOUNT_QUOTA_EXHAUSTED', status: 402 }],
+  ['structured permission failure', { providerType: 'permission_denied', message: '余额不足' }],
+  ['network status', { status: 408, message: 'account rate limit exceeded' }],
+  ['network message prefix', { code: 'ECONNRESET', message: 'failed reading account rate limiter response' }],
   ['model congestion', { status: 429, message: 'model overloaded' }],
   ['Chinese model congestion', { status: 400, message: '模型服务繁忙' }],
   ['context limit', { status: 402, message: 'context window limit exceeded' }],

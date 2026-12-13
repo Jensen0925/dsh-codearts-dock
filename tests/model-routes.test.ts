@@ -17,6 +17,7 @@ const { readPreferences } = await import('../src/preferences.ts')
 const plugin = await import('../src/index.ts')
 const upstream = { model_id: 'test-model', model_name: 'Test Model', context_window: 1048576, max_tokens: 65536, enable: true }
 let mode = 'success'
+let thinking: { strengths: string[]; default_strength?: string } = { strengths: ['high', 'max'] }
 let catalogFailure = false
 let streamUsage: { inputTokens: number; outputTokens: number; totalTokens: number } | undefined
 const gatewayGetPaths: string[] = []
@@ -37,7 +38,7 @@ vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async (path) => {
 vi.spyOn(MadaoClient.prototype, 'postJson').mockImplementation(async (path) => {
   catalogPostPaths.push(path)
   assert.equal(path, THINKING_VARIANTS_PATH)
-  return { variants: { 'test-model': { strengths: ['high', 'max'] } } }
+  return { variants: { 'test-model': thinking } }
 })
 vi.spyOn(MadaoClient.prototype, 'heartbeat').mockImplementation(async (status) => { heartbeats.push(status); return true })
 vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function* (this: { defaultSessionId: string }, request) {
@@ -50,6 +51,7 @@ vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function*
     return
   }
   yield { text: 'OK' }
+  if (mode === 'error-finish') { yield { finish: 'error' }; return }
   if (streamUsage) yield { usage: streamUsage }
   yield { done: true }
 })
@@ -234,7 +236,7 @@ test('each model ceiling protects selection saves, preferences saves and draft t
 test('model tests expose gateway, missing text and credential failures without changing settings', async () => {
   const before = readPreferences()
   try {
-    for (const [failure, pattern] of [['gateway', /限流/], ['empty', /未返回正文/], ['credentials', /凭证/]] as const) {
+    for (const [failure, pattern] of [['gateway', /限流/], ['empty', /未返回正文/], ['credentials', /凭证/], ['error-finish', /上游报告对话失败/]] as const) {
       mode = failure
       const result = await request('/models/test', { modelId: 'test-model', overrides: {} })
       assert.equal(result.body.ok, false)
@@ -261,6 +263,39 @@ test('a stalled model test times out and aborts its upstream stream', async () =
   } finally {
     mode = 'success'
     vi.useRealTimers()
+  }
+})
+
+test('settings, ordinary tests and capability probes agree on the permitted thinking default', async () => {
+  const modelId = 'test-model'
+  const previous = readPreferences()
+  try {
+    thinking = { strengths: ['high', 'none'], default_strength: 'high' }
+    await request('/refresh')
+    for (const allowOff of [true, false]) {
+      const overrides = { [modelId]: { allowOff, defaultStrength: 'off' } }
+      assert.equal((await request('/models/select', { enabledIds: null, overrides })).status, 200)
+      const model = (await request('/models')).body.models[0]
+      const expected = allowOff ? 'off' : 'high'
+      assert.equal(model.defaultStrength, expected)
+      assert.deepEqual(model.strengths, allowOff ? ['high', 'off'] : ['high'])
+      assert.deepEqual(model.declaredStrengths, ['high', 'off'])
+      const before = sent.length
+      assert.equal((await request('/models/test', { modelId })).body.ok, true)
+      assert.equal((await request('/models/test', { modelId, capabilities: true, items: ['text'] })).body.ok, true)
+      assert.deepEqual(sent.slice(before).map(call => call.reasoningEffort), [expected, expected])
+    }
+    thinking = { strengths: ['none', 'off'], default_strength: 'none' }
+    await request('/refresh')
+    const unavailable = (await request('/models')).body.models[0]
+    assert.equal(unavailable.defaultStrength, null)
+    assert.deepEqual(unavailable.strengths, [])
+    assert.deepEqual(unavailable.declaredStrengths, ['off'])
+    assert.equal(unavailable.declaredDefaultStrength, 'off')
+  } finally {
+    thinking = { strengths: ['high', 'max'] }
+    await request('/refresh')
+    await request('/models/select', { enabledIds: previous.enabledModelIds ?? null, overrides: previous.modelOverrides ?? {} })
   }
 })
 

@@ -15,6 +15,7 @@ import { discoverModels, FALLBACK_MODELS, diffModels, normalizeModelBudget } fro
 import { errorMessage } from './errors.js'
 import { InputError } from './preferences.js'
 import { MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
+import { normalizeEffort, reasoningLevels } from './reasoning.js'
 
 type ModelInfo = {
   id: string
@@ -41,12 +42,16 @@ const contextLimit = (model) => Number.isSafeInteger(model?.context) && model.co
 
 /** Validate newly submitted selections against each known model's own limit. */
 export function validateContextOverrides(catalog, overrides: Record<string, ModelOverride>) {
-  for (const [id, override] of Object.entries(overrides)) {
+  const entries = Object.entries(overrides)
+  // A full enterprise selection can contain thousands of context overrides.
+  const models = entries.length > 1 && typeof catalog.models === 'function'
+    ? new Map<string, ModelInfo>(catalog.models().map(model => [model.id, model])) : undefined
+  for (const [id, override] of entries) {
     if (override.context === undefined) continue
     if (!Number.isSafeInteger(override.context) || override.context < MIN_CONTEXT_WINDOW || override.context > MAX_CONTEXT_WINDOW) {
       throw new InputError('上下文长度至少需要 128K，以满足宿主默认压缩预算')
     }
-    const model = catalog.find(id)
+    const model = models ? models.get(id) : catalog.find(id)
     const limit = contextLimit(model)
     if (limit !== undefined && override.context > limit) throw new InputError(`${model.name}：上下文长度不能超过模型上限 ${limit}`)
   }
@@ -66,7 +71,7 @@ export class Catalog {
   scope: string | null = null
   private generation = 0
   private disposed = false
-  private request: { revision: string; controller: AbortController } | null = null
+  private request: { revision: string; controller: AbortController; valid: () => boolean } | null = null
 
   constructor(options: { log?: (line: string) => void } = {}) {
     this.log = options.log ?? (() => {})
@@ -93,27 +98,31 @@ export class Catalog {
    * @returns {boolean} whether a usable catalog was loaded.
    */
   loadPersisted(path, scope: string | null = this.scope) {
-    if (this.disposed) return false
+    if (this.disposed || scope !== this.scope) return false
     try {
       const saved = JSON.parse(readFileSync(path, 'utf8'))
       // Unscoped legacy caches cannot establish another account's baseline.
       if (scope !== null && (saved.version !== 2 || saved.scope !== scope)) return false
       if (scope === null && saved.scope != null) return false
+      if (saved.version !== undefined && ![1, 2].includes(saved.version)) return false
+      if (saved.source !== undefined && !['gateway', 'cache'].includes(saved.source)) return false
       if (!Array.isArray(saved?.models)) return false
       const models = saved.models
       // Only accept a shape the rest of the plugin can actually use: a partial
       // file must not replace a working catalog with something unreadable.
       // A complete gateway roster can legitimately contain no enabled models.
       // Only an identified persisted document establishes that empty baseline.
-      if (models.length === 0 && (![1, 2].includes(saved.version) || !['gateway', 'cache'].includes(saved.source))) return false
+      if (models.length === 0 && (saved.version === undefined || saved.source === undefined)) return false
       if (saved.version === 2 && typeof saved.scope !== 'string') return false
       if (!models.every((model) => typeof model?.id === 'string' && model.id.trim() !== ''
         && typeof model.name === 'string' && model.name.trim() !== ''
-        && Object.hasOwn(model, 'context') && Object.hasOwn(model, 'maxOutput')
+        && Number.isSafeInteger(model.maxOutput) && model.maxOutput > 0
         && typeof model.supportsImages === 'boolean'
         && Array.isArray(model.strengths) && model.strengths.every((value) => typeof value === 'string'))) return false
-      // Older catalog files may contain the removed model congestion field.
-      const normalized = models.map(({ busyLevel: _busyLevel, ...model }) => normalizeModelBudget(model, FALLBACK_MODELS.find((entry) => entry.id === model.id)))
+      if (new Set(models.map(model => model.id)).size !== models.length) return false
+      // Cached entries lack provenance. An enterprise model sharing a builtin
+      // ID must never inherit that builtin's much larger context.
+      const normalized = models.map(({ busyLevel: _busyLevel, ...model }) => normalizeModelBudget(model))
       if (normalized.some((model) => model === undefined)) return false
       this.current = normalized as ModelInfo[]
       this.source = 'cache'
@@ -233,17 +242,16 @@ export class Catalog {
       : model.context
     const normalized = normalizeModelBudget({ ...model, context })
     if (!normalized) return undefined
+    const { strengths } = reasoningLevels({ strengths: model.strengths })
+    const preferred = normalizeEffort(override.defaultStrength)
     return {
       ...normalized,
+      strengths,
       supportsImages: typeof override.images === 'boolean' ? override.images : model.supportsImages,
       allowOff: typeof override.allowOff === 'boolean' ? override.allowOff : model.allowOff,
       // Only honour a level the model actually offers: a stale or hand-edited
       // preference must not become a request the upstream will reject.
-      defaultStrength:
-        typeof override.defaultStrength === 'string' &&
-        (model.strengths ?? []).includes(override.defaultStrength)
-          ? override.defaultStrength
-          : model.defaultStrength,
+      defaultStrength: preferred && strengths.includes(preferred) ? preferred : normalizeEffort(model.defaultStrength),
     }
   }
 
@@ -286,7 +294,8 @@ export class Catalog {
       if (id !== undefined) return id ?? raw
     }
 
-    const stripped = raw.split('·')[0].trim()
+    const separator = raw.lastIndexOf('·')
+    const stripped = separator < 0 ? raw : raw.slice(0, separator).trim()
     if (stripped !== '' && stripped !== raw) {
       for (const select of [(model: ModelInfo) => model.id, (model: ModelInfo) => model.name]) {
         const id = match(stripped, select)
@@ -308,16 +317,17 @@ export class Catalog {
    * @returns {Promise<{changed: boolean, source: string, error?: string}>} the outcome.
    */
   async refresh(client, options: { scope?: string; revision?: string; signal?: AbortSignal; isCurrent?: () => boolean } = {}): Promise<RefreshResult> {
-    if (this.disposed || options.signal?.aborted) return { changed: false, source: this.source, stale: true }
+    if (this.disposed || options.signal?.aborted || options.isCurrent?.() === false) return { changed: false, source: this.source, stale: true }
     if (options.scope !== undefined) this.activateScope(options.scope)
     const revision = options.revision ?? ''
-    if (this.pending && this.request?.revision === revision) return this.pending
+    if (this.pending && this.request?.revision === revision && this.request.valid()) return this.pending
     this.invalidate()
     const generation = this.generation
     const controller = new AbortController()
-    this.request = { revision, controller }
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
-    const pending = this.#refresh(client, { signal, valid: () => !this.disposed && !signal.aborted && generation === this.generation && options.isCurrent?.() !== false }).finally(() => {
+    const valid = () => !this.disposed && !signal.aborted && generation === this.generation && options.isCurrent?.() !== false
+    this.request = { revision, controller, valid }
+    const pending = this.#refresh(client, { signal, valid }).finally(() => {
       if (this.pending === pending) { this.pending = null; this.request = null }
     })
     this.pending = pending
@@ -341,9 +351,10 @@ export class Catalog {
     // A fallback result never replaces a live catalog: the static table is a
     // first-start courtesy, not a downgrade path.
     if (result.source === 'gateway') {
+      const known = result.capabilitiesComplete === false ? new Map(before.map(item => [item.id, item])) : undefined
       this.current = result.models.map(model => {
-        if (result.capabilitiesComplete !== false) return model
-        const previous = before.find(item => item.id === model.id)
+        if (!known || (result.invalidVariants && !result.invalidVariants.has(model.id))) return model
+        const previous = known.get(model.id)
         return previous ? { ...model, strengths: previous.strengths, defaultStrength: previous.defaultStrength, allowOff: previous.allowOff } : model
       })
       if (hadBaseline) {

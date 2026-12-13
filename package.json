@@ -54,7 +54,7 @@
     "@deepseek-ai/schemastery": "3.18.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0"
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
@@ -95,6 +95,7 @@
   "author": "Jensen0925",
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "semver": "^7.8.6",
     "tsx": "^4.23.15",
     "typescript": "^5.5.0",
     "vitest": "^4.1.11"

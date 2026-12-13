@@ -37,3 +37,15 @@ test('old small context preferences restore defaults while keeping all unrelated
   assert.deepEqual((portablePreferences(saved) as typeof expected).modelOverrides, validated.modelOverrides)
   assert.throws(() => validatePreferences({ modelOverrides: { small: { context: 32768 } } }), /128K/)
 })
+
+test('older context overrides are migrated independently in each saved model selection', () => {
+  const first = 'a'.repeat(64), second = 'b'.repeat(64)
+  const selection = { enabledModelIds: ['m'], modelOverrides: { m: { context: 65536, images: true } } }
+  const other = { enabledModelIds: null, modelOverrides: { m: { context: 262144 } } }
+  mkdirSync(dirname(PREFERENCES_PATH), { recursive: true })
+  writeFileSync(PREFERENCES_PATH, JSON.stringify({ modelSelectionScopes: { [first]: selection, [second]: other } }))
+  assert.deepEqual(readPreferences().modelSelectionScopes, {
+    [first]: { enabledModelIds: ['m'], modelOverrides: { m: { images: true } } },
+    [second]: other,
+  })
+})

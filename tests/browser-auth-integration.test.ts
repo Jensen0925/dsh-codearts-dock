@@ -696,7 +696,11 @@ test('concurrent near-expiry resolutions rotate once and retain account identity
     ...stored.browserAuth!,
   }, { id: stored.id })
   const exchangesBefore = tokenExchanges
+  const checked = request('/accounts/check', { id: stored.id })
   const results = await Promise.all(Array.from({ length: 6 }, () => resolveBrowserAccount(stored)))
+  const check = await checked
+  assert.equal(check.body.account.credit.remain, 950, 'an inspection accepts the browser renewal it waited for')
+  assert.equal(check.body.account.stale, undefined)
   assert.equal(tokenExchanges, exchangesBefore + 1, 'six callers share one refresh token exchange')
   for (const resolved of results) {
     assert.equal(resolved.id, previousId)

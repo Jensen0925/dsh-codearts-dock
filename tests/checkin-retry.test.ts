@@ -580,3 +580,233 @@ test('eligibility is rechecked before POST, including AUTO_GRANT changes', async
   assert.equal(posts, 0)
   assert.equal(stored('eligibility-change').retryable, false)
 })
+
+test('a past-due claim waits for its own list retry without delaying other accounts', async () => {
+  const gateway = fake({ outcomes: [network(), network()] })
+  await checkin.claimDaily(gateway.client, { accountId: 'blocked', now: clock })
+  await checkin.claimDaily(gateway.client, { accountId: 'other', now: later(30_000) })
+  const list = { getJson: async () => { throw network() } }
+  const next = (ms: number, accountIds?: string[]) => checkin.nextCheckinRetryAt({ accountIds, now: later(ms), dailyOnly: true })
+  await checkin.claimDaily(list, { accountId: 'blocked', now: later(60_000) })
+  assert.equal(next(60_001), later(90_000).getTime())
+  assert.equal(next(60_001, ['blocked']), later(120_000).getTime())
+  await checkin.claimDaily(list, { accountId: 'blocked', now: later(120_000) })
+  assert.equal(next(120_001, ['blocked']), later(420_000).getTime())
+  await checkin.claimDaily(list, { accountId: 'blocked', now: later(420_000) })
+  assert.equal(next(420_001, ['blocked']), null, 'an exhausted preflight cannot be scheduled by its blocked claim')
+  assert.equal(stored('blocked').attemptCount, 1)
+})
+
+test('a terminal list failure stops a pending claim from repeatedly waking the scheduler', async () => {
+  const gateway = fake({ outcomes: [network()] })
+  await checkin.claimDaily(gateway.client, { accountId: 'denied', now: clock })
+  gateway.client.getJson = async () => { throw Object.assign(new Error('denied'), { status: 403 }) }
+  const result = await checkin.claimDaily(gateway.client, { accountId: 'denied', now: later(60_000) })
+  assert.equal(result.retryState, 'skipped')
+  assert.equal(checkin.nextCheckinRetryAt({ now: later(60_001) }), null)
+  assert.equal(stored('denied').attemptCount, 1)
+})
+
+test('a list response clearing an earlier failure preserves a newer failure', async () => {
+  const accountId = 'overlapping-preflight'
+  await checkin.recordCheckinReadFailure(accountId, network(), { now: clock })
+  const client = { getJson: async () => {
+    await checkin.recordCheckinReadFailure(accountId, network(), { now: later(60_001) })
+    return []
+  } }
+  await checkin.claimDaily(client, { accountId, now: later(60_000) })
+  assert.equal(checkin.readCheckinState().readFailures[accountId].attemptCount, 2)
+})
+
+test.each([true, false])('an initial list read crossing midnight does not affect the next day (success=%s)', async success => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T23:59:59.999+08:00'))
+  const gateway = fake()
+  const read = gateway.client.getJson
+  gateway.client.getJson = async () => {
+    vi.setSystemTime(Date.now() + 1)
+    if (!success) throw network()
+    return read()
+  }
+  const accountId = 'initial-midnight'
+  const result = await checkin.claimDaily(gateway.client, { accountId })
+  assert.equal(result.claimed, false)
+  assert.deepEqual(gateway.calls.posts, [])
+  assert.equal(checkin.readCheckinState().readFailures[accountId], undefined)
+  assert.equal(checkin.readCheckinState().accounts[accountId], undefined)
+})
+
+test('a final eligibility read that crosses Beijing midnight never spends a new-day claim on an old reservation', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T23:59:59.999+08:00'))
+  const gateway = fake({ items: [benefit(), benefit(40)], keepClaimable: true })
+  const read = gateway.client.getJson
+  gateway.client.getJson = async () => {
+    if (gateway.calls.reads === 1) vi.setSystemTime(Date.now() + 1)
+    return read()
+  }
+  const accountId = 'midnight'
+  const result = await checkin.claimDaily(gateway.client, { accountId })
+  assert.equal(result.campaigns[0].cancelled, true)
+  assert.equal(result.nextRetryAt, null)
+  assert.deepEqual(gateway.calls.posts, [])
+  assert.equal(checkin.readCheckinState().accounts[accountId], undefined)
+  await checkin.claimDaily(gateway.client, { accountId })
+  assert.deepEqual(gateway.calls.posts, [34, 40])
+  assert.equal(stored(accountId).day, '2027-01-01')
+  assert.equal(stored(accountId).attemptCount, 1)
+})
+
+test('claims use the same clock for the reservation, expiry check and idempotency key', async () => {
+  const gateway = fake({ items: [benefit(34, { expireAt: later(1).toISOString() })] })
+  const post = gateway.client.postJson
+  let key = ''
+  gateway.client.postJson = async (path, body) => { key = body.idempotentKey; return post(path, body) }
+  const result = await checkin.claimDaily(gateway.client, { accountId: 'fixed-clock', now: clock })
+  assert.equal(result.claimed, true)
+  assert.equal(key, 'codearts-claim-34-' + stored('fixed-clock').day)
+})
+
+test('rewards use the latest known amount, including zero, when the final list changes', async () => {
+  const gateway = fake()
+  const read = gateway.client.getJson
+  gateway.client.getJson = async () => {
+    if (gateway.calls.reads === 1) gateway.items[0].pendingTotalAmount = 0
+    return read()
+  }
+  const result = await checkin.claimDaily(gateway.client, { accountId: 'updated', now: clock })
+  assert.equal(result.claimed, true)
+  assert.equal(result.amount, 0)
+  assert.equal(stored('updated').amount, 0)
+})
+
+test('repeated rows with the same decimal campaign ID count one reward and produce one claim', async () => {
+  const gateway = fake({ items: [benefit(), benefit(34, { campaignId: '34' })] })
+  const view = await checkin.readCheckin(gateway.client, { now: clock })
+  assert.equal(view.amount, 100)
+  assert.equal(view.campaigns.length, 1)
+  const result = await checkin.claimDaily(gateway.client, { accountId: 'duplicate', now: clock })
+  assert.equal(result.campaigns.length, 1)
+  assert.deepEqual(gateway.calls.posts, [34])
+})
+
+test('contradictory duplicate rows cannot authorize a claim in either order', async () => {
+  const items = [benefit(), benefit(34, { claimable: false })]
+  for (const rows of [items, [...items].reverse()]) {
+    const gateway = fake({ items: rows })
+    const view = await checkin.readCheckin(gateway.client, { now: clock })
+    assert.equal(view.claimable, false)
+    assert.ok('reason' in view)
+    assert.match(view.reason, /信息不一致/)
+    assert.equal((await claimBenefit(gateway.client, 34)).ok, false)
+    assert.deepEqual(gateway.calls.posts, [])
+  }
+})
+
+test('alternate numeric notations cannot silently select a different campaign', async () => {
+  for (const campaignId of ['0x22', '34.0', '34e0', '+34']) {
+    const gateway = fake({ items: [benefit(34, { campaignId })] })
+    assert.equal((await claimBenefit(gateway.client, 34)).ok, false)
+    assert.deepEqual(gateway.calls.posts, [])
+  }
+})
+
+test('a confirmed daily reward supersedes stale claimability and a local cooldown', async () => {
+  const gateway = fake({ outcomes: [network()] })
+  const accountId = 'confirmed'
+  await checkin.claimDaily(gateway.client, { accountId, now: clock })
+  gateway.items[0].status = 'CONFIRMED'
+  const view = await checkin.readCheckin(gateway.client, { accountId, now: later(1) })
+  assert.equal(view.claimedToday, true)
+  assert.equal(view.campaigns[0].retryState, 'claimed')
+  assert.equal(view.campaigns[0].lastError, null)
+  assert.equal(view.retryable, false)
+  assert.equal(view.nextRetryAt, null)
+  await checkin.claimDaily(gateway.client, { accountId, now: later(60_000) })
+  assert.equal((await claimBenefit(gateway.client, 34)).ok, false)
+  assert.deepEqual(gateway.calls.posts, [34])
+  assert.equal(checkin.nextCheckinRetryAt({ now: later(60_001) }), null)
+})
+
+test('batch skips unavailable and already claimed accounts without counting them as failures', async () => {
+  const already = fake({ outcomes: [{ code: 'ALREADY_CLAIMED', message: '已经领取' }] })
+  const empty = fake({ items: [] })
+  const targets = [{ id: 'already', client: already.client }, { id: 'nothing', client: empty.client }]
+  for (const now of [clock, later(1)]) {
+    const result = await checkin.claimAllDaily({ targets, now })
+    assert.deepEqual(result, { attempted: 2, claimed: 0, skipped: 2, failures: [] })
+  }
+  assert.deepEqual(already.calls.posts, [34])
+})
+
+test('malformed claim replies do not credit a reward before confirmation', async () => {
+  for (const [index, reply] of [null, false, 0, '', [], {}].entries()) {
+    const gateway = fake({ outcomes: [reply] })
+    const result = await checkin.claimDaily(gateway.client, { accountId: 'malformed-' + index, now: clock })
+    assert.equal(result.claimed, false)
+    assert.equal(result.amount, 0)
+    assert.equal(result.campaigns[0].retryState, 'cooling')
+  }
+})
+
+test.each([1, 2])('an offer that changes to a student reward at read %i stops automatic retries but keeps manual eligibility', async changeAt => {
+  const accountId = 'student'
+  const gateway = fake({ outcomes: [network()] })
+  await checkin.claimDaily(gateway.client, { accountId, now: clock, dailyOnly: true })
+  const read = gateway.client.getJson
+  let count = 0
+  gateway.client.getJson = async () => {
+    if (++count === changeAt) gateway.items[0].type = 'STUDENT_CERTIFIED'
+    return read()
+  }
+  const now = later(60_000)
+  const stopped = await checkin.claimDaily(gateway.client, { accountId, now, dailyOnly: true })
+  assert.equal(stopped.claimed, false)
+  assert.deepEqual(gateway.calls.posts, [34])
+  assert.equal(stored(accountId).attemptCount, 1)
+  assert.equal(checkin.nextCheckinRetryAt({ dailyOnly: true, now }), null)
+  const result = await checkin.claimDaily(gateway.client, { accountId, now })
+  assert.equal(result.claimed, true)
+  assert.equal(result.campaigns[0].attemptCount, 2)
+})
+
+test('explicit business failures on welfare list and claim endpoints cannot be treated as successful replies', async () => {
+  for (const [index, failure] of [
+    { success: false }, { error: { message: 'rejected' } }, { code: 0, error_code: 'DENIED' },
+    { data: { ok: false } }, { data: { error: 'refused' } }, { code: 200, status: 'FAILED' },
+  ].entries()) {
+    const deniedList = fake()
+    deniedList.client.getJson = async () => ({ items: [benefit()], ...failure }) as any
+    const read = await checkin.claimDaily(deniedList.client, { accountId: 'denied-list-' + index, now: clock })
+    assert.equal(read.readFailure, true)
+    assert.deepEqual(deniedList.calls.posts, [])
+    const deniedClaim = fake({ outcomes: [failure] })
+    const result = await checkin.claimDaily(deniedClaim.client, { accountId: 'denied-claim-' + index, now: clock })
+    assert.equal(result.claimed, false)
+    assert.equal(result.amount, 0)
+    assert.equal(result.campaigns[0].retryState, 'skipped')
+  }
+})
+
+test('a read-only inspection cannot present a campaign as claimable while a list cooldown is active', async () => {
+  const accountId = 'list-display'
+  await checkin.recordCheckinReadFailure(accountId, network(), { now: clock })
+  const { client } = fake()
+  const blocked = await checkin.readCheckin(client, { accountId, now: later(1) })
+  assert.equal(blocked.claimable, false)
+  assert.equal(blocked.amount, 0)
+  assert.equal(blocked.nextRetryAt, later(60_000).getTime())
+  assert.equal(blocked.campaigns[0].retryState, 'cooling')
+  assert.match(blocked.campaigns[0].reason, /福利列表读取/)
+  assert.equal((await checkin.readCheckin(client, { accountId, now: later(60_000) })).claimable, true)
+})
+
+test('today summary honors fresh web claims and new, unattempted offers', async () => {
+  const { client, items } = fake()
+  await checkin.claimDaily(client, { accountId: 'partial', now: clock })
+  const signed = await checkin.readCheckin(client, { accountId: 'web', now: clock })
+  items.push(benefit(40))
+  const partial = await checkin.readCheckin(client, { accountId: 'partial', now: clock })
+  assert.equal(checkin.todaySummary([{ id: 'web', label: 'Web', state: signed }], clock).done, 1)
+  assert.equal(checkin.todaySummary([{ id: 'partial', label: 'Partial', checkin: partial }], clock).done, 0)
+})

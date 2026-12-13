@@ -21,6 +21,7 @@ import { GatewayError, MadaoClient } from './gateway.js'
 import { parseIdentity } from './account.js'
 import { resolveModelPromo } from './promo.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
+import { reasoningLevels } from './reasoning.js'
 import { PROVIDER_ID, PROVIDER_NAME } from './identity.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, providerRetryCode } from './provider-errors.js'
 export { PROVIDER_ID, PROVIDER_NAME } from './identity.js'
@@ -30,6 +31,14 @@ const supportsHostContext = (model) => !model || !(model.context > 0) || model.c
 const MAX_COMPLETION_BYTES = 16 * 1024 * 1024
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 const MAX_TOOL_CALLS = 256
+
+/** Keep the stored geometry. Harness 0.3 splits the old byte target into hard and preferred limits. */
+function imageTarget(image, remaining = MAX_ATTACHMENT_BYTES, legacy = false) {
+  const bytes = Number.isSafeInteger(image.bytes) && image.bytes > 0 ? Math.min(image.bytes, remaining) : remaining
+  return legacy
+    ? { width: image.width, height: image.height, maxBytes: bytes }
+    : { width: image.width, height: image.height, maxImageBytes: bytes, imageTargetBytes: bytes }
+}
 
 function parseToolArguments(value) {
   try {
@@ -105,9 +114,9 @@ function assertHostContext(model) {
  * so the plugin still runs outside the Host. The two are interchangeable because
  * every method the fallback defines is the same default the Host's base defines.
  */
-let LlmAdapter
+let LlmAdapter, offloadedImageText
 try {
-  ;({ LlmAdapter } = await import('@deepseek-ai/dsh-llm'))
+  ;({ LlmAdapter, offloadedImageText } = await import('@deepseek-ai/dsh-llm'))
 } catch {
   /**
    * The Host base class's defaults, restated.
@@ -124,9 +133,6 @@ try {
     }
     imageRequestPricing() {
       return undefined
-    }
-    imageRequestTarget() {
-      return { width: 0, height: 0, maxBytes: 0 }
     }
     listModels() {
       return []
@@ -228,8 +234,9 @@ class CodeArtsAdapter extends LlmAdapter {
   /**
    * The target image geometry for this provider.
    */
-  imageRequestTarget() {
-    return { width: 0, height: 0, maxBytes: 0 }
+  imageRequestTarget(provider, model, image) {
+    const base = super.imageRequestTarget?.(provider, model, image)
+    return imageTarget(image, MAX_ATTACHMENT_BYTES, base != null && Object.hasOwn(base, 'maxBytes'))
   }
 
   /**
@@ -279,13 +286,14 @@ class CodeArtsAdapter extends LlmAdapter {
       return { provider, id: modelId, name: modelId }
     }
     assertHostContext(model)
+    const reasoning = reasoningInfo(model)
     return {
       ...this.#modelInfo(provider, model),
       // The Host validates the requested route identity, including aliases.
       id: modelId,
       context: model.context > 0 ? { contextWindow: model.context } : undefined,
       defaultMaxTokens: model.maxOutput,
-      ...(this.#reasoningInfo(model) ? { reasoning: this.#reasoningInfo(model) } : {}),
+      ...(reasoning ? { reasoning } : {}),
     }
   }
 
@@ -331,13 +339,16 @@ class CodeArtsAdapter extends LlmAdapter {
     while (true) {
       const client = await this.#client(resolved)
       let failure
-      let failureChunk
+      let finishChunk
       let emitted = false
       for await (const chunk of this.#streamAttempt(options, client, error => { failure = error })) {
-        if (chunk.type === 'finish' && chunk.reason?.kind === 'error') failureChunk = chunk
+        // Let the attempt's finally release the session before the Host stops
+        // pulling at the terminal chunk.
+        if (chunk.type === 'finish') finishChunk = chunk
         else { emitted = true; yield chunk }
       }
-      if (!failureChunk) return
+      if (!finishChunk) return
+      if (finishChunk.reason?.kind !== 'error') { yield finishChunk; return }
       if (failure && !emitted && !options.signal?.aborted) {
         let next
         let cancelled = false
@@ -352,7 +363,7 @@ class CodeArtsAdapter extends LlmAdapter {
         if (next) { resolved = next; continue }
       } else if (failure) binding?.recordFailure(failure)
       if (failure?.name !== 'AbortError' && !options.signal?.aborted) this.#reportError(failure)
-      yield failureChunk
+      yield finishChunk
       return
     }
   }
@@ -363,21 +374,17 @@ class CodeArtsAdapter extends LlmAdapter {
     assertHostContext(model)
 
     /** @type {number} */ let nextIndex = 0
-    /** Open text block index, or undefined when none is open. */
-    let textIndex
-    /** Open reasoning block index. */
-    let reasoningIndex
+    // Only contiguous deltas belong to the same text or reasoning block.
+    let contentBlock
+    let sawText = false
+    let sawReasoning = false
     /** Open tool-call blocks, keyed by the upstream call index. */
     const toolBlocks = new Map()
     /** Upstream calls seen, including index/id-only prefix fragments. */
     const seenToolCalls = new Set()
     /** Tool-call ids by upstream index, so later argument frames match. */
     const toolIds = new Map()
-    // The Host assembler treats a `block-end` block as authoritative: it
-    // REPLACES whatever the deltas accumulated. So each close must echo the
-    // content this adapter streamed, or the block ends up empty.
-    let textContent = ''
-    let reasoningContent = ''
+    const toolIndexes = new Map()
     /** Accumulated arguments and names, keyed by upstream call index. */
     const toolArgs = new Map()
     const toolNames = new Map()
@@ -388,19 +395,16 @@ class CodeArtsAdapter extends LlmAdapter {
     /** Release only this stream's share of the client's session. */
     let releaseSession
 
+    // The assembler replaces deltas with the authoritative block at close.
+    const closeContent = function* () {
+      if (!contentBlock) return
+      const { index, type, text } = contentBlock
+      contentBlock = undefined
+      yield { type: 'block-end', index, block: { type, text } }
+    }
+
     const closeAll = function* () {
-      if (textIndex !== undefined) {
-        yield { type: 'block-end', index: textIndex, block: { type: 'text', text: textContent } }
-        textIndex = undefined
-      }
-      if (reasoningIndex !== undefined) {
-        yield {
-          type: 'block-end',
-          index: reasoningIndex,
-          block: { type: 'reasoning', text: reasoningContent },
-        }
-        reasoningIndex = undefined
-      }
+      yield* closeContent()
       for (const [callIndex, blockIndex] of toolBlocks) {
         const name = toolNames.get(callIndex)
         const args = toolArgs.get(callIndex)
@@ -424,7 +428,14 @@ class CodeArtsAdapter extends LlmAdapter {
       const attachments = typeof this.deps.attachments === 'function'
         ? this.deps.attachments()
         : this.deps.attachments
-      const messages = await toGatewayMessages(options, attachments)
+      const reasoning = reasoningInfo(model)
+      const reasoningEffort = options.reasoningEffort === 'none' ? 'off' : options.reasoningEffort ?? reasoning?.defaultEffort
+      if (model && reasoningEffort != null && !reasoning?.efforts.some(effort => effort.id === reasoningEffort)) {
+        throw new GatewayError('当前模型不支持所选的推理强度，请重新选择', { status: 422, code: 'INVALID_REQUEST' })
+      }
+      const target = this.imageRequestTarget(PROVIDER_ID, modelId, { width: 0, height: 0, bytes: 0 })
+      const legacyImageTarget = Object.hasOwn(target, 'maxBytes')
+      const messages = await toGatewayMessages(options, attachments, legacyImageTarget)
       options.signal?.throwIfAborted()
       const request = {
         // Never the display string: the gateway answers a `name · ratio` value
@@ -438,7 +449,7 @@ class CodeArtsAdapter extends LlmAdapter {
         ...(options.tools && options.tools.length > 0
           ? { tools: options.tools.map(toGatewayTool) }
           : {}),
-        ...(options.reasoningEffort ? { reasoningEffort: String(options.reasoningEffort) } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         signal: options.signal,
       }
 
@@ -457,35 +468,36 @@ class CodeArtsAdapter extends LlmAdapter {
         completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
         if (completionBytes > MAX_COMPLETION_BYTES) throw new GatewayError('码道回复超过总大小限制', { code: 'INVALID_RESPONSE' })
 
-        if (event.reasoning) {
-          if (reasoningIndex === undefined) {
-            reasoningIndex = nextIndex++
-            yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+        for (const type of ['reasoning', 'text']) {
+          const text = event[type]
+          if (!text) continue
+          if (contentBlock?.type !== type) {
+            yield* closeContent()
+            options.signal?.throwIfAborted()
+            contentBlock = { index: nextIndex++, type, text: '' }
+            yield { type: 'block-start', index: contentBlock.index, blockType: type }
           }
-          reasoningContent += event.reasoning
-          yield { type: 'reasoning-delta', index: reasoningIndex, text: event.reasoning }
-        }
-
-        if (event.text) {
-          if (textIndex === undefined) {
-            textIndex = nextIndex++
-            textContent = ''
-            yield { type: 'block-start', index: textIndex, blockType: 'text' }
-          }
-          textContent += event.text
-          yield { type: 'text-delta', index: textIndex, text: event.text }
+          options.signal?.throwIfAborted()
+          if (type === 'text') sawText = true
+          else sawReasoning = true
+          contentBlock.text += text
+          yield { type: `${type}-delta`, index: contentBlock.index, text }
         }
 
         if (event.toolCalls?.length) {
           sawToolCall = true
           for (const [position, delta] of event.toolCalls.entries()) {
+            options.signal?.throwIfAborted()
             if (!delta || typeof delta !== 'object' || Array.isArray(delta) ||
               (delta.index !== undefined && (!Number.isSafeInteger(delta.index) || delta.index < 0))) {
               throw new GatewayError('码道返回了无效的工具调用索引', { code: 'INVALID_RESPONSE' })
             }
+            if (delta.id != null && delta.id !== '' && (typeof delta.id !== 'string' || delta.id.trim() === '')) {
+              throw new GatewayError('码道返回了无效的工具调用标识', { code: 'INVALID_RESPONSE' })
+            }
             let callIndex = delta.index
             if (callIndex === undefined && delta.id) {
-              callIndex = [...toolIds].find(([, id]) => id === delta.id)?.[0]
+              callIndex = toolIndexes.get(delta.id)
               if (callIndex === undefined) {
                 callIndex = position
                 while (seenToolCalls.has(callIndex)) callIndex++
@@ -499,11 +511,15 @@ class CodeArtsAdapter extends LlmAdapter {
             }
             if (!seenToolCalls.has(callIndex) && seenToolCalls.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
             seenToolCalls.add(callIndex)
+            const previousId = toolIds.get(callIndex)
+            if (delta.id && previousId && previousId !== delta.id) throw new GatewayError('码道工具调用索引对应了多个标识', { code: 'INVALID_RESPONSE' })
+            const id = delta.id || previousId || `tool-${callIndex}`
+            if (toolIndexes.has(id) && toolIndexes.get(id) !== callIndex) throw new GatewayError('码道工具调用标识对应了多个索引', { code: 'INVALID_RESPONSE' })
             if (delta.id) {
-              const previousId = toolIds.get(callIndex)
-              if (previousId && previousId !== delta.id) throw new GatewayError('码道工具调用索引对应了多个标识', { code: 'INVALID_RESPONSE' })
+              if (!previousId && toolIndexes.get(`tool-${callIndex}`) === callIndex) toolIndexes.delete(`tool-${callIndex}`)
               toolIds.set(callIndex, delta.id)
             }
+            toolIndexes.set(id, callIndex)
 
             const fn = delta.function
             if (fn !== undefined && (!fn || typeof fn !== 'object' || Array.isArray(fn))) {
@@ -514,7 +530,6 @@ class CodeArtsAdapter extends LlmAdapter {
               throw new GatewayError('码道工具调用名称或参数增量无效', { code: 'INVALID_RESPONSE' })
             }
 
-            const id = toolIds.get(callIndex) ?? `tool-${callIndex}`
             const nameDelta = fn?.name ?? ''
             const argumentsDelta = fn?.arguments ?? ''
             // Some providers send an index/id-only prefix frame. Keep its
@@ -526,18 +541,11 @@ class CodeArtsAdapter extends LlmAdapter {
               if (toolBlocks.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
               blockIndex = nextIndex++
               toolBlocks.set(callIndex, blockIndex)
-              // Close a pending text block first: a tool call terminates the
-              // assistant's visible text for that turn.
-              if (textIndex !== undefined) {
-                yield {
-                  type: 'block-end',
-                  index: textIndex,
-                  block: { type: 'text', text: textContent },
-                }
-                textIndex = undefined
-              }
+              yield* closeContent()
+              options.signal?.throwIfAborted()
               yield { type: 'block-start', index: blockIndex, blockType: 'tool-call' }
             }
+            options.signal?.throwIfAborted()
             if (nameDelta) toolNames.set(callIndex, (toolNames.get(callIndex) ?? '') + nameDelta)
             if (argumentsDelta) toolArgs.set(callIndex, (toolArgs.get(callIndex) ?? '') + argumentsDelta)
             if (nameDelta || argumentsDelta) {
@@ -553,6 +561,7 @@ class CodeArtsAdapter extends LlmAdapter {
           }
         }
 
+        options.signal?.throwIfAborted()
         if (event.usage) {
           yield {
             type: 'usage',
@@ -574,9 +583,6 @@ class CodeArtsAdapter extends LlmAdapter {
         // discard the token counts, so the reason is recorded and the finish
         // chunk is emitted once the stream is actually over.
         if (event.finish) {
-          if (['tool_calls', 'function_call'].includes(event.finish) && !sawToolCall) {
-            throw new GatewayError('码道声明了工具调用完成，但未返回工具调用', { code: 'INVALID_RESPONSE' })
-          }
           pendingFinish = mapFinishReason(event.finish, sawToolCall)
         }
 
@@ -601,8 +607,8 @@ class CodeArtsAdapter extends LlmAdapter {
       // Reasoning alone does not establish why visible output is absent. Keep
       // diagnostics out of assistant text and preserve the provider's content.
       if (
-        textContent === '' &&
-        reasoningContent !== '' &&
+        !sawText &&
+        sawReasoning &&
         !sawToolCall &&
         (pendingFinish === undefined || pendingFinish.kind === 'stop')
       ) {
@@ -611,6 +617,7 @@ class CodeArtsAdapter extends LlmAdapter {
 
       // Settle: close open blocks, then finish with whatever reason arrived.
       yield* closeAll()
+      options.signal?.throwIfAborted()
       yield {
         type: 'finish',
         reason: pendingFinish ?? (sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }),
@@ -693,27 +700,22 @@ class CodeArtsAdapter extends LlmAdapter {
     }
   }
 
-  /** Build the Host reasoning descriptor for a model that declares levels. */
-  #reasoningInfo(model) {
-    if (!model.strengths || model.strengths.length === 0) return undefined
-    const levels = new Set(model.strengths)
-    // `allowOff` is the user's answer to "should this model offer a 'no thinking'
-    // level". Undefined keeps the upstream answer; false withholds it, because a
-    // model that refuses `off` fails the whole request for anyone who picks it.
-    const offerOff = model.allowOff !== false
-    return {
-      efforts: HOST_EFFORT_ORDER.filter(
-        (level) => (level === 'off' ? offerOff : levels.has(level)),
-      ).map(
-        (level) => ({
-          id: level,
-          name: REASONING_LABELS[level] ?? level,
-        }),
-      ),
-      defaultEffort: model.defaultStrength && levels.has(model.defaultStrength)
-        ? model.defaultStrength
-        : [...levels][0],
-    }
+}
+
+/** The Host requires a nonempty effort list containing the advertised default. */
+export function reasoningInfo(model) {
+  if (!model) return undefined
+  const { strengths, defaultStrength: defaultEffort } = reasoningLevels(model)
+  if (!strengths.length) return undefined
+  const levels = new Set(strengths)
+  if (model.allowOff !== false) levels.add('off')
+  const ids = [
+    ...HOST_EFFORT_ORDER.filter(id => levels.has(id)),
+    ...[...levels].filter(id => !HOST_EFFORT_ORDER.includes(id)),
+  ]
+  return {
+    efforts: ids.map(id => ({ id, name: Object.hasOwn(REASONING_LABELS, id) ? REASONING_LABELS[id] : id })),
+    defaultEffort,
   }
 }
 
@@ -744,7 +746,7 @@ const REASONING_LABELS = {
  * @param {any} [attachments] the Host attachment service, when mounted.
  * @returns {Promise<Array<object>>} gateway messages.
  */
-async function toGatewayMessages(options, attachments) {
+async function toGatewayMessages(options, attachments, legacyImageTarget = false) {
   /** @type {Array<object>} */
   const messages = []
   const attachmentBudget = { bytes: 0 }
@@ -763,7 +765,7 @@ async function toGatewayMessages(options, attachments) {
         break
 
       case 'user': {
-        const content = await toGatewayContent(message.content, attachments, options.signal, attachmentBudget)
+        const content = await toGatewayContent(message.content, attachments, options.signal, attachmentBudget, legacyImageTarget)
         if (content !== '') messages.push({ role: 'user', content })
         break
       }
@@ -827,7 +829,7 @@ function flattenText(content) {
  * @param {AbortSignal} [signal] cancellation.
  * @returns {Promise<string|Array<object>>} gateway content.
  */
-async function toGatewayContent(content, attachments, signal, attachmentBudget) {
+async function toGatewayContent(content, attachments, signal, attachmentBudget, legacyImageTarget) {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
 
@@ -835,10 +837,14 @@ async function toGatewayContent(content, attachments, signal, attachmentBudget) 
   for (const block of content) {
     if (block?.type === 'text' && typeof block.text === 'string') {
       parts.push({ type: 'text', text: block.text })
-    } else if (block?.type === 'image' && block.attachment) {
+    } else if (block?.type === 'image') {
+      if (block.offloaded === true && block.attachment) {
+        parts.push({ type: 'text', text: offloadedImageText?.(block.attachment) ?? '（为满足请求大小限制，已省略此图片。）' })
+        continue
+      }
       // A durable image block carries a reference; the bytes come from the
       // attachment service as a data URL the gateway understands.
-      const encoded = await encodeImage(block.attachment, attachments, signal, attachmentBudget)
+      const encoded = block.attachment && await encodeImage(block.attachment, attachments, signal, attachmentBudget, legacyImageTarget)
       if (encoded) parts.push({ type: 'image_url', image_url: { url: encoded } })
       else parts.push({ type: 'text', text: '（图片附件无法读取，请重新上传。）' })
     }
@@ -859,17 +865,20 @@ async function toGatewayContent(content, attachments, signal, attachmentBudget) 
  * question was never sent with one.
  *
  * @param {any} ref the image attachment reference.
- * @param {any} attachments the Host attachment service.
+ * @param {any} source the Host attachment service or its lazy getter.
  * @param {AbortSignal} [signal] cancellation.
  * @returns {Promise<string|null>} the data URL, or null when unreadable.
  */
-async function encodeImage(ref, attachments, signal, attachmentBudget) {
+async function encodeImage(ref, source, signal, attachmentBudget, legacyImageTarget) {
   try {
     signal?.throwIfAborted()
     const remaining = MAX_ATTACHMENT_BYTES - attachmentBudget.bytes
-    if (Number.isFinite(ref.bytes) && ref.bytes > remaining) throw new GatewayError('图片附件总大小超过限制', { status: 413, code: 'INVALID_REQUEST' })
+    if (remaining <= 0 || (Number.isFinite(ref.bytes) && ref.bytes > remaining)) throw new GatewayError('图片附件总大小超过限制', { status: 413, code: 'INVALID_REQUEST' })
+    // The plugin resolves the optional service lazily from the active Host context.
+    const attachments = typeof source === 'function' ? source() : source
     const encode = (data, mediaType) => {
       const bytes = Buffer.from(data)
+      if (!bytes.byteLength || typeof mediaType !== 'string' || !/^image\/\S+$/i.test(mediaType)) return null
       attachmentBudget.bytes += bytes.byteLength
       if (attachmentBudget.bytes > MAX_ATTACHMENT_BYTES) throw new GatewayError('图片附件总大小超过限制', { status: 413, code: 'INVALID_REQUEST' })
       return `data:${mediaType};base64,${bytes.toString('base64')}`
@@ -877,17 +886,12 @@ async function encodeImage(ref, attachments, signal, attachmentBudget) {
     if (typeof attachments?.readImageRequest === 'function') {
       // Ask for the image at its stored size: the gateway does its own
       // resizing, and a second downscale here would only lose detail.
-      const budget = Math.min(ref.bytes > 0 ? ref.bytes : remaining, remaining)
-      const read = await waitWithSignal(attachments.readImageRequest(
-        ref,
-        { width: ref.width, height: ref.height, maxImageBytes: budget, imageTargetBytes: budget },
-        signal,
-      ), signal)
-      return encode(read.data, read.mediaType)
+      const read = await waitWithSignal(attachments.readImageRequest(ref, imageTarget(ref, remaining, legacyImageTarget), signal), signal)
+      return encode(read.data, read.mediaType ?? ref.mediaType)
     }
     if (typeof attachments?.readImage === 'function') {
       const read = await waitWithSignal(attachments.readImage(ref, signal), signal)
-      return encode(read.data, ref.mediaType)
+      return encode(read.data, read.mediaType ?? ref.mediaType)
     }
   } catch (error) {
     signal?.throwIfAborted()
@@ -922,9 +926,14 @@ function toGatewayTool(tool) {
 function mapFinishReason(finish, sawToolCall) {
   switch (finish) {
     case 'tool_calls':
+    case 'tool-calls':
     case 'function_call':
+      if (!sawToolCall) throw new GatewayError('码道声明了工具调用完成，但未返回工具调用', { code: 'INVALID_RESPONSE' })
       return { kind: 'tool-calls' }
+    case 'error':
+      throw new GatewayError('码道上游报告对话失败', { code: 'INVALID_RESPONSE' })
     case 'length':
+    case 'max-tokens':
     case 'max_tokens':
       return { kind: 'max-tokens' }
     case 'content_filter':

@@ -1,7 +1,7 @@
 /** Lifecycle/HTTP integration for controlled daily check-in retries. All gateways are mocked. */
 import assert from 'node:assert/strict'
 import { afterAll, beforeEach, test, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as immediate } from 'node:timers'
@@ -67,14 +67,16 @@ async function fixture(options: { oneoff?: boolean; failClaims?: number; failRea
   const effect = (fn: () => any) => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup); return () => {} }
   vi.useFakeTimers()
   vi.setSystemTime(options.now ?? clock())
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  const scheduled = (delay: number) => timers.mock.calls.some(([, timeout]) => timeout === delay)
   apply({ effect, get: () => undefined, emit() {}, inject: (_: any, cb: any) => cb({ effect, webServer: { register: (route: any) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } } }) }, { registerProvider: false, dailyCheckinEnabled: options.enabled ?? true, refreshIntervalMs: 86_400_000 })
   let cleaned = false
-  const cleanup = async () => { if (cleaned) return; cleaned = true; for (const fn of cleanups.reverse()) await fn(); await turn() }
+  const cleanup = async () => { if (cleaned) return; cleaned = true; timers.mockRestore(); for (const fn of cleanups.reverse()) await fn(); await turn() }
   const request = (path: string, body: unknown = {}, method = 'POST') => new Promise<any>(resolve => {
     const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { method, url: '/plugins/dsh-codearts-dock' + path, headers: { host: '127.0.0.1' }, socket: { remoteAddress: '127.0.0.1' } })
     routes.get('/plugins/dsh-codearts-dock' + path)(req, { setHeader() {}, writeHead() {}, end(text: string) { resolve(JSON.parse(text)) } })
   })
-  return { state, id, cleanup, request, record: () => checkin.readCheckinState().accounts[id]?.['34'] }
+  return { state, id, cleanup, request, scheduled, record: () => checkin.readCheckinState().accounts[id]?.['34'] }
 }
 async function withFixture(options: Parameters<typeof fixture>[0], run: (app: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   const app = await fixture(options)
@@ -239,6 +241,22 @@ test('enabling automatic check-in before 09:00 waits until the daily start', asy
   })
 })
 
+test('temporary account storage errors re-arm the scheduler without attempting a claim', async () => {
+  await withFixture({ now: new Date('2026-11-29T08:59:30+08:00') }, async app => {
+    const path = join(paths.CONFIG_DIR, 'credentials.json')
+    const saved = readFileSync(path)
+    writeFileSync(path, '{')
+    try {
+      await vi.advanceTimersByTimeAsync(30_000)
+      await until(() => app.scheduled(300_000))
+      assert.deepEqual(app.state.claims, [])
+    } finally { writeFileSync(path, saved) }
+    await vi.advanceTimersByTimeAsync(300_000)
+    await until(() => app.record()?.claimed === true)
+    assert.deepEqual(app.state.claims, [34])
+  })
+})
+
 test('updating an account before 09:00 cannot bypass the daily automatic start', async () => {
   await withFixture({ now: new Date('2026-11-29T08:59:30+08:00') }, async app => {
     const account = accounts.readStore().accounts.find(account => account.id === app.id)!
@@ -338,7 +356,9 @@ test('temporary list failure retries and stops after the shared cap', async () =
 
 test('temporary STS failure uses a bounded preparation cooldown and then recovers', async () => {
   await withFixture({ failIam: true }, async app => {
-    await until(() => checkin.readCheckinState().readFailures[app.id]?.attemptCount === 1 && vi.getTimerCount() >= 2)
+    // The catalog and credential timers can already exist before the check-in
+    // activity is persisted. Only advance time after the actual retry is set.
+    await until(() => checkin.readCheckinState().readFailures[app.id]?.attemptCount === 1 && app.scheduled(60_000))
     const iamReads = app.state.iamReads
     app.state.failIam = false
     await vi.advanceTimersByTimeAsync(59_999)

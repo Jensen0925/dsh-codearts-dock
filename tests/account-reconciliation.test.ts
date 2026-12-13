@@ -62,3 +62,16 @@ test('chained aliases resolve to a live member and removal clears its membership
   assert.deepEqual(readPreferences().accountPoolIds, [])
   assert.equal(readPreferences().accountAutoSwitchEnabled, false)
 })
+
+test('a deleted pool member can be reconciled without any account aliases', async () => {
+  const { account } = await accounts.addAccount({ ak: 'TEST_REMAINING_AK', sk: 'TEST_REMAINING_SK' })
+  const settings = { accountAutoSwitchEnabled: true, accountPoolIds: ['removed', account.id] }
+  assert.deepEqual(reconcileAccountPool(settings), { accountPoolIds: [account.id] })
+  const local = { settings: { ...settings, accountPoolIds: ['removed'] } }
+  await persistPreferences(local.settings)
+  await saveAccountsWithPreferences(local, async () => ({ store: accounts.readStore() }))
+  assert.deepEqual(local.settings, { accountPoolIds: [], accountAutoSwitchEnabled: false })
+  assert.equal(readPreferences().accountAutoSwitchEnabled, false)
+  assert.deepEqual(readPreferences().accountPoolIds, [])
+  assert.equal(reconcileAccountPool(local.settings), null)
+})

@@ -1,12 +1,23 @@
 /** Context selection updates the Host budget without modifying upstream data. */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { InputError, validateSelection } from '../src/preferences.ts'
+import { InputError, validatePreferences, validateSelection } from '../src/preferences.ts'
 import { Catalog, validateContextOverrides } from '../src/catalog.ts'
 import { createCodeArtsAdapter, PROVIDER_ID } from '../src/adapter.ts'
 import { MIN_CONTEXT_WINDOW } from '../src/context-budget.ts'
 
 const model = { id: 'model', name: 'Model', context: 1048576, maxOutput: 32768, supportsImages: false, strengths: [] }
+
+test('selection can preserve a full enterprise roster while account pool limits stay independent', () => {
+  const ids = Array.from({ length: 10500 }, (_, index) => 'model-' + index)
+  const overrides = Object.fromEntries(ids.map(id => [id, { images: true }]))
+  const selection = validateSelection({ enabledModelIds: ids, modelOverrides: overrides })
+  assert.deepEqual(selection.enabledModelIds, ids)
+  assert.deepEqual(selection.modelOverrides, overrides)
+  assert.throws(() => validateSelection({ enabledModelIds: [...ids, 'more'], modelOverrides: {} }), InputError)
+  assert.throws(() => validateSelection({ enabledModelIds: null, modelOverrides: { ...overrides, more: {} } }), InputError)
+  assert.throws(() => validatePreferences({ accountPoolIds: ids.slice(0, 501) }), InputError)
+})
 
 test('context overrides validate without coercion and null restores defaults', () => {
   const selection = (context: unknown) => validateSelection({ enabledModelIds: null, modelOverrides: { model: { context } } })

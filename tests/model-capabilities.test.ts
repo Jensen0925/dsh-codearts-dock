@@ -12,7 +12,7 @@ import {
 } from '../src/model-tests.ts'
 
 const model = { id: 'offline-model', supportsImages: true, strengths: ['high', 'max'], defaultStrength: 'high', maxOutput: 32768 }
-type Event = { text?: string; reasoning?: string; toolCalls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>; error?: unknown; done?: boolean }
+type Event = { text?: string; reasoning?: string; toolCalls?: Array<{ index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }>; error?: unknown; finish?: string; done?: boolean }
 function fixture(respond: (request: CapabilityProbeRequest) => AsyncIterable<Event>) {
   const calls: CapabilityProbeRequest[] = []
   const client: CapabilityTestClient = { streamChat(request) { calls.push(request); return respond(request) } }
@@ -46,6 +46,19 @@ test('an empty selection or invalid item never sends a request', async () => {
   assert.deepEqual(f.calls, [])
 })
 
+test('probes share the active default and collapse the two wire spellings of off', async () => {
+  const f = fixture(textReply)
+  const allowed = { ...model, strengths: ['none', 'off', 'high'], defaultStrength: 'none' }
+  assert.deepEqual(capabilityTestItems(allowed).slice(4).map(item => item.key), ['thinking:off', 'thinking:high'])
+  await f.run({ model: allowed, items: ['text', 'thinking:none', 'thinking:off'] })
+  assert.deepEqual(f.calls.map(call => call.reasoningEffort), ['off', 'off'])
+  const disabled = { ...allowed, allowOff: false }
+  assert.deepEqual(capabilityTestItems(disabled).slice(4).map(item => item.key), ['thinking:high'])
+  await assert.rejects(f.run({ model: disabled, items: ['thinking:none'] }), /测试项不受支持/)
+  await f.run({ model: disabled, items: ['text'] })
+  assert.deepEqual(f.calls.map(call => call.reasoningEffort), ['off', 'off', 'high'])
+})
+
 test('undeclared image and thinking capabilities are skipped without using the gateway', async () => {
   const f = fixture(textReply)
   const result = await f.run({ model: { id: model.id }, items: ['images', 'thinking'] })
@@ -75,6 +88,39 @@ test('a smaller model output limit remains authoritative for every probe', async
   const result = await f.run({ model: { ...model, maxOutput: 128 }, items: ['text', 'thinking:high'] })
   assert.equal(result.ok, true)
   assert.deepEqual(f.calls.map(call => call.maxTokens), [128, 128])
+})
+
+test('probe completion respects a terminal sentinel and an explicit failure after valid text', async () => {
+  const done = fixture(async function* () {
+    yield { text: 'OK', done: true }
+    throw new Error('must not read past the terminal event')
+  })
+  assert.equal((await done.run({ items: ['text'] })).ok, true)
+  const failed = fixture(async function* () { yield { text: 'OK' }; yield { finish: 'error' } })
+  assert.equal((await failed.run({ items: ['text'] })).ok, false)
+})
+
+test('conflicting tool IDs and unsupported tool types prevent the dependent probe', async () => {
+  for (const fragment of [{ id: 'new_id' }, { type: 'custom' }]) {
+    const f = fixture(async function* () {
+      yield { toolCalls: [{ id: 'first_id', function: { name: 'codearts_capability_echo' } }] }
+      yield { toolCalls: [{ ...fragment, function: { arguments: '{"value":"codearts-probe"}' } }] }
+    })
+    const result = await f.run({ items: ['tool-result'] })
+    assert.deepEqual(result.results.map(item => item.status), ['failed', 'skipped'])
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test('a cancelled group cannot report success based on a previous completed item', async () => {
+  const controller = new AbortController()
+  const f = fixture(async function* (request) {
+    if (Array.isArray(request.messages[0].content)) controller.abort()
+    else yield* textReply()
+  })
+  const result = await f.run({ items: ['text', 'images'], signal: controller.signal })
+  assert.deepEqual(result.results.map(item => item.status), ['passed', 'skipped'])
+  assert.equal(result.ok, false)
 })
 
 test('tool-result selection verifies a tool call first and replays only a fixed safe envelope', async () => {

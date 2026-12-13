@@ -134,6 +134,70 @@ async function collect(client: MadaoClient) {
   return events
 }
 
+test('a gateway error_code frame cannot disappear before the terminal sentinel', async () => {
+  const body = 'data: {"error_code":"rate_limit_exceeded","error_msg":"busy"}\n\ndata: [DONE]\n\n'
+  await assert.rejects(collect(clientFor(body)), error => error instanceof GatewayError &&
+    error.providerCode === 'rate_limit_exceeded' && error.code === 'RATE_LIMITED')
+})
+
+test('a late response from a transport ignoring cancellation releases its body', async () => {
+  for (const mode of ['json', 'chat']) {
+    const controller = new AbortController()
+    let started!: () => void, resolveFetch!: (response: Response) => void
+    const fetching = new Promise<void>(resolve => { started = resolve })
+    const client: any = clientFor('')
+    client.fetch = () => new Promise<Response>(resolve => { resolveFetch = resolve; started() })
+    const pending = mode === 'json' ? client.getJson('/offline', { signal: controller.signal })
+      : client.streamChat({ model: 'offline', messages: [], signal: controller.signal }).next()
+    await fetching
+    controller.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    let cancelled = false
+    resolveFetch(new Response(new ReadableStream({ cancel() { cancelled = true } })))
+    await new Promise(setImmediate)
+    assert.equal(cancelled, true, mode)
+  }
+})
+
+test('a separate usage-only frame survives after finish without an empty choices array', async () => {
+  const body = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+    + 'data: {"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\ndata: [DONE]\n\n'
+  const events: any[] = await collect(clientFor(body))
+  assert.deepEqual(events.find(event => event.usage)?.usage, { inputTokens: 3, outputTokens: 2, totalTokens: 5 })
+})
+
+test('query values containing a second question mark reach the transport intact', async () => {
+  let query = ''
+  const client = new MadaoClient({
+    credentials: { ak: 'A', sk: 'S', securityToken: 'T' },
+    fetch: async url => { query = new URL(String(url)).search; return new Response('{}') },
+  })
+  await client.getJson('/offline?filter=a?b&order=asc')
+  assert.equal(query, '?filter=a?b&order=asc')
+})
+
+test('the DONE sentinel releases a stalled body before the consumer stops pulling', async () => {
+  let cancelled = false
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')) },
+    cancel() { cancelled = true },
+  })
+  const iterator = clientFor(stream).streamChat({ model: 'offline', messages: [] })
+  try {
+    assert.equal((await iterator.next()).value.done, true)
+    assert.equal(cancelled, true)
+    assert.equal(stream.locked, false)
+  } finally { await iterator.return(undefined) }
+})
+
+test('SSE event errors and explicit error finishes cannot complete as successful replies', async () => {
+  for (const event of [
+    'event: error\ndata: {"code":"failure","message":"busy"}',
+    'data: {"choices":[{"finish_reason":"error"}]}',
+    'data: {"type":"finish","finishReason":"error"}',
+  ]) await assert.rejects(collect(clientFor(event + '\n\ndata: [DONE]\n\n')), GatewayError)
+})
+
 test('multi-line SSE data forms one JSON event', async () => {
   const events = await collect(clientFor('event: message\ndata: {"choices":[{"delta":\ndata: {"content":"multi-line"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
   assert.equal(events[0]?.text, 'multi-line')

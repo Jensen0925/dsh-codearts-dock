@@ -194,7 +194,14 @@ export class MadaoClient {
 
   /** Signatures and temporary tokens are scoped to the configured endpoint. */
   async #signedFetch(url, options) {
+    options.signal?.throwIfAborted()
     const response = await this.fetch(url, { ...options, redirect: 'error' })
+    // A transport may resolve after the caller's timeout or cancellation won
+    // the race. No caller will read that response, so release it here.
+    if (options.signal?.aborted) {
+      if (response.body) void response.body.cancel().catch(() => {})
+      options.signal.throwIfAborted()
+    }
     // Also reject redirects from injected transports that do not implement the
     // Fetch redirect policy. A moved endpoint requires fresh explicit setup.
     if (response.redirected || response.status >= 300 && response.status < 400) {
@@ -347,9 +354,7 @@ export class MadaoClient {
     if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' })
     // Sign the path and carry the query separately: the signature covers the
     // canonical path only.
-    const [pathOnly, query] = pathname.split('?')
-    const url = new URL(this.gateway + pathOnly)
-    if (query) url.search = query
+    const url = new URL(this.gateway + pathname)
 
     const text = body === undefined ? '' : JSON.stringify(body)
     const headers = signRequest({
@@ -391,7 +396,7 @@ export class MadaoClient {
       try {
         return JSON.parse(replyText)
       } catch {
-        throw invalidResponse(`non-JSON reply from ${pathOnly}: ${replyText.slice(0, 200)}`)
+        throw invalidResponse(`non-JSON reply from ${url.pathname}: ${replyText.slice(0, 200)}`)
       }
     } finally {
       clearTimeout(timer)
@@ -471,7 +476,14 @@ export class MadaoClient {
     const timer = setTimeout(() => controller.abort(), this.streamTimeoutMs)
     const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal
     try {
-      yield* this.#streamChat({ ...request, signal })
+      const terminal = yield* this.#streamChat({ ...request, signal })
+      signal.throwIfAborted()
+      // The consumer may stop pulling as soon as it sees [DONE]. Finish the
+      // inner generator and release its reader and timer before publishing it.
+      if (terminal) {
+        clearTimeout(timer)
+        yield terminal
+      }
       signal.throwIfAborted()
     } catch (error) {
       if (request.signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' })
@@ -680,6 +692,8 @@ export class MadaoClient {
             if (event.error) {
               throw streamFailure(event)
             }
+            if (event.done) return event
+            if (event.finish === 'error' || event.stepFinish === 'error') throw invalidResponse('码道上游报告对话失败')
             const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
             completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
             if (completionBytes > this.maxCompletionBytes) throw invalidResponse('码道回复超过总大小限制')
@@ -694,7 +708,6 @@ export class MadaoClient {
             // once the Host has consumed the finish event. Already buffered
             // usage must survive a slow render/assembler before this resumes.
             if (finishesNow) finishDeadline = performance.now() + this.streamFinishTimeoutMs
-            if (event.done) return
           }
         }
         if (item.done) break
@@ -736,21 +749,24 @@ function invalidResponse(message) {
 function parseFrames(plaintext) {
   const trimmed = plaintext.trim()
   if (trimmed === '') return []
-  const lines = trimmed.split(/\r\n|[\r\n]/).filter((line) => line.startsWith('data:'))
+  const fields = trimmed.split(/\r\n|[\r\n]/)
+  const lines = fields.filter((line) => line.startsWith('data:'))
   if (lines.length === 0) {
-    if (trimmed.split(/\r\n|[\r\n]/).every(line => /^(?::|event:|id:|retry:)/.test(line))) return []
+    if (fields.every(line => /^(?::|event:|id:|retry:)/.test(line))) return []
     // Not SSE-framed: a bare JSON object or the [DONE] sentinel.
     const event = parseStreamEvent(trimmed)
     return Object.keys(event).length > 0 ? [event] : []
   }
   const payloads = lines.map((line) => line.slice(5).replace(/^ /, ''))
+  const eventType = fields.findLast(line => line.startsWith('event:'))?.slice(6).trim()
+  if (eventType === 'error') return [parseStreamEvent(payloads.join('\n'), eventType)]
   if (payloads.length === 1) return [parseStreamEvent(payloads[0])]
   const joined = payloads.join('\n')
   try {
     if (joined !== '[DONE]') JSON.parse(joined)
     return [parseStreamEvent(joined)]
   } catch {
-    return payloads.map(parseStreamEvent)
+    return payloads.map(payload => parseStreamEvent(payload))
   }
 }
 

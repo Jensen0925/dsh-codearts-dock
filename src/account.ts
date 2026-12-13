@@ -12,14 +12,20 @@ import { beijingDayKey } from './checkin-time.js'
 
 /**
  * @typedef {object} CreditInfo
- * @property {number} total granted credits.
- * @property {number} used consumed credits.
+ * @property {number|null} total granted credits, when reported.
+ * @property {number|null} used consumed credits, when reported.
  * @property {number} remain available credits.
- * @property {{amount: number, used: number, remain: number}} [basic] the base package.
- * @property {{amount: number, used: number, remain: number}} [bonus] the promotional package.
- * @property {{amount: number, used: number, remain: number}} [onDemand] pay-as-you-go.
+ * @property {{amount: number|null, used: number|null, remain: number|null}} [basic] the base package.
+ * @property {{amount: number|null, used: number|null, remain: number|null}} [bonus] the promotional package.
+ * @property {{amount: number|null, used: number|null, remain: number|null}} [onDemand] pay-as-you-go.
  * @property {number} [totalTokens] lifetime chat tokens.
  */
+
+/** JSON numbers and decimal strings only. In particular, null and false are not zero. */
+function metricNumber(value: unknown): number | null {
+  if (typeof value === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) value = Number(value)
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
 
 /**
  * Read the credit balance.
@@ -35,42 +41,43 @@ import { beijingDayKey } from './checkin-time.js'
 export async function readCredit(client, { strict = false } = {}) {
   try {
     const reply = await client.getJson(CREDIT_STATISTICS_PATH)
-    const metrics = reply?.metrics ?? reply?.data?.metrics ?? []
-    if (!Array.isArray(metrics)) return null
-
-    const pick = (name) => metrics.find((metric) => metric?.name === name)
+    checkAccountResponse(reply, '积分查询被上游拒绝')
+    const metrics = reply?.metrics ?? reply?.data?.metrics
+    const pick = (name) => Array.isArray(metrics) ? metrics.find((metric) => metric?.name === name) : undefined
     const totals = pick('usageTotalPackageCredit')
-    if (!totals) return null
+    const remain = metricNumber(totals?.package_credit_remain)
+    if (remain === null) throw new GatewayError('上游未返回有效的剩余积分', { status: 502, code: 'INVALID_RESPONSE' })
 
     const packageOf = (metric) =>
       metric
         ? {
-            amount: Number(metric.package_credit_amount ?? 0),
-            used: Number(metric.package_credit_used ?? 0),
-            remain: Number(metric.package_credit_remain ?? 0),
+            amount: metricNumber(metric.package_credit_amount),
+            used: metricNumber(metric.package_credit_used),
+            remain: metricNumber(metric.package_credit_remain),
           }
         : undefined
 
-    const tokens = pick('usageTokenChatMessages')
-    const plan = reply?.package
+    const tokens = metricNumber(pick('usageTokenChatMessages')?.usage_token_num)
+    const plan = reply?.package ?? reply?.data?.package
+    const name = [plan?.package_name_cn, plan?.package_name_en].find(value => typeof value === 'string' && value.trim())
+    const expiring = (metric) => {
+      const value = metricNumber(metric?.package_credit_expiring_amount)
+      return value !== null && value >= 0 ? value : null
+    }
+    const expiringTotal = expiring(totals) ??
+      ['usageBasicPackageCredit', 'usageBonusPackageCredit', 'usageOnDemandPackageCredit'].reduce(
+        (sum, key) => sum + (expiring(pick(key)) ?? 0), 0,
+      )
     return {
-      total: Number(totals.package_credit_amount ?? 0),
-      used: Number(totals.package_credit_used ?? 0),
-      remain: Number(totals.package_credit_remain ?? 0),
+      total: metricNumber(totals.package_credit_amount),
+      used: metricNumber(totals.package_credit_used),
+      remain,
       basic: packageOf(pick('usageBasicPackageCredit')),
       bonus: packageOf(pick('usageBonusPackageCredit')),
       onDemand: packageOf(pick('usageOnDemandPackageCredit')),
-      totalTokens: tokens ? Number(tokens.usage_token_num ?? 0) : undefined,
-      // Summed across packages: the headline number the card reports.
-      expiringTotal:
-        Number(totals.package_credit_expiring_amount ?? 0) ||
-        ['usageBasicPackageCredit', 'usageBonusPackageCredit', 'usageOnDemandPackageCredit'].reduce(
-          (sum, name) => sum + Number(pick(name)?.package_credit_expiring_amount ?? 0),
-          0,
-        ),
-      ...(plan?.package_name_cn || plan?.package_name_en
-        ? { plan: plan.package_name_cn ?? plan.package_name_en }
-        : {}),
+      totalTokens: tokens !== null && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : undefined,
+      expiringTotal: Number.isFinite(expiringTotal) ? expiringTotal : undefined,
+      ...(name ? { plan: name } : {}),
     }
   } catch (error) {
     if (strict) throw error
@@ -186,6 +193,41 @@ function displayField(displayConfig, field) {
   }
 }
 
+/** Both the list and a direct claim refer to a positive decimal campaign id. */
+export function parseCampaignId(value: unknown): number | undefined {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value.trim()))) return undefined
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined
+}
+
+export function isRewardGone(item) {
+  return ['CONFIRMED', 'CLAIMED', 'CONSUMED'].includes(item?.status)
+}
+
+export function isBenefitExpired(item, now: Date) {
+  if (item?.expireAt == null) return false
+  const at = typeof item.expireAt === 'string' ? Date.parse(item.expireAt) : NaN
+  return !Number.isFinite(at) || at <= now.getTime()
+}
+
+/** A successful HTTP status can still carry a business rejection. */
+function checkAccountResponse(reply, fallback: string) {
+  for (const body of [reply, reply?.data]) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) continue
+    const rejectedCode = [body.code, body.error_code, body.error?.code].find(
+      code => code != null && ![0, '0', 200, '200', 'SUCCESS', 'success'].includes(code),
+    )
+    const failed = typeof body.status === 'string' && /^(?:fail|failed|failure|error|partial_success)$/i.test(body.status.trim())
+    if (body.ok !== false && body.success !== false && !failed && !body.error && rejectedCode === undefined) continue
+    const message = [body.message, body.msg, body.error_msg, body.error?.message, body.error]
+      .find(text => typeof text === 'string' && text.trim())
+    throw new GatewayError(message ?? fallback, {
+      code: rejectedCode === undefined ? undefined : String(rejectedCode),
+      status: /^(?:401|403|429|5\d\d)$/.test(String(rejectedCode)) ? Number(rejectedCode) : undefined,
+    })
+  }
+}
+
 /**
  * List the campaigns this account can see, annotating which are claimable.
  *
@@ -202,35 +244,53 @@ function displayField(displayConfig, field) {
  */
 export async function listBenefits(client) {
   const reply = await client.getJson(BENEFITS_PATH)
+  checkAccountResponse(reply, '福利列表请求被上游拒绝')
   const items = Array.isArray(reply) ? reply : reply?.data?.items ?? reply?.items
-  const validCampaignId = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') &&
-    Number.isSafeInteger(Number(value)) && Number(value) > 0
-  if (!Array.isArray(items) || !items.every(item => item && typeof item === 'object' && !Array.isArray(item) && validCampaignId(item.campaignId))) {
+  if (!Array.isArray(items)) {
     throw new GatewayError('上游福利列表格式无效，请稍后重试。', { status: 502, code: 'INVALID_RESPONSE' })
   }
   const rewardAmount = (value) => {
-    if (typeof value !== 'number' && typeof value !== 'string') return undefined
-    if (typeof value === 'string' && value.trim() === '') return undefined
-    const amount = Number(value)
-    return Number.isFinite(amount) && amount >= 0 ? amount : undefined
+    const amount = metricNumber(value)
+    return amount !== null && amount >= 0 ? amount : undefined
   }
-  return items.map((item) => {
+  function normalizeBenefit(item, campaignId: number) {
     const amount = rewardAmount(item.benefitAmount)
     const pendingAmount = rewardAmount(item.pendingTotalAmount)
     return {
-      campaignId: Number(item.campaignId ?? 0),
+      campaignId,
       title: String(item.title ?? ''),
       type: String(item.type ?? ''),
       triggerMode: item.extra?.triggerMode ?? null,
       status: item.status ?? null,
-      claimable: item.claimable === true,
+      claimable: item.claimable === true && !isRewardGone(item),
       amount: amount ?? 0,
       ...(pendingAmount === undefined ? {} : { pendingAmount }),
       unit: String(item.benefitUnit ?? 'CREDIT'),
       description: item.description ?? displayField(item.displayConfig, 'description'),
       expireAt: item.expireAt ?? item.extra?.endTime ?? null,
     }
-  })
+  }
+  const campaigns = new Map<number, ReturnType<typeof normalizeBenefit>>()
+  for (const item of items) {
+    const campaignId = parseCampaignId(item?.campaignId)
+    if (campaignId === undefined) throw new GatewayError('上游福利列表格式无效，请稍后重试。', { status: 502, code: 'INVALID_RESPONSE' })
+    const campaign = normalizeBenefit(item, campaignId)
+    // Identical rows describe one entitlement. Contradictory rows cannot
+    // safely authorize a write or retire an outstanding retry.
+    const previous = campaigns.get(campaignId)
+    if (previous && JSON.stringify(previous) !== JSON.stringify(campaign)) {
+      throw new GatewayError('上游同一福利活动信息不一致，请稍后重试。', { status: 502, code: 'INVALID_RESPONSE' })
+    }
+    campaigns.set(campaignId, campaign)
+  }
+  return [...campaigns.values()]
+}
+
+type ClaimOptions = {
+  shouldContinue?: () => boolean
+  clock?: () => Date
+  expectedDay?: string
+  isEligible?: (item: Awaited<ReturnType<typeof listBenefits>>[number]) => boolean
 }
 
 /**
@@ -240,11 +300,10 @@ export async function listBenefits(client) {
  * irreversible entitlement, so there is no "claim all" path.
  * @param {import('./gateway.js').MadaoClient} client an authenticated client.
  * @param {number} campaignId the campaign to claim.
- * @param {{shouldContinue?: () => boolean}} [options] rechecked before sending an entitlement write.
- * @returns {Promise<{ok: true, reply: unknown} | {ok: false, reason: string, cancelled?: boolean, failure?: {name?: string, code?: string, status?: number}}> } the outcome.
+ * @param {ClaimOptions} [options] rechecked before sending an entitlement write.
  */
-export async function claimBenefit(client, campaignId, { shouldContinue = () => true } = {}) {
-  if (!Number.isInteger(campaignId) || campaignId <= 0) {
+export async function claimBenefit(client, campaignId, { shouldContinue = () => true, clock = () => new Date(), expectedDay, isEligible }: ClaimOptions = {}) {
+  if (typeof campaignId !== 'number' || parseCampaignId(campaignId) === undefined) {
     return { ok: false, reason: '缺少有效的 campaignId' }
   }
   let posted = false
@@ -254,10 +313,14 @@ export async function claimBenefit(client, campaignId, { shouldContinue = () => 
     // campaign must not be sent to the write endpoint.
     const items = await listBenefits(client)
     if (!shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
+    const now = clock()
+    const day = beijingDayKey(now)
+    if (expectedDay !== undefined && day !== expectedDay) return { ok: false, reason: '签到日期已变更，请重新签到', cancelled: true }
     const target = items.find((item) => item.campaignId === campaignId)
     if (!target) return { ok: false, reason: `上游列表里没有 campaignId=${campaignId}` }
+    if (isEligible && !isEligible(target)) return { ok: false, reason: '活动已不属于每日签到', cancelled: true, notDaily: true }
     if (target.triggerMode !== 'MANUAL_CLAIM') return { ok: false, reason: '活动未声明支持手动领取，不再领取', failure: { code: 'INELIGIBLE' } }
-    if (target.expireAt && (!Number.isFinite(Date.parse(target.expireAt)) || Date.parse(target.expireAt) <= Date.now())) return { ok: false, reason: '活动已过期或有效期无效，不再领取', failure: { code: 'INELIGIBLE' } }
+    if (isBenefitExpired(target, now)) return { ok: false, reason: '活动已过期或有效期无效，不再领取', failure: { code: 'INELIGIBLE' } }
     if (!target.claimable) {
       return { ok: false, reason: `「${target.title}」当前不可领取（status=${target.status ?? '未知'}）` }
     }
@@ -268,15 +331,14 @@ export async function claimBenefit(client, campaignId, { shouldContinue = () => 
       campaignId,
       // A deterministic key makes a retried request idempotent rather than
       // a second claim.
-      idempotentKey: `codearts-claim-${campaignId}-${beijingDayKey()}`,
+      idempotentKey: `codearts-claim-${campaignId}-${day}`,
       channel: 'IDE',
     })
-    const code = reply?.code ?? reply?.error_code
-    if (reply?.ok === false || reply?.success === false || (code !== undefined && code !== null && ![0, '0', 'SUCCESS', 'success'].includes(code))) {
-      const reason = String(reply?.message ?? reply?.msg ?? reply?.error_msg ?? '领取请求被上游拒绝')
-      return { ok: false, reason, failure: { code: code === undefined ? undefined : String(code) } }
+    if (!reply || typeof reply !== 'object' || Array.isArray(reply) || !Object.keys(reply).length) {
+      return { ok: false, reason: '上游领取结果格式无效，请稍后重试。', failure: { status: 502, code: 'INVALID_RESPONSE' } }
     }
-    return { ok: true, reply }
+    checkAccountResponse(reply, '领取请求被上游拒绝')
+    return { ok: true, reply, campaign: target }
   } catch (error) {
     if (!posted && !shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
     // Keep actionable text compatible, but preserve bounded failure facts for

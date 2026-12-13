@@ -6,6 +6,7 @@
  * it never resolves credentials, switches accounts or executes a returned tool.
  */
 import { randomUUID } from 'node:crypto'
+import { reasoningLevels } from './reasoning.js'
 
 export type CapabilityTestStatus = 'passed' | 'failed' | 'skipped'
 export type CapabilityTestKey = 'text' | 'images' | 'tools' | 'tool-result' | 'thinking' | `thinking:${string}`
@@ -15,6 +16,7 @@ export type CapabilityTestModel = {
   strengths?: readonly string[]
   maxOutput?: number
   defaultStrength?: string
+  allowOff?: boolean
 }
 export type CapabilityTestItem = { key: CapabilityTestKey; label: string; supported: boolean }
 export type CapabilityTestResult = Omit<CapabilityTestItem, 'supported'> & {
@@ -65,7 +67,7 @@ const TOOL = {
 
 /** Stable item keys shared by the API and the settings UI. */
 export function capabilityTestItems(model: CapabilityTestModel): CapabilityTestItem[] {
-  const strengths = [...new Set((model.strengths ?? []).filter(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)))]
+  const { strengths } = reasoningLevels(model)
   return [
     { key: 'text', label: '文本回复', supported: true },
     { key: 'images', label: '图片理解', supported: model.supportsImages === true },
@@ -82,12 +84,15 @@ type ToolCall = { id: string; type: 'function'; function: { name: string; argume
 type ProbeReply = { text: string; tools: ToolCall[] }
 
 /** Race each iterator read as well: a broken client must not defeat cancellation. */
-function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason)
   return new Promise((resolve, reject) => {
     const onAbort = () => { signal.removeEventListener('abort', onAbort); reject(signal.reason) }
     signal.addEventListener('abort', onAbort, { once: true })
-    operation.then(value => { signal.removeEventListener('abort', onAbort); resolve(value) }, error => { signal.removeEventListener('abort', onAbort); reject(error) })
+    Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return operation()
+    }).then(value => { signal.removeEventListener('abort', onAbort); resolve(value) }, error => { signal.removeEventListener('abort', onAbort); reject(error) })
   })
 }
 
@@ -98,18 +103,23 @@ async function readProbe(client: CapabilityTestClient, request: CapabilityProbeR
   let text = '', received = 0
   try {
     for (;;) {
-      const step = await abortable(Promise.resolve().then(() => iterator.next()), request.signal)
+      const step = await abortable(() => iterator.next(), request.signal)
       if (step.done) break
       request.signal.throwIfAborted()
       const event = step.value
-      if (event.error !== undefined) throw new ProbeFailure('upstream', '上游返回错误，详情已脱敏')
+      if (event.error !== undefined || event.finish === 'error') throw new ProbeFailure('upstream', '上游返回错误，详情已脱敏')
       if (typeof event.text === 'string') text += event.text
       received += (typeof event.text === 'string' ? event.text.length : 0) + (typeof event.reasoning === 'string' ? event.reasoning.length : 0)
       for (const delta of event.toolCalls ?? []) {
         const index = delta.index ?? 0
         if (!Number.isSafeInteger(index) || index < 0 || index > 3) throw new ProbeFailure('validation', '工具调用索引不符合测试要求')
         const call = tools.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } }
-        if (typeof delta.id === 'string') { call.id = delta.id; received += delta.id.length }
+        if (delta.type != null && delta.type !== 'function') throw new ProbeFailure('validation', '工具调用类型不符合测试要求')
+        if (delta.id != null && delta.id !== '') {
+          if (typeof delta.id !== 'string' || (call.id && call.id !== delta.id)) throw new ProbeFailure('validation', '工具调用标识不一致')
+          call.id = delta.id
+          received += delta.id.length
+        }
         if (typeof delta.function?.name === 'string') {
           if (call.function.name !== delta.function.name) call.function.name += delta.function.name
           received += delta.function.name.length
@@ -119,6 +129,7 @@ async function readProbe(client: CapabilityTestClient, request: CapabilityProbeR
         tools.set(index, call)
       }
       if (text.length > MAX_REPLY_CHARS || received > MAX_STREAM_CHARS) throw new ProbeFailure('validation', '测试响应超过大小限制')
+      if (event.done) break
     }
     request.signal.throwIfAborted()
     return { text: text.trim(), tools: [...tools.values()] }
@@ -163,8 +174,11 @@ export async function testModelCapabilities(options: CapabilityTestOptions): Pro
   const { client, model, signal } = options
   if (!model || typeof model.id !== 'string' || !model.id.trim()) throw new TypeError('请选择有效的模型')
   const available = capabilityTestItems(model)
-  if (options.items !== undefined && (!Array.isArray(options.items) || options.items.some(key => !available.some(item => item.key === key)))) throw new TypeError('模型测试项不受支持')
-  const chosen = new Set(options.items ?? available.map(item => item.key))
+  const { defaultStrength } = reasoningLevels(model)
+  if (options.items !== undefined && !Array.isArray(options.items)) throw new TypeError('模型测试项不受支持')
+  const keys = options.items?.map(key => key === 'thinking:none' ? 'thinking:off' : key) ?? available.map(item => item.key)
+  if (keys.some(key => !available.some(item => item.key === key))) throw new TypeError('模型测试项不受支持')
+  const chosen = new Set(keys)
   if (chosen.has('tool-result')) chosen.add('tools')
   const items = available.filter(item => chosen.has(item.key))
   const deadlineMs = (value: number | undefined, fallback: number) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.min(Math.max(1, value), fallback) : fallback
@@ -195,7 +209,7 @@ export async function testModelCapabilities(options: CapabilityTestOptions): Pro
           messages: [{ role: 'user', content: '请只回复 OK，不要附加其他内容。' }],
           maxTokens: Number.isSafeInteger(model.maxOutput) && model.maxOutput! > 0 ? Math.min(model.maxOutput!, cap) : cap,
           signal: itemSignal,
-          ...(thinking ? { reasoningEffort: item.key.slice('thinking:'.length) } : model.defaultStrength && model.strengths?.includes(model.defaultStrength) ? { reasoningEffort: model.defaultStrength } : {}),
+          ...(thinking ? { reasoningEffort: item.key.slice('thinking:'.length) } : defaultStrength ? { reasoningEffort: defaultStrength } : {}),
         }
         let expected = 'OK', failure = '模型未返回预期的简短正文'
         if (item.key === 'images') {
@@ -225,5 +239,5 @@ export async function testModelCapabilities(options: CapabilityTestOptions): Pro
     signal?.removeEventListener('abort', onAbort)
     controller.abort()
   }
-  return { ok: results.some(item => item.status === 'passed') && !results.some(item => item.status === 'failed'), elapsedMs: Date.now() - started, results }
+  return { ok: !signal?.aborted && results.some(item => item.status === 'passed') && !results.some(item => item.status === 'failed'), elapsedMs: Date.now() - started, results }
 }

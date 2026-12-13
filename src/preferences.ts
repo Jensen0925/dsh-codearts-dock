@@ -12,12 +12,16 @@ export class StateConflictError extends InputError { readonly status = 409 }
 export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] })
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (message) => { throw new InputError(message) }
-const safeId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && !['__proto__', 'constructor', 'prototype'].includes(id)
+const safeId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && id === id.trim() && !['__proto__', 'constructor', 'prototype'].includes(id)
+// Enterprise discovery supports 100 pages of 100 routes, plus builtin models.
+const MAX_MODEL_SELECTIONS = 10_500
 export function validateSelection(value) {
   if (!plain(value)) fail('模型配置格式不正确')
   const ids = value.enabledModelIds
-  if (ids !== null && (!Array.isArray(ids) || ids.length > 500 || !ids.every(safeId) || !ids.length)) fail('至少启用一个模型；全部启用请使用 null')
-  if (!plain(value.modelOverrides) || Object.keys(value.modelOverrides).length > 500) fail('模型覆盖配置格式不正确')
+  if (ids !== null && (!Array.isArray(ids) || !ids.length)) fail('至少启用一个模型；全部启用请使用 null')
+  if (!plain(value.modelOverrides)) fail('模型覆盖配置格式不正确')
+  if (ids?.length > MAX_MODEL_SELECTIONS || Object.keys(value.modelOverrides).length > MAX_MODEL_SELECTIONS) fail(`最多支持配置 ${MAX_MODEL_SELECTIONS} 个模型`)
+  if (ids !== null && !ids.every(safeId)) fail('模型 ID 格式不正确')
   const modelOverrides = {}
   for (const [id, patch] of Object.entries(value.modelOverrides)) {
     if (!safeId(id) || !plain(patch)) fail('模型覆盖配置格式不正确')
@@ -69,7 +73,15 @@ export function validatePreferences(input) {
     if (!Number.isInteger(input.refreshIntervalMs) || input.refreshIntervalMs < 60000 || input.refreshIntervalMs > 86400000) fail('刷新间隔必须在 1 分钟到 24 小时之间')
     out.refreshIntervalMs = input.refreshIntervalMs
   }
-  if ('enabledModelIds' in input || 'modelOverrides' in input) Object.assign(out, validateSelection({ enabledModelIds: input.enabledModelIds ?? null, modelOverrides: input.modelOverrides ?? {} }))
+  // A preference save can change either half of the selection independently.
+  if ('enabledModelIds' in input || 'modelOverrides' in input) {
+    const selection = validateSelection({
+      enabledModelIds: 'enabledModelIds' in input ? input.enabledModelIds : null,
+      modelOverrides: 'modelOverrides' in input ? input.modelOverrides : {},
+    })
+    if ('enabledModelIds' in input) out.enabledModelIds = selection.enabledModelIds
+    if ('modelOverrides' in input) out.modelOverrides = selection.modelOverrides
+  }
   return out
 }
 export const PREFERENCES_PATH = join(CONFIG_DIR, 'preferences.json')
@@ -91,7 +103,14 @@ export function readPreferences() {
   for (const path of configCandidates('preferences.json')) {
     try {
       const value = JSON.parse(readFileSync(path, 'utf8'))
-      return plain(value) ? { ...value, ...('modelOverrides' in value ? { modelOverrides: normalizeSavedModelOverrides(value.modelOverrides) } : {}) } : {}
+      if (!plain(value)) return {}
+      if ('modelOverrides' in value) value.modelOverrides = normalizeSavedModelOverrides(value.modelOverrides)
+      if (plain(value.modelSelectionScopes)) {
+        for (const selection of Object.values(value.modelSelectionScopes)) {
+          if (plain(selection) && 'modelOverrides' in selection) selection.modelOverrides = normalizeSavedModelOverrides(selection.modelOverrides)
+        }
+      }
+      return value
     } catch {
       // Absent or corrupt Dock preferences use defaults, never another plugin.
     }

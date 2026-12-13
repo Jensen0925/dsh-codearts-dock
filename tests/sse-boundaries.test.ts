@@ -77,9 +77,18 @@ test('malformed event types cannot inject objects as text or announce a bogus co
     { type: 'reasoning-delta', textDelta: ['invalid'] },
     { type: 'finish', finishReason: { invalid: true } },
     { choices: [{ finish_reason: true }] },
+    { choices: [{ finish_reason: '   ' }] },
+    { type: 'finish', finishReason: '  ' },
   ]) assert.throws(() => parseStreamEvent(JSON.stringify(data)), /无效/)
   assert.deepEqual(parseStreamEvent(JSON.stringify({ choices: [], usage: { prompt_tokens: -1, completion_tokens: '7', total_tokens: 3.9 } })), {
     usage: { inputTokens: 0, outputTokens: 0, totalTokens: 3 },
+  })
+})
+
+test('unsafe token counts do not mask valid aliases or produce imprecise totals', () => {
+  const usage = { prompt_tokens: 1e20, promptTokens: 5, completion_tokens: 3, total_tokens: 1e20, totalTokens: 8 }
+  assert.deepEqual(parseStreamEvent(JSON.stringify({ choices: [], usage })), {
+    usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 },
   })
 })
 

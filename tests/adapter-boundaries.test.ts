@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createCodeArtsAdapter, PROVIDER_ID } from '../src/adapter.ts'
+import { Catalog } from '../src/catalog.ts'
 import { GatewayError, MadaoClient } from '../src/gateway.ts'
 import { parseStreamEvent } from '../src/protocol/sse.ts'
 
@@ -19,6 +20,104 @@ const collect = async (adapter: any, extra: Record<string, unknown> = {}) => {
 }
 const withClient = (client: any) => createCodeArtsAdapter({
   credentials: { resolve: async () => ({ key: credentials }) }, catalog, createClient: () => client,
+})
+
+test.each([
+  { strengths: ['off', 'high'], preferred: 'off', allowOff: false, ids: ['high'], expected: 'high' },
+  { strengths: ['none', 'off'], preferred: 'off', allowOff: false, ids: [], expected: undefined },
+  { strengths: ['turbo'], preferred: 'turbo', allowOff: false, ids: ['turbo'], expected: 'turbo' },
+  { strengths: ['turbo', 'high', 'low', 'turbo'], preferred: 'turbo', allowOff: true, ids: ['off', 'low', 'high', 'turbo'], expected: 'turbo' },
+  { strengths: ['none', 'high'], preferred: 'none', allowOff: true, ids: ['off', 'high'], expected: 'off' },
+  { strengths: ['high', 'max'], preferred: 'max', allowOff: true, ids: ['off', 'high', 'max'], expected: 'max' },
+])('reasoning defaults and dispatch agree for $strengths with allowOff=$allowOff', async ({ strengths, preferred, allowOff, ids, expected }) => {
+  const catalog = new Catalog()
+  catalog.current = [{ id: options.model, name: options.model, context: 131072, maxOutput: 8192, strengths, supportsImages: false }]
+  catalog.configure({ overrides: { [options.model]: { allowOff, defaultStrength: preferred } } })
+  const sent: (string | undefined)[] = []
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: credentials }) }, catalog,
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* (request) {
+      sent.push(request.reasoningEffort)
+      yield { text: 'ok', finish: 'stop' }
+    } }),
+  })
+  const resolved: any = await adapter.resolveModel(PROVIDER_ID, options.model)
+  assert.deepEqual(resolved.reasoning?.efforts.map(effort => effort.id) ?? [], ids)
+  assert.equal(resolved.reasoning?.defaultEffort, expected)
+  if (!ids.length) assert.equal('reasoning' in resolved, false)
+  await collect(adapter)
+  for (const reasoningEffort of ids) await collect(adapter, { reasoningEffort })
+  if (!allowOff) {
+    for (const reasoningEffort of ['off', 'none']) {
+      const chunks = await collect(adapter, { reasoningEffort })
+      assert.equal(chunks.at(-1).reason.failure?.code, 'INVALID_REQUEST')
+    }
+  }
+  assert.deepEqual(sent, [expected, ...ids])
+})
+
+test('interleaved reasoning and visible text keep their order and independent block contents', async () => {
+  const chunks = await collect(withClient({ heartbeat: async () => true, streamChat: async function* () {
+    yield { reasoning: 'first', text: 'one' }
+    yield { text: '!' }
+    yield { reasoning: 'second' }
+    yield { text: 'two' }
+    yield { reasoning: 'third', finish: 'stop' }
+  } }))
+  assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => [chunk.index, chunk.block.type, chunk.block.text]), [
+    [0, 'reasoning', 'first'], [1, 'text', 'one!'], [2, 'reasoning', 'second'], [3, 'text', 'two'], [4, 'reasoning', 'third'],
+  ])
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+})
+
+test('invalid or duplicate tool IDs cannot produce successful ambiguous tool calls', async () => {
+  const fn = { name: 'lookup', arguments: '{}' }
+  for (const toolCalls of [
+    ...[42, false, {}, '  '].map(id => [{ id, index: 0, function: fn }]),
+    [{ id: 'same', index: 0, function: fn }, { id: 'same', index: 1, function: fn }],
+    [{ index: 0, function: fn }, { index: 1, id: 'tool-0', function: fn }],
+  ]) {
+    const chunks = await collect(withClient({ heartbeat: async () => true, streamChat: async function* () {
+      yield { toolCalls, finish: 'tool_calls' }
+    } }))
+    assert.equal(chunks.at(-1).reason.failure?.code, 'INVALID_RESPONSE', JSON.stringify(toolCalls))
+    assert.ok(chunks.filter(chunk => chunk.type === 'block-end').length < toolCalls.length)
+  }
+})
+
+test('AI SDK completion reasons cannot silently turn errors and missing calls into stops', async () => {
+  for (const finish of ['tool-calls', 'error']) {
+    const chunks = await collect(withClient({ heartbeat: async () => true, streamChat: async function* () {
+      yield { text: 'partial', finish }
+    } }))
+    assert.equal(chunks.at(-1).reason.failure?.code, 'INVALID_RESPONSE')
+  }
+})
+
+test('consuming through the finish chunk releases the session without an extra iterator pull', async () => {
+  const heartbeats: string[] = []
+  const iterator = withClient({
+    heartbeat: async (status: string) => { heartbeats.push(status) },
+    streamChat: async function* () { yield { finish: 'stop' } },
+  }).stream(options)
+  try {
+    assert.equal((await iterator.next()).value.type, 'finish')
+    await new Promise(setImmediate)
+    assert.deepEqual(heartbeats, ['busy', 'idle'])
+  } finally { await iterator.return() }
+})
+
+test('missing image references and empty image reads preserve an unreadable attachment note', async () => {
+  let sent: any
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: credentials }) }, catalog,
+    attachments: { readImageRequest: async () => ({ mediaType: 'image/png', data: Buffer.alloc(0) }) },
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* (request) { sent = request; yield { finish: 'stop' } } }),
+  })
+  await collect(adapter, { messages: [{ role: 'user', content: [
+    { type: 'image' }, { type: 'image', attachment: { mediaType: 'image/png' } },
+  ] }] })
+  assert.equal(sent.messages[0].content, '（图片附件无法读取，请重新上传。）'.repeat(2))
 })
 
 test('provider retry budget can outlast the gateway one-minute throttle window', () => {
@@ -370,7 +469,7 @@ test('index/id-only tool prefixes preserve association until complete name and a
   ])
 })
 
-test.each(['length', 'max_tokens'])('%s preserves token exhaustion with unfinished tool calls', async (finish) => {
+test.each(['length', 'max_tokens', 'max-tokens'])('%s preserves token exhaustion with unfinished tool calls', async (finish) => {
   for (const call of [
     { index: 0, id: 'prefix-only' },
     { index: 0, id: 'name-only', function: { name: 'read' } },
@@ -391,4 +490,22 @@ test.each(['length', 'max_tokens'])('%s preserves token exhaustion with unfinish
       { type: 'text', text: 'I will read it.' },
     ])
   }
+})
+
+test('cancellation between chunks of a single event stops buffered content and usage', async () => {
+  const controller = new AbortController()
+  const adapter = withClient({ heartbeat: async () => true, streamChat: async function* () {
+    yield {
+      reasoning: 'first', text: 'second',
+      toolCalls: [{ id: 'one', function: { name: 'lookup', arguments: '{}' } }],
+      usage: { inputTokens: 1, outputTokens: 1 }, finish: 'tool_calls', done: true,
+    }
+  } })
+  const chunks: any[] = []
+  for await (const chunk of adapter.stream({ ...options, signal: controller.signal })) {
+    chunks.push(chunk)
+    if (chunk.type === 'reasoning-delta') controller.abort()
+  }
+  assert.deepEqual(chunks.map(chunk => chunk.type), ['block-start', 'reasoning-delta', 'block-end', 'finish'])
+  assert.equal(chunks.at(-1).reason.kind, 'aborted')
 })

@@ -328,7 +328,7 @@ check('the composer panel lists every account, not just the serving one', () => 
   assert.ok(source.includes('dcad-pop-dot'), 'each row carries a state dot')
   assert.ok(source.includes('dcad-pop-mark-reason'), 'a reason sits UNDER the name, not beside it')
   assert.ok(source.includes("postRoute('/accounts/activate'"), 'a row switches the pool on click')
-  assert.ok(source.includes("getRoute('/accounts')"), 'the panel reads the pool, not just /account')
+  assert.match(source, /getRoute\('\/accounts',\s*\{\s*signal:\s*request\.signal\s*\}\)/, 'the panel reads the pool with its cancellation signal')
 })
 
 check('the panel header carries refresh and settings, in that order', () => {
@@ -446,8 +446,8 @@ check('an override the model cannot honour is ignored, not sent upstream', () =>
   // A stale preference, or one hand-edited in preferences.json, must not become
   // a request the gateway rejects.
   const catalog = readSource('../src/catalog.js')
-  assert.ok(catalog.includes("(model.strengths ?? []).includes(override.defaultStrength)"), 'the level is validated')
-  assert.ok(catalog.includes(': model.defaultStrength'), 'and falls back to upstream')
+  assert.ok(catalog.includes("normalizeEffort(override.defaultStrength)"), 'aliases are normalized before validation')
+  assert.ok(catalog.includes('strengths.includes(preferred) ? preferred : normalizeEffort(model.defaultStrength)'), 'unsupported levels fall back to upstream')
 })
 
 check('the model page reports the EFFECTIVE default, not upstream\'s', () => {

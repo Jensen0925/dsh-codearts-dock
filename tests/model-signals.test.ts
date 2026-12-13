@@ -165,3 +165,30 @@ await check('old cached catalogs restore raw promotion metadata while dropping s
     assert.ok(!('busyLevel' in JSON.parse(readFileSync(path, 'utf8')).models[0]))
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
+
+test('a malformed cached promotion cannot break other badges or appear outside its own roster', () => {
+  const [candidate, fallback] = parseWorkBuddyPromos([{
+    modelIds: ['m1'], badge: { label: '时段优惠' },
+    schedule: { timezone: 'Asia/Shanghai', daily: [{ start: '21:00', end: '24:00' }] },
+  }], [{ modelIds: ['m1'], badge: { label: '普通倍率' } }])
+  for (const invalid of [null, { ...candidate, daily: null }, { ...candidate, daily: [{}, null] },
+    { ...candidate, daily: [...candidate.daily!, null] }, { ...candidate, daily: [{ start: 'x', end: 'x' }] },
+    { ...candidate, modelIds: ['m2'] }, { ...candidate, label: {} }]) {
+    const promoCandidates = [invalid, fallback] as typeof candidate[]
+    assert.equal(resolveModelPromo({ id: 'm1', promoCandidates }, at('21:00:00'))?.label, '普通倍率')
+  }
+  assert.equal(resolveModelPromo({ id: 'openpangu-2.1-pro', ratio: 7 as any }), undefined)
+})
+
+test('an invalid promotion schedule cannot turn a timed offer into an all-day badge', () => {
+  const daily = { timezone: 'Asia/Shanghai', daily: [{ start: '21:00', end: '24:00' }] }
+  const resolve = (schedule: unknown, time = '21:00:00') => resolveModelPromo({
+    promoCandidates: parseWorkBuddyPromos([{ modelIds: ['m1'], badge: { label: '时段优惠' }, schedule }], []),
+  }, at(time))
+  for (const schedule of ['bad', [], { validFrom: 5 }, { validUntil: [] },
+    { ...daily, daily: [{ start: '24:00', end: '24:00' }] }]) {
+    assert.equal(resolve(schedule), undefined)
+  }
+  assert.equal(resolve(daily)?.label, '时段优惠')
+  assert.equal(resolve(daily, '00:00:00'), undefined)
+})

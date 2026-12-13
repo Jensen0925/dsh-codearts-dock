@@ -117,9 +117,39 @@ test('an old roster is detached before new credentials resolve, including failed
   assert.equal(during.scope, null)
   assert.equal(during.source, 'fallback')
   assert.ok(!during.models.some(model => model.id === 'model-A'))
+  const before = readPreferences()
+  assert.equal((await app.request('/preferences/save', { scope: null, enabledModelIds: ['model-B'] })).status, 409)
+  assert.deepEqual(readPreferences(), before)
   credentialFailure = true
   pending.release(); await refreshing
   assert.ok(!(await app.request('/models')).body.models.some(model => model.id === 'model-A'))
+})
+
+test('partial model saves preserve the other choice, including after switching accounts', async () => {
+  const app = activate()
+  roster = ['model-A', 'model-2']
+  await app.request('/refresh')
+  const scope = (await app.request('/models')).body.scope
+  const modelOverrides = { 'model-A': { images: true } }
+  const patch = async (fields: object) => {
+    const result = await app.request('/preferences/save', { scope, ...fields })
+    assert.equal(result.status, 200)
+    return result.body.preferences
+  }
+  await patch({ enabledModelIds: ['model-A'] })
+  assert.deepEqual((await patch({ modelOverrides })).enabledModelIds, ['model-A'])
+  assert.deepEqual((await patch({ enabledModelIds: null })).modelOverrides, modelOverrides)
+  await patch({ enabledModelIds: ['model-A'] })
+  select('B'); roster = ['model-B']; await app.request('/refresh')
+  const otherScope = (await app.request('/models')).body.scope
+  await app.request('/preferences/save', { scope: otherScope, enabledModelIds: ['model-B'], modelOverrides: {} })
+  select('A'); roster = ['model-A', 'model-2']; await app.request('/refresh')
+  const restored = (await app.request('/models')).body
+  assert.deepEqual(restored.enabledIds, ['model-A'])
+  assert.deepEqual(restored.models[0].overrides, modelOverrides['model-A'])
+  assert.deepEqual(readPreferences().modelSelectionScopes[scope], { enabledModelIds: ['model-A'], modelOverrides })
+  assert.deepEqual(readPreferences().enabledModelIds, ['model-A'])
+  assert.deepEqual(readPreferences().modelOverrides, modelOverrides)
 })
 
 test('a credential renewal that changes its input restarts initial discovery immediately', async () => {
@@ -203,4 +233,118 @@ test('a late health probe cannot combine an old balance with current credentials
 test('host configuration enforces the same refresh bounds as HTTP preferences', () => {
   for (const refreshIntervalMs of [1, 60000.5, 86400001, Infinity]) assert.throws(() => Config({ refreshIntervalMs }))
   assert.equal(Config({ refreshIntervalMs: 60000 }).refreshIntervalMs, 60000)
+})
+
+test('an older refresh cannot report the new account’s successful discovery as its own', async () => {
+  const app = activate()
+  await app.request('/refresh')
+  const pending = gate(); modelGate = pending.wait
+  const old = app.request('/refresh')
+  await pending.entered
+  select('B'); roster = ['model-B']; modelGate = undefined
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  pending.release()
+  const response = await old
+  assert.equal(response.body.ok, false)
+  assert.match(response.body.error, /变更/)
+})
+
+test('a detached catalog cannot test or save a selection under the previous scope', async () => {
+  const app = activate(); await app.request('/refresh')
+  const before = readPreferences()
+  const pending = gate(); credentialGate = pending.wait
+  select('B'); roster = ['model-B']
+  const next = app.request('/refresh'); await pending.entered
+  try {
+    assert.equal((await app.request('/models/select', { scope: null, enabledIds: ['model-A'] })).status, 409)
+    assert.equal((await app.request('/models/test', { scope: null, modelId: 'model-A' })).status, 409)
+    assert.deepEqual(readPreferences(), before)
+  } finally { pending.release(); await next }
+})
+
+test('an active balance is discarded when the source changes while reading', async () => {
+  const app = activate({ refreshIntervalMs: 90000 }); await app.request('/refresh')
+  const pending = gate(); creditGate = pending.wait
+  const old = app.request('/account')
+  await pending.entered
+  select('B'); pending.release()
+  const response = await old
+  assert.equal(response.body.ok, false)
+  assert.equal(response.body.stale, true)
+  assert.ok(!response.body.credit)
+  const current = (await app.request('/account')).body
+  assert.equal(current.credit.remain, 10)
+  assert.equal(current.refreshIntervalMs, 90000)
+})
+
+test('restored cached models are announced even when the first network refresh fails', async () => {
+  const first = activate(); await first.request('/refresh'); await first.dispose()
+  fail = true
+  const second = activate(); await second.request('/refresh')
+  assert.equal((await second.request('/models')).body.source, 'cache')
+  assert.deepEqual(second.events, [['llm/models-updated', 'codearts-dock']])
+})
+
+test('host schema defaults keep every model enabled and a blank gateway uses the built-in endpoint', async () => {
+  const app = activate(Config({ gateway: '  ', registerProvider: false }))
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  const current = (await app.request('/models')).body
+  assert.equal(current.enabledIds, null)
+  assert.ok(current.models.every(model => model.enabled))
+  assert.equal((await app.request('/status')).body.settings.gateway, null)
+})
+
+test('large enterprise selections survive discovery, automatic freezing and both save routes', async () => {
+  roster = Array.from({ length: 640 }, (_, i) => `model-${i}-${'a'.repeat(110)}`)
+  const app = activate(); await app.request('/refresh')
+  const prior = roster.slice()
+  roster.push('new-model')
+  const refreshed = await app.request('/refresh')
+  assert.equal(refreshed.body.ok, true)
+  const current = (await app.request('/models')).body
+  assert.deepEqual(current.enabledIds, prior)
+  const scope = current.scope
+  assert.equal((await app.request('/models/select', { scope, enabledIds: prior.slice(1) })).status, 200)
+  assert.equal((await app.request('/preferences/save', { scope, enabledModelIds: prior })).status, 200)
+  assert.deepEqual(readPreferences().enabledModelIds, prior)
+})
+
+test('a full UTF-8 selection fits when long model IDs occur in both settings fields', async () => {
+  const app = activate(); await app.request('/refresh')
+  const enabledIds = Array.from({ length: 10500 }, (_, i) => String(i).padStart(200, '模'))
+  const overrides = Object.fromEntries(enabledIds.map(id => [id, { images: true, allowOff: false, defaultStrength: 'high', context: 131072 }]))
+  const result = await app.request('/models/select', { enabledIds, overrides })
+  assert.equal(result.status, 200)
+  const saved = readPreferences()
+  assert.equal(saved.enabledModelIds.length, enabledIds.length)
+  assert.equal(saved.modelOverrides[enabledIds.at(-1)!].defaultStrength, 'high')
+})
+
+test('a removed account is absent from a batch even when its own inspection finished first', async () => {
+  const app = activate(); await app.request('/refresh')
+  const a = (await accounts.addAccount({ ak: 'FAKE_FAST_AK', sk: 'FAKE_FAST_SK' })).account
+  const b = (await accounts.addAccount({ ak: 'FAKE_SLOW_AK', sk: 'FAKE_SLOW_SK' })).account
+  const pending = gate()
+  let position = 0
+  creditGate = async () => { if (++position === 2) await pending.wait() }
+  const batch = app.request('/accounts/check-all', {})
+  await pending.entered
+  await new Promise(setImmediate)
+  await accounts.removeAccount(a.id)
+  pending.release()
+  assert.deepEqual((await batch).body.accounts.map(account => account.id), [b.id])
+})
+
+test('a removed account does not return a successful check containing a null row', async () => {
+  const app = activate(); await app.request('/refresh')
+  const { account } = await accounts.addAccount({ ak: 'FAKE_REMOVE_AK', sk: 'FAKE_REMOVE_SK' })
+  const pending = gate(); creditGate = pending.wait
+  const probe = app.request('/accounts/check', { id: account.id }); await pending.entered
+  await accounts.removeAccount(account.id)
+  pending.release()
+  const response = await probe
+  assert.equal(response.status, 200)
+  assert.equal(response.body.ok, false)
+  assert.equal(response.body.stale, true)
+  assert.match(response.body.error, /移除/)
 })

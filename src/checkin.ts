@@ -37,7 +37,7 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { CONFIG_DIR, configCandidates } from './paths.js'
-import { claimBenefit, listBenefits } from './account.js'
+import { claimBenefit, isBenefitExpired, isRewardGone, listBenefits } from './account.js'
 import { BEIJING_UTC_OFFSET_MS, beijingDayKey } from './checkin-time.js'
 
 /** File holding the per-account claim record. */
@@ -63,11 +63,13 @@ export function checkinFailure(error) {
 export function retryStatus(attempt, now = new Date()) {
   if (!attempt) return { attemptCount: 0, maxAttempts: MAX_CHECKIN_ATTEMPTS, retryable: false, retryState: 'not_attempted', nextRetryAt: null, lastError: null }
   const attemptCount = Number.isInteger(attempt.attemptCount) && attempt.attemptCount > 0 ? Math.min(attempt.attemptCount, MAX_CHECKIN_ATTEMPTS) : 1
-  const retryable = !attempt.claimed && (typeof attempt.retryable === 'boolean' ? attempt.retryable : checkinFailure(attempt.error ?? '').retryable)
+  const claimed = attempt.claimed || attempt.failureKind === 'already_claimed'
+  const retryable = !claimed && (typeof attempt.retryable === 'boolean' ? attempt.retryable : checkinFailure(attempt.error ?? '').retryable)
   const fallbackAt = Number(attempt.at) + CHECKIN_RETRY_DELAYS_MS[Math.min(attemptCount - 1, 1)]
   const nextRetryAt = retryable && attemptCount < MAX_CHECKIN_ATTEMPTS ? (Number.isFinite(attempt.nextRetryAt) ? attempt.nextRetryAt : Number.isFinite(fallbackAt) ? fallbackAt : null) : null
-  const retryState = attempt.claimed || attempt.failureKind === 'already_claimed' ? 'claimed' : attempt.inProgress && Number(attempt.nextRetryAt) > now.getTime() ? 'in_progress' : attemptCount >= MAX_CHECKIN_ATTEMPTS && retryable ? 'exhausted' : !retryable ? 'skipped' : nextRetryAt !== null && nextRetryAt > now.getTime() ? 'cooling' : 'ready'
-  return { attemptCount, maxAttempts: MAX_CHECKIN_ATTEMPTS, retryable, retryState, nextRetryAt, lastError: attempt.error ?? null, failureKind: attempt.failureKind ?? checkinFailure(attempt.error ?? '').failureKind }
+  const retryState = claimed ? 'claimed' : attempt.inProgress && Number(attempt.nextRetryAt) > now.getTime() ? 'in_progress' : attemptCount >= MAX_CHECKIN_ATTEMPTS && retryable ? 'exhausted' : !retryable ? 'skipped' : nextRetryAt !== null && nextRetryAt > now.getTime() ? 'cooling' : 'ready'
+  const failureKind = attempt.failureKind ?? (attempt.error ? checkinFailure(attempt.error).failureKind : undefined)
+  return { attemptCount, maxAttempts: MAX_CHECKIN_ATTEMPTS, retryable, retryState, nextRetryAt, lastError: claimed ? null : attempt.error ?? null, failureKind }
 }
 
 /** Account claims serialize while unrelated accounts can progress independently. */
@@ -119,21 +121,9 @@ const DAILY_CAMPAIGN_HINT = KNOWN_DAILY_CAMPAIGNS[0].hint
  * already does, and an id that vanishes upstream simply stops matching.
  */
 function isDailyCampaign(item) {
+  if (item?.type && item.type !== 'USER_LOGIN') return false
   if (DAILY_RANKS.has(item?.campaignId)) return true
   return typeof item?.title === 'string' && item.title.includes(DAILY_CAMPAIGN_HINT)
-}
-
-/** Whether upstream's status says this reward is already gone. */
-function isRewardGone(item) {
-  // `CONFIRMED` / `CLAIMED` / `CONSUMED` all mean the reward is gone.
-  return ['CONFIRMED', 'CLAIMED', 'CONSUMED'].includes(item?.status)
-}
-
-/** Whether a campaign's declared expiry has already passed. */
-function isExpired(item, now) {
-  if (!item?.expireAt) return false
-  const at = Date.parse(item.expireAt)
-  return !Number.isFinite(at) || at <= now.getTime()
 }
 
 /**
@@ -150,7 +140,7 @@ function isExpired(item, now) {
 function signedToday(item, state, accountId, now) {
   const attempt = accountId ? attemptToday(state, accountId, item.campaignId, now) : undefined
   if (attempt?.claimed === true || attempt?.failureKind === 'already_claimed') return true
-  return isDailyCampaign(item) && isRewardGone(item) && !isExpired(item, now)
+  return isDailyCampaign(item) && isRewardGone(item) && !isBenefitExpired(item, now)
 }
 
 /**
@@ -304,7 +294,7 @@ export function attemptedToday(state, accountId, campaignId, now = new Date()) {
  * @returns {boolean} whether claiming it is allowed.
  */
 export function isManuallyClaimable(item) {
-  return item?.claimable === true && item?.triggerMode === 'MANUAL_CLAIM'
+  return item?.claimable === true && item?.triggerMode === 'MANUAL_CLAIM' && !isRewardGone(item)
 }
 
 /**
@@ -348,8 +338,8 @@ function rewardAmount(item) {
 export function dailyCampaignOf(items) {
   const list = Array.isArray(items) ? items : []
   return (
-    list.find((item) => item.campaignId === 34) ??
-    list.find((item) => typeof item.title === 'string' && item.title.includes(DAILY_CAMPAIGN_HINT))
+    list.find((item) => item?.campaignId === 34) ??
+    list.find((item) => typeof item?.title === 'string' && item.title.includes(DAILY_CAMPAIGN_HINT))
   )
 }
 
@@ -379,7 +369,12 @@ export async function readCheckin(client, options = {}) {
     return failedRead(`读取福利列表失败：${error?.message ?? error}`, readFailureToday(state, options.accountId, now), now)
   }
 
-  const eligible = claimableCampaigns(items).filter((item) => !isExpired(item, now))
+  const readAttempt = readFailureToday(state, options.accountId, now)
+  // Merely inspecting the account doesn't reset a shared list retry budget.
+  // Manual sign-in can recover credential preparation once it succeeds.
+  const readRetry = readAttempt && !isCredentialReadFailure(readAttempt) ? retryStatus(readAttempt, now) : undefined
+  const blocked = readRetry && readRetry.retryState !== 'ready'
+  const eligible = claimableCampaigns(items).filter((item) => !isBenefitExpired(item, now))
   // Daily campaigns signed today — here or anywhere else — plus everything still
   // claimable, so the count answers "signed or not" instead of collapsing to
   // "no campaign" the moment the last one is claimed.
@@ -405,7 +400,12 @@ export async function readCheckin(client, options = {}) {
     // covers the window between a successful claim and upstream catching up.
     const claimedToday = signedToday(item, state, options.accountId, now)
     const attempt = options.accountId ? attemptToday(state, options.accountId, item.campaignId, now) : undefined
-    const retry = retryStatus(attempt, now)
+    const campaignRetry = retryStatus(attempt, now)
+    const waitForList = blocked && !claimedToday && (['not_attempted', 'ready'].includes(campaignRetry.retryState) ||
+      campaignRetry.retryState === 'cooling' && (readRetry.nextRetryAt === null || readRetry.nextRetryAt > campaignRetry.nextRetryAt))
+    const retry = claimedToday
+      ? { ...campaignRetry, retryState: 'claimed', retryable: false, nextRetryAt: null, lastError: null, failureKind: undefined }
+      : waitForList ? readRetry : campaignRetry
     const claimable = isManuallyClaimable(item) && !claimedToday && ['not_attempted', 'ready'].includes(retry.retryState)
     return {
       key: campaignKey(item.campaignId),
@@ -420,7 +420,7 @@ export async function readCheckin(client, options = {}) {
       title: item.title,
       claimedToday,
       ...retry,
-      reason: attempt && !claimedToday ? retryReason(item.title, retry) : undefined,
+      reason: waitForList ? retryReason('福利列表读取', retry) : attempt && !claimedToday ? retryReason(item.title, retry) : undefined,
       expireAt: item.expireAt,
     }
   })
@@ -498,7 +498,6 @@ function failedRead(reason, attempt, now = new Date()) {
  * @param {object} options claim options.
  * @param {string} options.accountId whose record to update.
  * @param {Date} [options.now] clock, for tests.
- * @param {boolean} [options.force] claim even when the local record says it was attempted today (never used by the batch action).
  * @param {boolean} [options.dailyOnly] ignore non-recurring rewards (used by automatic daily check-in).
  * @param {() => boolean} [options.shouldContinue] stop before the next campaign when a scheduled run is disabled.
  * @param {AbortSignal} [options.signal] plugin lifetime; prevents commits after unload.
@@ -507,7 +506,8 @@ function failedRead(reason, attempt, now = new Date()) {
 export function claimDaily(client, options) {
   if (!options || typeof options.accountId !== 'string' || options.accountId.length === 0 || ['__proto__', 'constructor', 'prototype'].includes(options.accountId)) return Promise.reject(new Error('缺少有效的签到账号'))
   const previous = claimLocks.get(options.accountId) ?? Promise.resolve()
-  const result = previous.then(() => claimDailyUnlocked(client, options))
+  const expectedDay = options.expectedDay ?? todayKey(options.now)
+  const result = previous.then(() => claimDailyUnlocked(client, options, expectedDay))
   const tail = result.catch(() => {})
   claimLocks.set(options.accountId, tail)
   void tail.then(() => { if (claimLocks.get(options.accountId) === tail) claimLocks.delete(options.accountId) })
@@ -550,12 +550,14 @@ function retryReason(label, retry) {
   return retry.lastError ?? null
 }
 
-async function claimDailyUnlocked(client, options) {
+async function claimDailyUnlocked(client, options, expectedDay) {
   // Explicit test dates remain fixed; production rechecks time after network
   // work so a slow failure cannot consume its own retry cooldown.
   const clock = () => options.now ?? new Date()
   let now = clock()
+  const expired = () => ({ claimed: false, amount: 0, reasons: ['签到日期已变更，请重新签到'], campaigns: [], nextRetryAt: null })
   options.signal?.throwIfAborted()
+  if (todayKey(now) !== expectedDay) return expired()
   if (options.shouldContinue && !options.shouldContinue()) return { claimed: false, amount: 0, reasons: [], campaigns: [], nextRetryAt: null }
   const state = readCheckinState()
   const readAttempt = readFailureToday(state, options.accountId, now)
@@ -567,17 +569,23 @@ async function claimDailyUnlocked(client, options) {
   try {
     items = await listBenefits(client)
     options.signal?.throwIfAborted()
+    if (todayKey(clock()) !== expectedDay) return expired()
     if (options.shouldContinue && !options.shouldContinue()) return { claimed: false, amount: 0, reasons: [], campaigns: [], nextRetryAt: null }
-    if (readAttempt) await mutateCheckinState((latest) => { delete latest.readFailures[options.accountId] }, options)
+    if (readAttempt) await mutateCheckinState((latest) => {
+      // An old response must not clear a newer failure from another preflight.
+      if (JSON.stringify(latest.readFailures[options.accountId]) === JSON.stringify(readAttempt)) delete latest.readFailures[options.accountId]
+    }, options)
   } catch (error) {
     options.signal?.throwIfAborted()
     if (options.shouldContinue && !options.shouldContinue()) return { claimed: false, amount: 0, reasons: [], campaigns: [], nextRetryAt: null }
     const failedAt = clock()
+    if (todayKey(failedAt) !== expectedDay) return expired()
     const entry = await recordCheckinReadFailure(options.accountId, error, { now: failedAt, signal: options.signal, shouldContinue: options.shouldContinue })
     return { claimed: false, amount: 0, reasons: [entry.error], campaigns: [], readFailure: true, ...retryStatus(entry, failedAt) }
   }
 
   now = clock()
+  if (todayKey(now) !== expectedDay) return expired()
   if (options.shouldContinue && !options.shouldContinue()) return { claimed: false, amount: 0, reasons: [], campaigns: [], nextRetryAt: null }
   // Retire pending retries when the fresh list says they are no longer
   // eligible. Otherwise a past-due record would reschedule a tight read loop.
@@ -585,24 +593,29 @@ async function claimDailyUnlocked(client, options) {
   for (const [key, attempt] of Object.entries(state.accounts[options.accountId] ?? {})) {
     if (attempt.day !== todayKey(now) || attempt.claimed || !retryStatus(attempt, now).retryable) continue
     const item = items.find((entry) => campaignKey(entry.campaignId) === key)
-    if (item && isManuallyClaimable(item) && !isExpired(item, now)) continue
+    if (item && isManuallyClaimable(item) && !isBenefitExpired(item, now)) {
+      // A renumbered daily may turn into a manual-only offer. Keep its
+      // manual retry budget, but remove it from the automatic schedule.
+      if (options.dailyOnly && attempt.daily !== false && !isDailyCampaign(item)) retired.push([key, { ...attempt, daily: false }])
+      continue
+    }
     const reason = item && isRewardGone(item) ? '上游已标记领取，不再重试' : '上游活动已不可领取，不再重试'
     retired.push([key, { ...attempt, retryable: false, inProgress: false, nextRetryAt: undefined, error: reason, failureKind: item && isRewardGone(item) ? 'already_claimed' : 'ineligible' }])
   }
   if (retired.length) await mutateCheckinState((latest) => { for (const [key, attempt] of retired) (latest.accounts[options.accountId] ??= {})[key] = attempt }, options)
-  const eligible = claimableCampaigns(items).filter((item) => !isExpired(item, now) && (!options.dailyOnly || isDailyCampaign(item)) && (options.campaignId === undefined || item.campaignId === options.campaignId))
-  if (eligible.length === 0) return { claimed: false, amount: 0, reasons: options.dailyOnly ? [] : ['上游当前没有可领取的福利活动'], campaigns: [], nextRetryAt: null }
+  const eligible = claimableCampaigns(items).filter((item) => !isBenefitExpired(item, now) && (!options.dailyOnly || isDailyCampaign(item)) && (options.campaignId === undefined || item.campaignId === options.campaignId))
+  if (eligible.length === 0) return { claimed: false, amount: 0, skipped: true, reasons: options.dailyOnly ? [] : ['上游当前没有可领取的福利活动'], campaigns: [], nextRetryAt: null }
   const results = []
   for (const item of eligible) {
     options.signal?.throwIfAborted()
-    if (options.shouldContinue && !options.shouldContinue()) break
-    results.push(await claimOne(client, { clock, item, accountId: options.accountId, signal: options.signal, shouldContinue: options.shouldContinue }))
+    if (todayKey(clock()) !== todayKey(now) || options.shouldContinue && !options.shouldContinue()) break
+    results.push(await claimOne(client, { clock, item, accountId: options.accountId, signal: options.signal, shouldContinue: options.shouldContinue, dailyOnly: options.dailyOnly }))
   }
   const successful = results.filter((result) => result.claimed)
   return {
     claimed: successful.length > 0,
     amount: successful.reduce((sum, result) => sum + (result.amount ?? 0), 0),
-    reasons: results.filter((result) => !result.claimed && result.reason).map((result) => result.reason),
+    reasons: results.filter((result) => result.retryState !== 'claimed' && result.reason).map((result) => result.reason),
     campaigns: results,
     nextRetryAt: earliestRetry(results),
   }
@@ -614,20 +627,19 @@ export async function recordCheckinReadFailure(accountId, error, { now = new Dat
   return mutateCheckinState((state) => {
     const existing = readFailureToday(state, accountId, now)
     const retry = retryStatus(existing, now)
-    if (existing && ['cooling', 'in_progress', 'exhausted'].includes(retry.retryState)) return existing
+    if (existing && retry.retryState !== 'ready') return existing
     const attemptCount = Math.min(retry.attemptCount + 1, MAX_CHECKIN_ATTEMPTS)
     // Once campaign-list reads used this budget, a later credential failure
     // cannot make that history removable by the credential recovery path.
     const failurePhase = existing && !isCredentialReadFailure(existing) ? 'benefits' : phase
     const entry = { day: todayKey(now), at: now.getTime(), claimed: false, attemptCount, phase: failurePhase, ...failure, error: `${prefix}：${error?.message ?? error}`, ...(failure.retryable && attemptCount < MAX_CHECKIN_ATTEMPTS ? { nextRetryAt: now.getTime() + CHECKIN_RETRY_DELAYS_MS[attemptCount - 1] } : {}) }
-    if (failure.retryable) state.readFailures[accountId] = entry
-    else delete state.readFailures[accountId]
+    state.readFailures[accountId] = entry
     return entry
   }, { signal, shouldContinue })
 }
 
 /** Reserve the attempt durably before posting, so a crash cannot erase it. */
-async function claimOne(client, { clock, item, accountId, signal, shouldContinue = () => true }) {
+async function claimOne(client, { clock, item, accountId, signal, shouldContinue = () => true, dailyOnly }) {
   const now = clock()
   const key = campaignKey(item.campaignId)
   const label = item.title || `campaign ${item.campaignId}`
@@ -637,11 +649,13 @@ async function claimOne(client, { clock, item, accountId, signal, shouldContinue
   const attemptCount = retry.attemptCount + 1
   const base = { day: todayKey(now), at: now.getTime(), claimed: false, attemptCount, daily: isDailyCampaign(item), retryable: true, inProgress: true, nextRetryAt: now.getTime() + CHECKIN_RETRY_DELAYS_MS[Math.min(attemptCount - 1, 1)] }
   await storeAttempt(accountId, key, base, { signal, shouldContinue })
-  const amount = rewardAmount(item)
   let result
   try {
     // claimBenefit re-reads the current upstream eligibility before any POST.
-    result = await claimBenefit(client, item.campaignId, { shouldContinue: () => !signal?.aborted && shouldContinue() })
+    result = await claimBenefit(client, item.campaignId, {
+      clock, expectedDay: base.day, isEligible: dailyOnly ? isDailyCampaign : undefined,
+      shouldContinue: () => !signal?.aborted && shouldContinue(),
+    })
   } catch (error) {
     result = { ok: false, reason: error?.message ?? String(error), failure: { name: error?.name, code: error?.code, status: error?.status } }
   }
@@ -654,13 +668,15 @@ async function claimOne(client, { clock, item, accountId, signal, shouldContinue
     await mutateCheckinState(state => {
       const current = state.accounts[accountId]?.[key]
       if (current?.at !== base.at || current?.attemptCount !== base.attemptCount || !current.inProgress) return
-      if (existing) state.accounts[accountId][key] = existing
+      if (existing) state.accounts[accountId][key] = result.notDaily ? { ...existing, daily: false } : existing
       else {
         delete state.accounts[accountId][key]
         if (!Object.keys(state.accounts[accountId]).length) delete state.accounts[accountId]
       }
     }, { signal })
-    return { key, campaignId: item.campaignId, label, claimed: false, cancelled: true, ...retryStatus(existing, clock()) }
+    const at = clock()
+    if (result.notDaily || todayKey(at) !== base.day) return { key, campaignId: item.campaignId, label, claimed: false, cancelled: true, reason: result.notDaily ? undefined : result.reason, ...retryStatus(undefined, at) }
+    return { key, campaignId: item.campaignId, label, claimed: false, cancelled: true, ...retryStatus(existing, at) }
   }
   if (!result.ok) {
     const failedAt = clock()
@@ -671,6 +687,7 @@ async function claimOne(client, { clock, item, accountId, signal, shouldContinue
     await storeAttempt(accountId, key, entry, { signal })
     return { key, campaignId: item.campaignId, label, claimed: false, reason: result.reason, ...retryStatus(entry, failedAt) }
   }
+  const amount = rewardAmount(result.campaign)
   const entry = { ...base, inProgress: false, claimed: true, retryable: false, amount }
   delete entry.nextRetryAt
   await storeAttempt(accountId, key, entry, { signal })
@@ -688,9 +705,12 @@ export function nextCheckinRetryAt({ accountIds, dailyOnly = false, now = new Da
   const retries = []
   for (const [accountId, campaigns] of Object.entries(state.accounts)) {
     if (allowed && !allowed.has(accountId)) continue
+    // Claim attempts cannot run until their account can read the list again.
+    // Scheduling a past-due POST during that wait creates a one-second loop.
+    if (readFailureToday(state, accountId, now)) continue
     for (const [key, attempt] of Object.entries(campaigns)) {
       if (attempt.day !== todayKey(now)) continue
-      if (dailyOnly && attempt.daily !== true && !DAILY_RANKS.has(Number(key))) continue
+      if (dailyOnly && !(attempt.daily ?? DAILY_RANKS.has(Number(key)))) continue
       retries.push(retryStatus(attempt, now))
     }
   }
@@ -709,23 +729,25 @@ export function nextCheckinRetryAt({ accountIds, dailyOnly = false, now = new Da
  * account failing never stops the rest.
  *
  * @param {object} options run options.
- * @param {Array<{id: string, client: import('./gateway.js').MadaoClient}>} options.targets accounts to check, in order.
+ * @param {Array<{id: string, client: import('./gateway.js').MadaoClient, isCurrent?: () => boolean}>} options.targets accounts to check, in order.
  * @param {Date} [options.now] clock, for tests.
  * @param {boolean} [options.dailyOnly] restrict claims to recurring daily campaigns.
  * @param {() => boolean} [options.shouldContinue] checked before each account.
  * @param {(id: string) => boolean} [options.shouldInclude] recheck membership before each account and claim.
  * @returns {Promise<{attempted: number, claimed: number, skipped: number, failures: Array<{id: string, reason: string, failureKind?: string}>}>} the summary.
  */
-export async function claimAllDaily({ targets, now = undefined as Date | undefined, dailyOnly = false, signal = undefined as AbortSignal | undefined, shouldContinue = () => true, shouldInclude = () => true }) {
+export async function claimAllDaily({ targets, now = undefined as Date | undefined, expectedDay = todayKey(now), dailyOnly = false, signal = undefined as AbortSignal | undefined, shouldContinue = () => true, shouldInclude = () => true }) {
   const summary: { attempted: number; claimed: number; skipped: number; failures: Array<{ id: string; reason: string; failureKind?: string }> } = { attempted: 0, claimed: 0, skipped: 0, failures: [] }
 
   for (const target of targets ?? []) {
     signal?.throwIfAborted()
     if (!shouldContinue()) break
-    if (!shouldInclude(target.id)) continue
+    const current = () => shouldInclude(target.id) && (target.isCurrent?.() ?? true)
+    if (!current()) continue
     summary.attempted += 1
     try {
-      const result = await claimDaily(target.client, { accountId: target.id, now, force: false, dailyOnly, signal, shouldContinue: () => shouldContinue() && shouldInclude(target.id) })
+      const result = await claimDaily(target.client, { accountId: target.id, now, expectedDay, dailyOnly, signal, shouldContinue: () => shouldContinue() && current() })
+      if (result.skipped) { summary.skipped += 1; continue }
       if (result.claimed) summary.claimed += 1
       else if (result.reasons.length === 0) summary.skipped += 1
       for (const reason of result.reasons) {
@@ -746,7 +768,7 @@ export async function claimAllDaily({ targets, now = undefined as Date | undefin
  *
  * An account counts as done only when every campaign it could claim has been
  * dealt with; a half-signed account is still pending.
- * @param {Array<{id: string, label: string}>} accounts the pool, in display order.
+ * @param {Array<{id: string, label: string, state?: object, checkin?: object}>} accounts the pool, in display order.
  * @param {Date} [now] clock, for tests.
  * @returns {{total: number, done: number, pending: number, lastError?: string}} today's progress.
  */
@@ -756,6 +778,17 @@ export function todaySummary(accounts, now = new Date()) {
   let done = 0
   let lastError
   for (const account of accounts ?? []) {
+    // A fresh roster also knows about web claims and newly published rewards
+    // that have no local attempt. The account and check-in routes name it differently.
+    const live = account.checkin ?? account.state
+    if (live?.available && typeof live.claimedToday === 'boolean') {
+      if (live.claimedToday) done += 1
+      else {
+        const failure = live.campaigns?.find(campaign => !campaign.claimedToday && campaign.lastError)
+        if (failure) lastError ??= `${account.label}：${failure.lastError}`
+      }
+      continue
+    }
     const entry = state.accounts[account.id] ?? {}
     const attempts = Object.values(entry).filter((attempt) => isAttempt(attempt) && attempt.day === today)
     if (attempts.length === 0) continue

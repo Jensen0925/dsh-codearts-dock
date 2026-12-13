@@ -79,19 +79,21 @@ function parseDaily(value: unknown): PromoDailyWindow | undefined {
   const endText = text(item.end, item.to, item.endTime)
   const start = parseClock(startText)
   const end = parseClock(endText)
-  return start === undefined || end === undefined ? undefined : { start: startText!, end: endText! }
+  return start === undefined || start === 1440 || end === undefined ? undefined : { start: startText!, end: endText! }
 }
 
 function parseCandidate(value: unknown, source: PromoSource): ModelPromoCandidate | undefined {
   const item = record(value)
   const badge = record(item?.badge)
   if (!item || !badge || item.enabled === false || !Array.isArray(item.modelIds)) return undefined
-  const modelIds = [...new Set(item.modelIds.filter((id): id is string => typeof id === 'string' && id !== ''))]
+  const modelIds = [...new Set(item.modelIds.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))]
   const label = text(badge.label, badge.labelZh, badge.labelEn)
   if (modelIds.length === 0 || !label) return undefined
 
   const shortLabel = text(badge.shortLabel, badge.labelShort, badge.compactLabel, badge.menuLabel, badge.short) ?? label
   const schedule = record(item.schedule)
+  const invalidSchedule = (item.schedule != null && !schedule) ||
+    [schedule?.validFrom, schedule?.validUntil].some(value => value != null && !text(value))
   const rawDaily = schedule?.daily
   const dailyDeclared = rawDaily !== undefined && rawDaily !== null && !(Array.isArray(rawDaily) && rawDaily.length === 0)
   const daily = Array.isArray(rawDaily) ? rawDaily.map(parseDaily).filter((window): window is PromoDailyWindow => window !== undefined) : []
@@ -103,7 +105,7 @@ function parseCandidate(value: unknown, source: PromoSource): ModelPromoCandidat
     source,
     modelIds,
     priority,
-    enabled: item.enabled !== false,
+    enabled: !invalidSchedule,
     label,
     labelEn: text(badge.labelEn),
     shortLabel,
@@ -153,10 +155,12 @@ export function promosByModel(candidates: readonly ModelPromoCandidate[]): Map<s
 
 function withinLifetime(candidate: ModelPromoCandidate, nowMs: number): boolean {
   if (candidate.validFrom !== undefined) {
+    if (typeof candidate.validFrom !== 'string') return false
     const from = Date.parse(candidate.validFrom)
     if (!Number.isFinite(from) || nowMs < from) return false
   }
   if (candidate.validUntil !== undefined) {
+    if (typeof candidate.validUntil !== 'string') return false
     const until = Date.parse(candidate.validUntil)
     if (!Number.isFinite(until) || nowMs >= until) return false
   }
@@ -181,17 +185,19 @@ function currentMinute(timezone: string, nowMs: number): number | undefined {
 
 function scheduledNow(candidate: ModelPromoCandidate, nowMs: number): boolean {
   if (!candidate.dailyDeclared) return true
-  if (!candidate.dailyUsable || !candidate.timezone) return false
+  if (!candidate.dailyUsable || typeof candidate.timezone !== 'string' || !Array.isArray(candidate.daily)) return false
   const minute = currentMinute(candidate.timezone, nowMs)
   if (minute === undefined) return false
-  return candidate.daily!.some((window) => {
-    const start = parseClock(window.start)!
-    const end = parseClock(window.end)!
-    if (start === end) return true
-    if (end === 1440) return minute >= start
-    if (end > start) return minute >= start && minute < end
-    return minute >= start || minute < end
-  })
+  // Persisted candidates may predate the parser. Validate every window
+  // because the tooltip also reads the windows outside the active one.
+  let active = false
+  for (const window of candidate.daily) {
+    const start = parseClock(window?.start)
+    const end = parseClock(window?.end)
+    if (start === undefined || start === 1440 || end === undefined) return false
+    if (end > start ? minute >= start && minute < end : minute >= start || minute < end) active = true
+  }
+  return active
 }
 
 function compareCandidates(left: ModelPromoCandidate, right: ModelPromoCandidate): number {
@@ -268,7 +274,7 @@ function builtinPromo(model: PromoModel, nowMs: number): ModelPromoCandidate | u
   if (!marker) {
     // Preserve the offer shown in the existing UI, only while that model's rate matches.
     // Do not apply this label to arbitrary low-price models.
-    if (model.id !== 'openpangu-2.1-pro' || model.ratio?.trim().toLowerCase() !== '0.07x') return undefined
+    if (model.id !== 'openpangu-2.1-pro' || typeof model.ratio !== 'string' || model.ratio.trim().toLowerCase() !== '0.07x') return undefined
     return parseCandidate({
       modelIds: [model.id],
       badge: { label: '限时特惠', labelEn: 'Special offer', color: '#10b981', tone: 'success' },
@@ -293,9 +299,15 @@ export function resolveModelPromo(
   model: PromoModel | undefined,
   nowMs: number = Date.now(),
 ): ModelPromoBadge | undefined {
-  if (!model) return undefined
+  if (!model || !Number.isFinite(nowMs)) return undefined
   const candidates = Array.isArray(model.promoCandidates) ? model.promoCandidates : []
-  const eligible = candidates.filter((candidate) => candidate.enabled && withinLifetime(candidate, nowMs))
+  const eligible = candidates.filter((candidate) =>
+    candidate?.enabled === true && text(candidate.label) && text(candidate.shortLabel) &&
+    Number.isFinite(candidate.priority) &&
+    typeof candidate.scheduleDeclared === 'boolean' && typeof candidate.dailyDeclared === 'boolean' &&
+    (!candidate.dailyDeclared || candidate.scheduleDeclared) &&
+    (!model.id || Array.isArray(candidate.modelIds) && candidate.modelIds.includes(model.id)) &&
+    withinLifetime(candidate, nowMs))
   const scheduled = eligible
     .filter((candidate) => candidate.scheduleDeclared && candidate.dailyUsable && scheduledNow(candidate, nowMs))
     .sort(compareCandidates)[0]
@@ -309,11 +321,11 @@ export function resolveModelPromo(
 
   return {
     label: selected.label,
-    labelEn: selected.labelEn ?? selected.label,
+    labelEn: text(selected.labelEn) ?? selected.label,
     shortLabel: selected.shortLabel,
-    shortLabelEn: selected.shortLabelEn ?? selected.shortLabel,
-    color: selected.color,
-    tone: selected.tone ?? 'neutral',
+    shortLabelEn: text(selected.shortLabelEn) ?? selected.shortLabel,
+    color: colorValue(selected.color),
+    tone: selected.tone === 'success' || selected.tone === 'info' || selected.tone === 'warning' ? selected.tone : 'neutral',
     tooltip: {
       zh: detailText(selected, 'zh'),
       en: detailText(selected, 'en'),

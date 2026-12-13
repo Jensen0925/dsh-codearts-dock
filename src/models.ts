@@ -19,6 +19,7 @@
 
 import { GatewayError, MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
 import { errorMessage } from './errors.js'
+import { normalizeEffort, reasoningLevels } from './reasoning.js'
 import { parseWorkBuddyPromos, promosByModel } from './promo.js'
 
 /**
@@ -71,11 +72,11 @@ export const FALLBACK_MODELS = [
 
 /** Untrusted upstream and persisted budgets must be positive safe integers. */
 const positiveInteger = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
+// At the quarter-window output cap, a context must fit at least one output token.
+const validContext = (value: unknown): value is number => positiveInteger(value) && value >= 4
 
 /** Normalize discovery, cached metadata, and selected contexts through one budget. */
 export function normalizeModelBudget<T extends { context?: unknown; maxOutput?: unknown }>(model: T, fallback?: { context?: unknown; maxOutput?: unknown }): (T & { context: number; maxOutput: number }) | undefined {
-  // A context must leave space for at least one output token at the quarter cap.
-  const validContext = (value: unknown): value is number => positiveInteger(value) && value >= 4
   const context = validContext(model.context) ? model.context : validContext(fallback?.context) ? fallback.context : undefined
   if (context === undefined) return undefined
   const output = positiveInteger(model.maxOutput) ? model.maxOutput : positiveInteger(fallback?.maxOutput) ? fallback.maxOutput : MAX_OUTPUT_CAP
@@ -89,7 +90,8 @@ type CatalogClient = { getJson: (path: string, options?: { signal?: AbortSignal 
 /** Never interpret an HTTP-200 business failure as an empty, authoritative roster. */
 function catalogPayload(raw: any, path: string): any {
   for (const envelope of [raw, raw?.data]) {
-    if (envelope?.error || ['FAIL', 'ERROR', 'PARTIAL_SUCCESS'].includes(String(envelope?.status).toUpperCase())
+    if (envelope?.error || envelope?.ok === false || envelope?.success === false
+      || ['FAIL', 'FAILED', 'FAILURE', 'ERROR', 'PARTIAL_SUCCESS'].includes(String(envelope?.status).trim().toUpperCase())
       || (envelope?.code !== undefined && !['0', '200', 'SUCCESS'].includes(String(envelope.code).toUpperCase()))) {
       throw new GatewayError(`模型目录接口返回失败：${path}`)
     }
@@ -106,7 +108,7 @@ function modelId(model: any, enterprise: boolean): string | undefined {
 
 function modelEnabled(model: any): boolean {
   return ![model?.enable, model?.enabled, model?.is_enabled, model?.isEnabled]
-    .some(value => value === false || value === 0 || value === 'false')
+    .some(value => value === false || value === 0 || (typeof value === 'string' && /^(false|0)$/i.test(value.trim())))
 }
 
 /** Normalize wire aliases before deduplication, budgeting and capability discovery. */
@@ -119,12 +121,15 @@ function normalizeWireModel(model: any, enterprise: boolean) {
     catalogSource: enterprise ? 'enterprise' : 'builtin',
     model_id: id,
     model_name: (enterprise ? model.service_name ?? parameters.service_name : undefined) ?? model.model_name ?? model.modelName ?? model.name,
-    context_window: parameters.context_window ?? parameters.contextWindow ?? parameters.context_length ?? parameters.contextLength
-      ?? model.context_window ?? model.contextWindow ?? parameters.input_length,
-    max_tokens: parameters.max_tokens ?? parameters.maxTokens ?? parameters.max_output_tokens ?? parameters.maxOutputTokens
-      ?? (positiveInteger(parameters.output_context_window) ? parameters.output_context_window : undefined)
-      ?? model.max_tokens ?? model.maxTokens
-      ?? (positiveInteger(model.output_context_window) ? model.output_context_window : undefined),
+    // Keep the original field precedence, skipping invalid aliases before falling back.
+    context_window: [
+      parameters.context_window, parameters.contextWindow, parameters.context_length, parameters.contextLength,
+      model.context_window, model.contextWindow, model.context_length, model.contextLength, parameters.input_length, model.input_length,
+    ].find(validContext),
+    max_tokens: [
+      parameters.max_tokens, parameters.maxTokens, parameters.max_output_tokens, parameters.maxOutputTokens, parameters.output_context_window,
+      model.max_tokens, model.maxTokens, model.max_output_tokens, model.maxOutputTokens, model.output_context_window,
+    ].find(positiveInteger),
     supports_images: parameters.supports_images ?? parameters.supportsImages ?? model.supports_images ?? model.supportsImages,
     model_desc: model.model_desc ?? model.modelDesc ?? model.description,
     enable: modelEnabled(model) && modelEnabled(parameters),
@@ -168,6 +173,7 @@ async function readEnterpriseModels(client: CatalogClient, options: { signal?: A
 async function readModelRoster(client: CatalogClient, options: { signal?: AbortSignal; verificationOnly?: boolean } = {}) {
   options.signal?.throwIfAborted()
   const raw = await client.getJson(MODELS_PATH, options)
+  options.signal?.throwIfAborted()
   const data = catalogPayload(raw, MODELS_PATH)
   const payload = { ...data, modelPromotions: data?.modelPromotions ?? raw?.modelPromotions, modelTiers: data?.modelTiers ?? raw?.modelTiers }
   const builtin = raw?.builtinModels ?? data?.builtinModels
@@ -214,7 +220,7 @@ export async function verifyModelCatalog(client: CatalogClient, options: { signa
  * refresh because a secondary endpoint is down would hide every model.
  *
  * @param {import('./gateway.js').MadaoClient} client an authenticated client.
- * @returns {Promise<{models: ModelInfo[], source: 'gateway'|'fallback', error?: string, capabilitiesComplete?: boolean}>} the catalog.
+ * @returns {Promise<{models: ModelInfo[], source: 'gateway'|'fallback', error?: string, capabilitiesComplete?: boolean, invalidVariants?: Set<string>}>} the catalog.
  */
 export async function discoverModels(client, options: { signal?: AbortSignal } = {}) {
   try {
@@ -249,11 +255,18 @@ export async function discoverModels(client, options: { signal?: AbortSignal } =
       payload?.modelTiers,
     )
     const promoMap = promosByModel(promoCandidates)
+    const invalidVariants = new Set<string>()
     const models = available
       .map((model) => {
         const variant = variants[model.model_id]
-        const strengths = [...new Set<string>(Array.isArray(variant?.strengths)
-          ? variant.strengths.filter(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)) : [])]
+        const { strengths } = reasoningLevels({ strengths: variant?.strengths })
+        const defaultStrength = normalizeEffort(variant?.default_strength)
+        // An absent entry or an explicit [] can withdraw levels. A malformed
+        // entry cannot, but valid entries for other models still take effect.
+        if (Object.hasOwn(variants, model.model_id)
+          && (!Array.isArray(variant?.strengths) || (variant.strengths.length && !strengths.length))) {
+          invalidVariants.add(model.model_id)
+        }
         // A matching service ID does not establish an enterprise deployment's
         // context budget. Only builtin records may use the observed defaults.
         const fallback = model.catalogSource === 'builtin'
@@ -264,11 +277,11 @@ export async function discoverModels(client, options: { signal?: AbortSignal } =
           name: typeof model.model_name === 'string' && model.model_name.trim() !== '' ? model.model_name : model.model_id,
           context: model.context_window,
           maxOutput: model.max_tokens,
-          ratio: model.credit?.[0]?.ratio_display,
+          ratio: typeof model.credit?.[0]?.ratio_display === 'string' ? model.credit[0].ratio_display.trim() : undefined,
           supportsImages: model.supports_images === true,
           strengths,
-          defaultStrength: strengths.includes(variant?.default_strength) ? variant.default_strength : undefined,
-          description: model.model_desc,
+          defaultStrength: defaultStrength && strengths.includes(defaultStrength) ? defaultStrength : undefined,
+          description: typeof model.model_desc === 'string' ? model.model_desc : undefined,
           time_slots: model.time_slots,
           promotion: model.promotion ?? model.promo ?? model.promotion_text ?? model.promo_text,
           limitedTimeHalfPrice: model.limited_time_half_price === true || model.limitedTimeHalfPrice === true,
@@ -281,7 +294,10 @@ export async function discoverModels(client, options: { signal?: AbortSignal } =
       return { models: FALLBACK_MODELS, source: 'fallback', error: '网关未返回具有有效上下文长度的可用模型' }
     }
 
-    return { models, source: 'gateway', capabilitiesComplete }
+    return {
+      models, source: 'gateway', capabilitiesComplete: capabilitiesComplete && !invalidVariants.size,
+      invalidVariants: invalidVariants.size ? invalidVariants : undefined,
+    }
   } catch (error) {
     return {
       models: FALLBACK_MODELS,
