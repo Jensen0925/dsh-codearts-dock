@@ -760,6 +760,39 @@ await check('client cache follows secret-key rotation and a changed gateway', as
   assert.deepEqual(created, ['offline-sk-1', 'offline-sk-2', 'offline-sk-2']);
 });
 
+await check('lazy attachment services and Host image budgets produce an image URL', async () => {
+  let getterCalls = 0;
+  let request: any;
+  const imageData = Buffer.from('offline image bytes');
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: { ak: 'AK', sk: 'SK', securityToken: 'TOKEN' } }) },
+    catalog: fakeCatalog(models),
+    attachments: () => {
+      getterCalls++;
+      return {
+        readImageRequest: async (_ref: unknown, target: Record<string, number>) => {
+          // Mirror the Host contract so missing or renamed budget fields fail this test.
+          for (const field of ['width', 'height', 'maxImageBytes', 'imageTargetBytes']) {
+            assert.ok(Number.isSafeInteger(target[field]), `expected integer ${field}`);
+          }
+          assert.deepEqual(target, { width: 120, height: 80, maxImageBytes: 1234, imageTargetBytes: 1234 });
+          return { mediaType: 'image/png', data: imageData };
+        },
+      };
+    },
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* (value) { request = value; yield { finish: 'stop' }; } }),
+  });
+  await collect(adapter, {
+    provider: PROVIDER_ID,
+    model: 'm1',
+    messages: [{ role: 'user', content: [{ type: 'image', attachment: { mediaType: 'image/png', width: 120, height: 80, bytes: 1234 } }] }],
+  });
+  assert.equal(getterCalls, 1);
+  assert.deepEqual(request.messages[0].content, [
+    { type: 'image_url', image_url: { url: `data:image/png;base64,${imageData.toString('base64')}` } },
+  ]);
+});
+
 await check('unreadable image attachments leave an explicit note in the user message', async () => {
   let request: any;
   const adapter = createCodeArtsAdapter({

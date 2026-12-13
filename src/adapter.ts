@@ -421,7 +421,10 @@ class CodeArtsAdapter extends LlmAdapter {
     }
 
     try {
-      const messages = await toGatewayMessages(options, this.deps.attachments)
+      const attachments = typeof this.deps.attachments === 'function'
+        ? this.deps.attachments()
+        : this.deps.attachments
+      const messages = await toGatewayMessages(options, attachments)
       options.signal?.throwIfAborted()
       const request = {
         // Never the display string: the gateway answers a `name · ratio` value
@@ -874,9 +877,10 @@ async function encodeImage(ref, attachments, signal, attachmentBudget) {
     if (typeof attachments?.readImageRequest === 'function') {
       // Ask for the image at its stored size: the gateway does its own
       // resizing, and a second downscale here would only lose detail.
+      const budget = Math.min(ref.bytes > 0 ? ref.bytes : remaining, remaining)
       const read = await waitWithSignal(attachments.readImageRequest(
         ref,
-        { width: ref.width, height: ref.height, maxBytes: Math.min(ref.bytes > 0 ? ref.bytes : remaining, remaining) },
+        { width: ref.width, height: ref.height, maxImageBytes: budget, imageTargetBytes: budget },
         signal,
       ), signal)
       return encode(read.data, read.mediaType)
