@@ -242,6 +242,13 @@ test('a new Beijing day resets the attempt allowance', async () => {
 
 test.each([
   [Object.assign(new Error('quota temporarily busy'), { status: 429 }), 'rate_limited'],
+  [Object.assign(new Error('no response'), { status: 408 }), 'network'],
+  [Object.assign(new Error('DNS lookup failed'), { code: 'EAI_AGAIN' }), 'network'],
+  [Object.assign(new Error('connection closed'), { code: 'und-err-socket' }), 'network'],
+  [Object.assign(new Error('transport unavailable'), { code: 'NETWORK_ERROR' }), 'network'],
+  [Object.assign(new Error('denied'), { status: 403, code: 'NETWORK_ERROR' }), 'credentials'],
+  [Object.assign(new Error('busy'), { status: 429, code: 'EAI_AGAIN' }), 'rate_limited'],
+  [Object.assign(new Error('payment required'), { status: 402, code: 'EAI_AGAIN' }), 'business'],
   [Object.assign(new Error('request expired'), { name: 'TimeoutError' }), 'network'],
   [Object.assign(new Error('upstream unavailable'), { status: 503 }), 'gateway'],
   [Object.assign(new Error('denied'), { status: 403 }), 'credentials'],
@@ -254,6 +261,30 @@ test.each([
   const record = stored('classify')
   assert.equal(record.failureKind, kind)
   assert.equal(record.retryable, ['network', 'rate_limited', 'gateway'].includes(kind))
+})
+
+test('request timeouts and DNS failures in list reads use the shared retry schedule', async () => {
+  const accountId = 'retry-transport'
+  const gateway = fake()
+  const read = gateway.client.getJson
+  let attempts = 0
+  gateway.client.getJson = async () => {
+    attempts++
+    if (attempts === 1) throw new Error('HTTP 408')
+    if (attempts === 2) throw Object.assign(new Error('lookup failed'), { cause: { code: 'eai_again' } })
+    return read()
+  }
+  for (const [now, next, count] of [[0, 60_000, 1], [60_000, 360_000, 2]]) {
+    const result = await checkin.claimDaily(gateway.client, { accountId, now: later(now) })
+    assert.equal(result.failureKind, 'network')
+    assert.equal(result.nextRetryAt, later(next).getTime())
+    await checkin.claimDaily(gateway.client, { accountId, now: later(next - 1) })
+    assert.equal(attempts, count)
+    assert.equal(gateway.calls.posts.length, 0)
+  }
+  const recovered = await checkin.claimDaily(gateway.client, { accountId, now: later(360_000) })
+  assert.equal(recovered.claimed, true)
+  assert.deepEqual(gateway.calls.posts, [34])
 })
 
 test.each([
@@ -379,6 +410,49 @@ test('a malformed welfare response preserves pending claims and schedules a boun
   assert.equal(result.nextRetryAt, later(120_000).getTime())
   assert.deepEqual(stored('malformed'), attempt, 'a corrupt list cannot retire a valid pending claim')
   assert.equal(calls.posts.length, 1)
+})
+
+test('batch results count each account once, retain campaign failures and sum only newly claimed credits', async () => {
+  const one = fake({ items: [benefit(), benefit(40, { benefitUnit: 'COUPON' })] })
+  const mixed = fake({ items: [benefit(), benefit(40), benefit(42)], outcomes: [{ code: 0 }, network(), network()] })
+  const failed = fake({ outcomes: [network()] })
+  const skipped = fake({ items: [] })
+  const summary = await checkin.claimAllDaily({
+    now: clock,
+    targets: [one, mixed, failed, skipped].map(({ client }, i) => ({ id: 'account-' + i, client })),
+  })
+  const { failures, ...counts } = summary
+  assert.deepEqual(counts, { attempted: 4, claimed: 1, partial: 1, failed: 1, skipped: 1, creditAmount: 200, nextRetryAt: later(60_000).getTime() })
+  assert.deepEqual(failures.map(failure => failure.id), ['account-1', 'account-1', 'account-2'])
+  const retry = await checkin.claimAllDaily({ now: later(60_000), targets: [{ id: 'account-1', client: mixed.client }] })
+  assert.equal(retry.claimed, 1)
+  assert.equal(retry.creditAmount, 200)
+  assert.deepEqual(mixed.calls.posts, [34, 40, 42, 40, 42])
+})
+
+test('single-account retries only add CREDIT rewards and keep coupon-only successes', async () => {
+  const gateway = fake({
+    items: [benefit(), benefit(42, { benefitUnit: 'COUPON', pendingTotalAmount: 5 })],
+    outcomes: [{ code: 0 }, network(), { code: 0 }],
+  })
+  const accountId = 'mixed-units'
+  const before = await checkin.readCheckin(gateway.client, { accountId, now: clock })
+  assert.equal(before.amount, 100)
+  const result = await checkin.claimDaily(gateway.client, { accountId, now: clock })
+  const first = checkin.addCheckinResult(checkin.newCheckinSummary(), accountId, result)
+  assert.equal(first.partial, 1)
+  assert.equal(first.creditAmount, 100)
+  const now = later(60_000)
+  const ready = await checkin.readCheckin(gateway.client, { accountId, now })
+  assert.equal(ready.claimable, true)
+  assert.equal(ready.amount, 0)
+  const retried = await checkin.claimDaily(gateway.client, { accountId, now })
+  assert.equal(retried.amount, 0)
+  assert.equal(retried.campaigns[0].amount, 5)
+  const summary = checkin.addCheckinResult(checkin.newCheckinSummary(), accountId, retried)
+  assert.equal(summary.claimed, 1)
+  assert.equal(summary.creditAmount, 0)
+  assert.deepEqual(gateway.calls.posts, [34, 42, 42])
 })
 
 test('the daily summary reports a remaining failure instead of an already-claimed campaign', async () => {
@@ -734,7 +808,7 @@ test('batch skips unavailable and already claimed accounts without counting them
   const targets = [{ id: 'already', client: already.client }, { id: 'nothing', client: empty.client }]
   for (const now of [clock, later(1)]) {
     const result = await checkin.claimAllDaily({ targets, now })
-    assert.deepEqual(result, { attempted: 2, claimed: 0, skipped: 2, failures: [] })
+    assert.deepEqual(result, { attempted: 2, claimed: 0, partial: 0, failed: 0, skipped: 2, failures: [], creditAmount: 0, nextRetryAt: null })
   }
   assert.deepEqual(already.calls.posts, [34])
 })
@@ -798,7 +872,9 @@ test('a read-only inspection cannot present a campaign as claimable while a list
   assert.equal(blocked.nextRetryAt, later(60_000).getTime())
   assert.equal(blocked.campaigns[0].retryState, 'cooling')
   assert.match(blocked.campaigns[0].reason, /福利列表读取/)
-  assert.equal((await checkin.readCheckin(client, { accountId, now: later(60_000) })).claimable, true)
+  const ready = await checkin.readCheckin(client, { accountId, now: later(60_000) })
+  assert.equal(ready.claimable, true)
+  assert.equal(ready.campaigns[0].retryState, 'ready')
 })
 
 test('today summary honors fresh web claims and new, unattempted offers', async () => {

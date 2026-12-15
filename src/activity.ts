@@ -16,7 +16,7 @@ const ACTIONS = new Set([
   'checkin.manual', 'checkin.auto', 'catalog.update', 'catalog.refresh',
   'connection.test',
 ])
-const COUNT_KEYS = ['added', 'updated', 'skipped', 'total', 'enabled', 'claimed', 'failed', 'available', 'unavailable', 'attempted'] as const
+const COUNT_KEYS = ['added', 'updated', 'skipped', 'total', 'enabled', 'claimed', 'partial', 'failed', 'available', 'unavailable', 'attempted'] as const
 const REASONS = new Set(['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'unknown'])
 const STATUSES = new Set(['success', 'warning', 'error'])
 
@@ -51,6 +51,7 @@ function cleanDetails(input: unknown): ActivityRecord['details'] {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) out[key] = value
   }
   if (Object.hasOwn(input, 'reason') && typeof input.reason === 'string' && REASONS.has(input.reason)) out.reason = input.reason
+  if (Object.hasOwn(input, 'phase') && typeof input.phase === 'string' && ['credentials', 'before_output', 'partial'].includes(input.phase)) out.phase = input.phase
   return out
 }
 
@@ -96,7 +97,7 @@ function load(path: string): ActivityRecord[] {
   }
 }
 
-export function createActivityStore({ path = join(CONFIG_DIR, 'activity.json') }: { path?: string } = {}) {
+export function createActivityStore({ path = join(CONFIG_DIR, 'activity.json'), now = Date.now }: { path?: string; now?: () => number } = {}) {
   let records = load(path)
   let pending = Promise.resolve(true)
 
@@ -128,10 +129,19 @@ export function createActivityStore({ path = join(CONFIG_DIR, 'activity.json') }
     record(action: string, status: ActivityStatus = 'success', details: unknown = {}): Promise<boolean> {
       if (!ACTIONS.has(action) || !STATUSES.has(status)) return Promise.resolve(false)
       const safeDetails = cleanDetails(details)
-      return serial(() => write([{
-        id: randomUUID(), at: Math.max(Date.now(), records[0]?.at ?? 0), action,
-        category: categoryOf(action), status, details: safeDetails,
-      }, ...records].slice(0, ACTIVITY_LIMIT)))
+      const requestedAt = now()
+      return serial(() => {
+        // Reuse one history row for a burst of the same failure. Advance its
+        // time and phase together so restart never resurrects a prior stage.
+        const at = Math.max(requestedAt, records[0]?.at ?? 0)
+        const repeat = action === 'models.request' && status === 'error' && safeDetails.reason
+          ? records.find(row => row.action === action && row.status === status &&
+            row.details.reason === safeDetails.reason && at - row.at < 60_000)
+          : undefined
+        const next = { id: repeat?.id ?? randomUUID(), at, action, category: categoryOf(action), status, details: safeDetails }
+        const rest = repeat ? records.filter(row => row !== repeat) : records
+        return write([next, ...rest].slice(0, ACTIVITY_LIMIT))
+      })
     },
     clear(): Promise<boolean> {
       return serial(() => write([]))

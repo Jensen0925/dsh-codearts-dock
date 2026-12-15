@@ -11,7 +11,7 @@ An unofficial third-party plugin, unaffiliated with Huawei and DeepSeek / Harnes
 - **Connect without an extra proxy**: Add an account through browser authorization or AK/SK, then use CodeArts from the Harness model picker. Supports streaming replies, reasoning output, tool calls, and image input on models that support it.
 - **See your credits and switch accounts while chatting**: View account balances, expiring credits, and update times beside the composer. If a refresh fails, the previous results stay visible and are clearly marked.
 - **Choose a model with more context**: Search, filter by capability, sort by credit multiplier, and review upstream promotion labels. Adjust reasoning levels, image support, and context lengths within each model's limits, with drafts retained while you work.
-- **Try a configuration before saving it**: Test availability and latency using the current draft, individually or sequentially for all enabled models. Tests send real short text requests, may consume a small amount of credits, and do not automatically save the draft.
+- **Test model** immediately sends one short text request and shows availability and response time or the reason for failure. For batch tests, review the models and request count first. Tests may consume credits and leave your draft unsaved.
 - **Manage accounts in one place**: Add, rename, import, export, and check account health together. Use local activity history and connection diagnostics to investigate issues, with filters, refresh, and clearing.
 
 ## Optional help with everyday maintenance

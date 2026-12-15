@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { versionBumpProblem } from '../scripts/check-version-bump.mjs'
-import { compareVersions, parseVersion } from '../scripts/semver.mjs'
+import { versionBumpProblem } from '../scripts/check-version-bump.ts'
+import { compareVersions, parseVersion } from '../scripts/semver.ts'
 
 test('ordinary commits do not require a version change', () => {
   assert.equal(versionBumpProblem('1.3.0', '1.3.0', 'fix: correct account parsing'), null)

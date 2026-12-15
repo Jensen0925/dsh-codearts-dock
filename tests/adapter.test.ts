@@ -443,7 +443,7 @@ await check('throwing and rejecting failure callbacks cannot replace the model f
 
 await check('successful streams and user cancellations never notify request failure history', async () => {
   const reported: unknown[] = [];
-  for (const mode of ['success', 'abort-error', 'aborted-signal', 'aborted-signal-failure']) {
+  for (const mode of ['success', 'aborted-signal', 'aborted-signal-failure']) {
     const controller = new AbortController();
     const heartbeats: string[] = [];
     const adapter = createCodeArtsAdapter({
@@ -455,7 +455,6 @@ await check('successful streams and user cancellations never notify request fail
       createClient: () => ({
         heartbeat: async (state) => { heartbeats.push(state); },
         streamChat: async function* () {
-          if (mode === 'abort-error') throw Object.assign(new Error('test cancelled'), { name: 'AbortError' });
           if (mode.startsWith('aborted-signal')) controller.abort();
           if (mode === 'aborted-signal-failure') throw new Error('test transport ended after cancellation');
           yield { text: 'test response' };
@@ -467,12 +466,35 @@ await check('successful streams and user cancellations never notify request fail
     assert.equal(finishChunk(out).reason.kind, mode === 'success' ? 'stop' : 'aborted');
     assert.deepEqual(heartbeats, ['busy', 'idle']);
   }
+  const caller = new AbortController();
   const cancelledCredential = createCodeArtsAdapter({
-    credentials: { resolve: async () => { throw Object.assign(new Error('test cancelled'), { name: 'AbortError' }); } },
+    credentials: { resolve: async () => { caller.abort(); throw caller.signal.reason; } },
     catalog: fakeCatalog(models), onError: (error) => { reported.push(error); },
   });
-  await assert.rejects(collect(cancelledCredential, { provider: PROVIDER_ID, model: 'm1', messages: [] }), { name: 'AbortError' });
+  const result = await collect(cancelledCredential, { provider: PROVIDER_ID, model: 'm1', messages: [], signal: caller.signal });
+  assert.equal(finishChunk(result).reason.kind, 'aborted');
   assert.deepEqual(reported, []);
+});
+
+await check('an AbortError without a cancelled signal is reported instead of looking like a manual stop', async () => {
+  const stages: string[] = [];
+  const fail = () => { throw new DOMException('private transport detail', 'AbortError'); };
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: {} }) }, catalog: fakeCatalog(models),
+    onError: (_error, phase) => { stages.push(phase); },
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* () { fail(); } }),
+  });
+  const opts = { provider: PROVIDER_ID, model: 'm1', messages: [] };
+  const result = await collect(adapter, opts);
+  assert.equal(finishChunk(result).reason.kind, 'error');
+  assert.equal(finishChunk(result).reason.failure?.code, 'REQUEST_FAILED');
+  assert.doesNotMatch(JSON.stringify(result), /private transport detail/);
+  const credentialFailure = createCodeArtsAdapter({
+    credentials: { resolve: async () => fail() }, catalog: fakeCatalog(models),
+    onError: (_error, phase) => { stages.push(phase); },
+  });
+  await assert.rejects(collect(credentialFailure, opts), { name: 'AbortError' });
+  assert.deepEqual(stages, ['before_output', 'credentials']);
 });
 
 await check('cancelling while backup credentials resolve finishes as aborted without reporting the original failure', async () => {

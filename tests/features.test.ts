@@ -15,6 +15,7 @@ delete process.env.CODEARTS_DOCK_SECURITY_TOKEN
 const { FEATURE_DEFAULTS, validatePreferences, persistPreferences, readPreferences, portablePreferences } = await import('../src/preferences.ts')
 const { accountHealth } = await import('../src/health.ts')
 const { readCredit } = await import('../src/account.ts')
+const { activityReason } = await import('../src/features.ts')
 const accountModule = await import('../src/accounts.ts')
 type TestAccount = { id: string; ak: string; sk: string; label?: string; accountName?: string }
 const accounts = {
@@ -70,9 +71,34 @@ await check('account health separates credentials, throttling, quota, network, a
   for (const [error, state] of [[{ status: 401 }, 'credentials'], [{ status: 403 }, 'credentials'], [{ status: 429 }, 'rate_limited'], [{ status: 402 }, 'insufficient'], [{ code: 'ECONNRESET' }, 'network'], [{ status: 503 }, 'gateway'], [{ name: 'StsError', message: '无法连接华为云 IAM' }, 'network']]) {
     assert.equal(accountHealth({ error }).state, state)
   }
+  assert.equal(accountHealth({ error: { status: 429, message: '积分不足' } }).state, 'insufficient', 'an explicit credit cause wins over a generic 429')
+  assert.equal(accountHealth({ error: { status: 400, code: 'INSUFFICIENT_CREDITS' } }).state, 'insufficient')
+  assert.equal(activityReason({ status: 400, code: 'INSUFFICIENT_CREDITS' }), 'insufficient', 'explicit account quota facts survive HTTP 400')
+  assert.equal(activityReason({ status: 400 }), 'unknown', 'a generic client error remains unknown')
+  assert.equal(activityReason({ status: 403, message: 'insufficient permissions' }), 'credentials')
+  assert.equal(activityReason({ status: 429, providerCode: 'insufficient_quota', providerType: 'rate_limit_error' }), 'insufficient')
+  assert.equal(activityReason({ status: 429, providerType: 'MODEL_QUOTA_EXCEEDED' }), 'gateway')
+  assert.equal(activityReason({ name: 'CredentialError', message: '无法连接华为云 IAM' }), 'network')
+  assert.equal(activityReason({ status: 429, providerCode: 'MODEL_OVERLOAD', message: 'model busy' }), 'gateway', 'model congestion is not reported as an account/service rate limit')
+  assert.equal(activityReason({ status: 429, providerCode: 'TENANT_RATE_LIMIT_EXCEEDED' }), 'rate_limited')
   const failing = { getJson: async () => { throw new Error('network test') } }
   assert.equal(await readCredit(failing), null)
   await assert.rejects(readCredit(failing, { strict: true }), /network test/)
+})
+await check('health and activity recognize transport failures without masking explicit provider errors', async () => {
+  for (const error of [
+    { status: 408 }, { message: 'HTTP 408' }, { code: 'EAI_AGAIN' }, { code: 'UND_ERR_SOCKET' },
+    { providerCode: 'eai_again' }, { providerType: 'und-err-socket' },
+  ]) {
+    assert.deepEqual(accountHealth({ error, checkedAt: 1 }), { state: 'network', action: 'recheck', checkedAt: 1 })
+    assert.equal(activityReason(error), 'network')
+  }
+  assert.equal(activityReason({ status: 403, code: 'EAI_AGAIN' }), 'credentials')
+  assert.equal(activityReason({ status: 429, providerType: 'UND_ERR_SOCKET' }), 'rate_limited')
+  assert.equal(activityReason({ status: 402, code: 'EAI_AGAIN' }), 'insufficient')
+  assert.equal(activityReason({ status: 503, code: 'UND_ERR_SOCKET' }), 'gateway')
+  assert.equal(activityReason({ code: 'EAI_AGAIN', providerType: 'MODEL_OVERLOAD' }), 'gateway')
+  assert.equal(activityReason({ status: 502, code: 'ETIMEDOUT' }), 'network')
 })
 await check('automatic account switching cannot be enabled without a local account', async () => {
   const { applyPreferences } = await import('../src/features.ts')
@@ -228,7 +254,58 @@ await check('retired pool settings are ignored and manual account choices remain
   assert.equal(switched.status, 200)
   assert.equal(accounts.readStore().activeId, selected.id)
   assert.equal((await request('/account')).body.accountId, selected.id, 'the next read uses the selected account')
+  const models = (await request('/models')).body
+  assert.equal(models.testSource, 'file')
+  assert.equal(models.testAccountId, selected.id)
+  assert.equal(models.testAccountLabel, selected.label ?? accounts.defaultLabel(selected.ak))
   await request('/accounts/activate', { id: previous })
+})
+await check('manual activation requires explicit enrollment and undo never overrides newer choices', async () => {
+  const before = accounts.readStore()
+  const alt = before.accounts.find(account => account.id !== before.activeId)!
+  const activate = (body: Record<string, unknown>) => request('/accounts/activate', body)
+  const members = async () => (await request('/preferences')).body.preferences.accountPoolIds
+  try {
+    await request('/preferences/save', { accountAutoSwitchEnabled: true, accountPoolIds: [before.activeId] })
+    assert.equal((await activate({ id: alt.id })).status, 409, 'an unchecked account needs explicit enrollment')
+    assert.equal(accounts.readStore().activeId, before.activeId)
+    assert.deepEqual(await members(), [before.activeId])
+    const joined = await activate({ id: alt.id, joinPool: true })
+    assert.equal(joined.status, 200)
+    assert.equal(joined.body.joined, true)
+    assert.equal(accounts.readStore().activeId, alt.id)
+    assert.deepEqual(await members(), [before.activeId, alt.id])
+    const snapshot = await request('/accounts/routing')
+    assert.deepEqual(snapshot.body, { ok: true, activeId: alt.id, routing: joined.body.routing })
+    assert.deepEqual(Object.keys(snapshot.body.routing).sort(), ['cooldowns', 'enabled', 'environmentOverride', 'lastRequest', 'lastSwitch', 'memberIds'])
+    const undo = { undoToken: joined.body.undoToken }
+    const attempts = await Promise.all([activate(undo), activate(undo)])
+    assert.deepEqual(attempts.map(res => res.status).sort(), [200, 409], 'the same undo is accepted only once')
+    assert.equal(accounts.readStore().activeId, before.activeId)
+    assert.deepEqual(await members(), [before.activeId])
+    const second = await activate({ id: alt.id, joinPool: true })
+    await request('/preferences/save', { accountPoolIds: [alt.id] })
+    assert.equal((await activate({ undoToken: second.body.undoToken })).status, 409, 'an intervening edit must survive')
+    assert.equal(accounts.readStore().activeId, alt.id)
+    assert.deepEqual(await members(), [alt.id])
+    const third = await activate({ id: before.activeId, joinPool: true })
+    await activate({ id: alt.id })
+    const current = await activate({ id: before.activeId })
+    assert.equal((await activate({ undoToken: third.body.undoToken })).status, 409, 'switching back to the same ID cannot revive an old undo')
+    assert.equal(accounts.readStore().activeId, before.activeId)
+    assert.equal((await activate({ undoToken: current.body.undoToken })).status, 200)
+    assert.equal(accounts.readStore().activeId, alt.id)
+    assert.deepEqual(await members(), [alt.id, before.activeId], 'a plain switch undo never removes a previously enrolled account')
+    process.env.CODEARTS_DOCK_AK = 'OFFLINE_ENV_AK'
+    process.env.CODEARTS_DOCK_SK = 'OFFLINE_ENV_SK'
+    assert.equal((await activate({ id: before.activeId })).status, 409)
+    assert.equal(accounts.readStore().activeId, alt.id)
+  } finally {
+    delete process.env.CODEARTS_DOCK_AK
+    delete process.env.CODEARTS_DOCK_SK
+    await request('/preferences/save', { accountAutoSwitchEnabled: false, accountPoolIds: [] })
+    await activate({ id: before.activeId })
+  }
 })
 await check('routing preferences initialize an empty pool safely and retain selections across toggles', async () => {
   const activeId = accounts.readStore().activeId
@@ -370,6 +447,26 @@ await check('account checks use one probe for concurrent clicks, expose actionab
   assert.equal(active.credit.remain, 50)
   assert.ok(!('lowBalanceThreshold' in active))
 })
+await check('a diagnostic read and the pool share one stored credential revision and retire old balances', async () => {
+  const id = accounts.readStore().activeId
+  const row = (await request('/accounts/check', { id })).body.account
+  assert.equal(row.credit.remain, 50)
+  try {
+    creditRemain = 0
+    const active = (await request('/account')).body
+    assert.equal(active.creditIdentity, row.creditIdentity)
+    assert.equal(active.credit.remain, 0)
+    const readPool = async () => (await request('/accounts')).body.accounts.find(entry => entry.id === id)
+    assert.equal((await readPool()).credit.remain, 0)
+    creditStatus = 429
+    assert.equal((await request('/account')).body.credit, null)
+    assert.equal((await readPool()).health.state, 'rate_limited')
+  } finally {
+    creditStatus = 200
+    creditRemain = 50
+    await request('/accounts/check', { id })
+  }
+})
 await check('check-all refreshes health and credits for every account without claiming benefits', async () => {
   const count = accounts.readStore().accounts.length
   const readsBefore = creditReads
@@ -425,8 +522,12 @@ await check('the export route that returns plaintext keys refuses GET', async ()
   // It answers data, not a mutation, but a GET can be triggered by a link, a
   // prefetch, or an <img> and would hand over every account's AK/SK.
   assert.equal((await request('/accounts/export')).status, 405)
-  const posted = await request('/accounts/export', {})
+  assert.equal((await request('/accounts/export', {})).status, 400)
+  const confirmedIds = accounts.readStore().accounts.map(row => row.id)
+  assert.equal((await request('/accounts/export', { confirmedIds: [...confirmedIds, 'old-id'] })).status, 409)
+  const posted = await request('/accounts/export', { confirmedIds })
   assert.equal(posted.status, 200)
+  assert.equal(posted.body.total, confirmedIds.length)
 })
 
 await check('activity routes are private, clearing is POST-only, and read polling creates no records', async () => {

@@ -3,8 +3,8 @@
  *
  * Two install sources, both format 1:
  *
- *   node scripts/build-market-index.mjs --npm [--registry=https://registry.npmjs.org/]
- *   node scripts/build-market-index.mjs --git <40-hex-commit>
+ *   node --import tsx/esm scripts/build-market-index.ts --npm [--registry=https://registry.npmjs.org/]
+ *   node --import tsx/esm scripts/build-market-index.ts --git <40-hex-commit>
  *
  * `--npm` publishes a registry source, so the index installs `name@version` from
  * npm the same way `npm publish` ships it, and the entry keeps tracking new
@@ -46,7 +46,7 @@ async function publishedAt(version) {
       signal: AbortSignal.timeout(10000),
     })
     if (!response.ok) return undefined
-    const body = await response.json()
+    const body = await response.json() as { time?: Record<string, string> }
     const stamp = Date.parse(body?.time?.[version] ?? '')
     return Number.isFinite(stamp) ? Math.floor(stamp / 1000) : undefined
   } catch {
@@ -57,7 +57,7 @@ async function publishedAt(version) {
 const source =
   mode === 'npm'
     ? { type: 'npm', ...(registry === REGISTRY ? {} : { registry }) }
-    : { type: 'git', url: ROOT, commit: gitCommit }
+    : { type: 'git', url: ROOT, commit: gitCommit! }
 
 const fromRegistry = await publishedAt(pkg.version)
 if (mode === 'npm' && fromRegistry === undefined) {

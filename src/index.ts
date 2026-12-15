@@ -21,13 +21,14 @@ import { isIP } from 'node:net'
 import { CredentialProvider, CredentialError } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
-import { MadaoClient, GatewayError, DEFAULT_GATEWAY } from './gateway.js'
+import { MadaoClient, GatewayError, CHAT_PATH, DEFAULT_GATEWAY } from './gateway.js'
 import { verifyModelCatalog } from './models.js'
 import { BrowserAuthorization, ProbeError } from './browser-auth.js'
 import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.js'
 import { resolveBrowserAccount } from './browser-credentials.js'
 import { prepareAccountEntries, resolveExistingAccountIdentities } from './account-identity.js'
 import { createCodeArtsAdapter, PROVIDER_ID, PROVIDER_NAME } from './adapter.js'
+import { chatLifetime } from './chat-lifecycle.js'
 import { normalizeEffort, reasoningLevels } from './reasoning.js'
 import {
   claimBenefit,
@@ -63,13 +64,14 @@ import {
   rememberAccountIdentity,
   accountIdentityKey,
   renameAccount,
-  setActiveAccount,
 } from './accounts.js'
 import {
   claimDaily,
   readCheckin,
   readCheckinState,
   claimAllDaily,
+  addCheckinResult,
+  newCheckinSummary,
   todaySummary,
   todayKey,
   retryStatus,
@@ -81,12 +83,12 @@ import {
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
 import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection, normalizeSavedModelOverrides, normalizeRefreshInterval } from './preferences.js'
-import { registerFeatureRoutes, applyPreferences, activateCatalogScope, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
+import { registerFeatureRoutes, applyPreferences, canSaveModelSelection, activateCatalogScope, activateAccountWithPreferences, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
 import { accountHealth } from './health.js'
 import { ACTIVITY_LIMIT, createActivityStore } from './activity.js'
 import { resolveModelPromo } from './promo.js'
 import { createAccountPool } from './pool.js'
-import { testModelCapabilities } from './model-tests.js'
+import { CAPABILITY_TEST_MAX_TOKENS, CAPABILITY_THINKING_MAX_TOKENS, testModelCapabilities } from './model-tests.js'
 import { ENV_AK, ENV_SK, ENV_TOKEN } from './paths.js'
 
 /** Plugin name; also the client module id. */
@@ -235,6 +237,10 @@ export function apply(ctx, config = {}) {
 
   const logger = createLogger()
   const activityStore = createActivityStore()
+  // Global to this plugin instance. Never attach an identifier to conversation
+  // content or persist account names in the activity history.
+  let lastRequest = null
+  let lastFailure = null
   const pendingActivity = new Set()
   let activityDisposed = false
   const activity = {
@@ -292,24 +298,24 @@ export function apply(ctx, config = {}) {
 
   // ── the LLM adapter ──────────────────────────────────────────────────────
   if (settings.registerProvider !== false) {
-    // Reasons are a fixed six-value vocabulary; retries cannot flood history.
-    const modelFailureAt = new Map()
+    const recordChatFailure = (reason, phase) => {
+      lastFailure = { at: Date.now(), reason, phase }
+      return recordActivity({ activity }, 'models.request', 'error', { reason, phase })
+    }
     const adapter = createCodeArtsAdapter({
       credentials,
       accountPool,
       catalog,
       signal: lifecycle.signal,
+      chats: chatLifetime(ctx, recordChatFailure),
+      classifyError: activityReason,
       gateway: () => settings.gateway,
       attachments: () => ctx.get('attachments'),
       log: logger,
-      onError: (error) => {
-        const reason = activityReason(error)
-        const now = Date.now()
-        const last = modelFailureAt.get(reason)
-        if (last !== undefined && now >= last && now - last < 60000) return
-        modelFailureAt.set(reason, now)
-        return recordActivity({ activity }, 'models.request', 'error', { reason })
+      onRequest: ({ source, accountId }) => {
+        lastRequest = { source, accountId: accountId ?? null, at: Date.now() }
       },
+      onError: (error, phase) => recordChatFailure(activityReason(error), phase),
     })
     ctx.effect(() => ctx.llm.registerAdapter([PROVIDER_ID], adapter), 'codearts-dock: llm adapter')
 
@@ -520,8 +526,8 @@ export function apply(ctx, config = {}) {
           } catch (error) {
             const shouldContinue = () => canRun() && matchesStoredAccount(account)
             if (!shouldContinue()) continue
-            await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: lifecycle.signal, shouldContinue })
-            credentialFailures.push({ id: account.id, reason: message(error) })
+            const failure = await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: lifecycle.signal, shouldContinue })
+            credentialFailures.push({ id: account.id, ok: false, reason: message(error), ...retryStatus(failure) })
             logger(`每日自动签到跳过账号「${account.label ?? defaultLabel(account.ak)}」：${error?.message ?? error}`)
           }
         }
@@ -530,13 +536,12 @@ export function apply(ctx, config = {}) {
           targets, dailyOnly: true, signal: lifecycle.signal, shouldContinue: canRun,
         }))
         if (!canRun()) return null
-        summary.attempted += credentialFailures.length
-        summary.failures.push(...credentialFailures)
+        for (const failure of credentialFailures) addCheckinResult(summary, failure.id, failure)
         // A retry state also changes after an unsuccessful write or a successful
         // eligibility re-read, so cached rows must not keep showing old counts.
         healthCache.clear()
         healthChecks.clear()
-        logger(`每日自动签到完成：${summary.claimed} 个账号已签到，${summary.failures.length} 项失败`)
+        logger(`每日自动签到完成，${summary.claimed} 个账号全部完成，${summary.partial} 个部分完成，${summary.failed} 个失败，${summary.skipped} 个跳过`)
         const outcome = checkinActivityOutcome(summary)
         await recordActivity({ activity }, 'checkin.auto', outcome.status, outcome.details)
         return summary
@@ -584,7 +589,22 @@ export function apply(ctx, config = {}) {
     }
 
     const deps = {
-      credentials, accountPool, catalog, client, refresh, logger, settings, ctx, settingsNs,
+      credentials, accountPool, catalog, scopeOf, client, refresh, logger, settings, ctx, settingsNs,
+      get lastRequest() { return lastRequest },
+      get lastFailure() {
+        if (lastFailure) return lastFailure
+        const previous = activity.read().find(entry => entry.action === 'models.request' && entry.status === 'error')
+        return previous ? { at: previous.at, reason: previous.details.reason, phase: previous.details.phase } : null
+      },
+      get catalogLoading() { return Boolean(refreshing) },
+      get selectionIncomplete() {
+        // A fallback roster can hide enabled models and overrides on disabled
+        // models. Inspect the saved selection before /models filters it down.
+        if (catalog.source !== 'fallback' || catalog.scope !== settings.modelSelectionScope) return false
+        const ids = new Set(catalog.models().map(model => model.id))
+        return (settings.enabledModelIds ?? []).some(id => !ids.has(id)) ||
+          Object.keys(settings.modelOverrides ?? {}).some(id => !ids.has(id))
+      },
       signal: lifecycle.signal, fetch: ownedFetch, activity, healthChecks, healthCache, serializeCheckin,
       isCatalogCurrent: () => !lifecycle.signal.aborted && catalog.scope === settings.modelSelectionScope && refreshInput === inputSignature(),
       rescheduleCatalog: () => rescheduleCatalog(),
@@ -680,7 +700,9 @@ export function apply(ctx, config = {}) {
     route('/activities', () => ({ ok: true, records: activity.read(), limit: ACTIVITY_LIMIT }))
     route('/activities/clear', async (req) => {
       await readJsonBody(req)
+      const clearing = lastFailure
       if (!await activity.clear()) throw new HttpError(500, '无法清空活动记录，请重试')
+      if (lastFailure === clearing) lastFailure = null
       return { ok: true }
     })
 
@@ -701,7 +723,8 @@ export function apply(ctx, config = {}) {
     route('/models/test', (req) => recordOperation(deps, 'models.test', () => handleModelTest(req, deps)))
     route('/account', () => buildAccount(deps))
     route('/save', (req) => recordOperation(deps, 'credentials.save', () => handleSave(req, deps)))
-    route('/test', () => recordOperation(deps, 'connection.test', () => handleTest(deps), (result) => result.ok ? {} : { details: { reason: activityReason({ message: result.steps.find((step) => !step.ok)?.detail ?? '' }) } }))
+    route('/test', () => recordOperation(deps, 'connection.test', () => handleTest(deps), (result) =>
+      result.warning ? { status: 'warning' } : result.ok ? {} : { details: { reason: activityReason({ message: result.steps.find((step) => !step.ok)?.detail ?? '' }) } }))
     route('/refresh', () => handleRefresh(deps))
     route('/benefits', () => handleBenefits(deps))
     route('/claim', (req) => recordOperation(deps, 'checkin.manual', () => handleClaim(req, deps)))
@@ -709,6 +732,10 @@ export function apply(ctx, config = {}) {
 
     // The account pool.
     route('/accounts', () => handleAccounts(deps))
+    route('/accounts/routing', () => {
+      const store = readStore()
+      return { ok: true, activeId: store.activeId, routing: accountRouting(deps, store) }
+    })
     route('/accounts/add', (req) => recordOperation(deps, 'account.add', () => handleAccountAdd(req, deps), (result) => ({ action: result.added ? 'account.add' : 'account.update', details: { added: result.added ? 1 : 0, updated: result.added ? 0 : 1 } })))
     route('/accounts/preview', (req) => handleAccountPreview(req, deps))
     route('/accounts/import', (req) => recordOperation(deps, 'account.import', () => handleAccountImport(req, deps), (result) => ({ details: { added: result.added, updated: result.updated, skipped: result.skipped, total: result.total } })))
@@ -717,18 +744,12 @@ export function apply(ctx, config = {}) {
     route('/accounts/rename', (req) => recordOperation(deps, 'account.rename', () => handleAccountRename(req, deps)))
     route('/accounts/check', (req) => recordOperation(deps, 'account.check', () => handleAccountCheck(req, deps), (result) => result.account ? accountCheckActivityOutcome([result.account]) : {}))
     route('/accounts/check-all', (req) => recordOperation(deps, 'account.check', () => handleAccountCheckAll(req, deps), (result) => accountCheckActivityOutcome(result.accounts)))
-    route('/accounts/export', () => recordOperation(deps, 'account.export', () => handleAccountExport(deps), () => ({ details: { total: readStore().accounts.length } })))
+    route('/accounts/export', (req) => recordOperation(deps, 'account.export', () => handleAccountExport(req), result => ({ details: { total: result.total } })))
 
     // Daily check-in.
     route('/models/select', (req) => recordOperation(deps, 'models.save', () => handleModelSelection(req, deps), (result) => ({ details: { enabled: result.enabled, total: result.total } })))
     route('/checkin', () => handleCheckinStatus(deps))
-    route('/checkin/claim', (req) => recordOperation(deps, 'checkin.manual', () => handleCheckinClaim(req, deps), (result) => {
-      const reasons = result.reasons?.filter((reason) => reason !== NO_CLAIMABLE_BENEFITS) ?? []
-      const skipped = result.ok !== false && !result.claimed && reasons.length === 0 ? 1 : 0
-      const failed = result.ok === false || reasons.length > 0
-      const failure = result.campaigns?.find((campaign) => !campaign.claimed && campaign.reason === reasons[0]) ?? result
-      return { status: failed ? (result.claimed ? 'warning' : 'error') : 'success', details: { attempted: 1, claimed: result.claimed ? 1 : 0, skipped, failed: failed ? 1 : 0, ...(failed ? { reason: checkinActivityReason({ ...failure, reason: reasons[0] ?? result.reason ?? '' }) } : {}) } }
-    }))
+    route('/checkin/claim', (req) => recordOperation(deps, 'checkin.manual', () => handleCheckinClaim(req, deps), (result) => checkinActivityOutcome(result.summary)))
     route('/checkin/claim-all', (req) => recordOperation(deps, 'checkin.manual', () => handleCheckinClaimAll(req, deps), (result) => checkinActivityOutcome(result.summary)))
   })
 
@@ -751,8 +772,6 @@ function accountCheckActivityOutcome(accounts) {
   }
 }
 
-const NO_CLAIMABLE_BENEFITS = '上游当前没有可领取的福利活动'
-
 /** Preserve the original fixed cause when cooldown text replaces an error. */
 function checkinActivityReason(failure) {
   if (['credentials', 'network', 'rate_limited', 'gateway'].includes(failure?.failureKind)) return failure.failureKind
@@ -761,14 +780,12 @@ function checkinActivityReason(failure) {
 
 /** No available welfare is a skipped action; several failures still count once. */
 function checkinActivityOutcome(summary) {
-  const failures = summary.failures.filter((failure) => failure.reason !== NO_CLAIMABLE_BENEFITS)
-  const failed = new Set(failures.map((failure) => failure.id)).size
-  const skipped = summary.skipped + new Set(summary.failures.filter((failure) => failure.reason === NO_CLAIMABLE_BENEFITS).map((failure) => failure.id)).size
+  const { attempted, claimed, partial, skipped, failed, failures } = summary
   return {
-    status: failed === 0 ? 'success' : summary.claimed > 0 || skipped > 0 ? 'warning' : 'error',
+    status: failed + partial === 0 ? 'success' : claimed + partial + skipped > 0 ? 'warning' : 'error',
     details: {
-      attempted: summary.attempted, claimed: summary.claimed, skipped, failed,
-      ...(failed ? { reason: checkinActivityReason(failures[0]) } : {}),
+      attempted, claimed, ...(partial ? { partial } : {}), skipped, failed,
+      ...(failed + partial ? { reason: checkinActivityReason(failures[0]) } : {}),
     },
   }
 }
@@ -786,6 +803,7 @@ async function buildStatus(deps) {
     ok: true,
     provider: PROVIDER_ID,
     providerName: PROVIDER_NAME,
+    lastFailure: deps.lastFailure,
     catalog: {
       source: deps.catalog.source,
       models: deps.catalog.models().length,
@@ -834,6 +852,15 @@ async function buildStatus(deps) {
   }
 }
 
+/** Bind a probe to the limits and settings used to build its request. */
+function modelTestRevision(model, override) {
+  return createHash('sha256').update(JSON.stringify([
+    model.id, model.context, model.maxOutput, model.supportsImages, model.allowOff,
+    model.strengths, model.defaultStrength, override?.context, override?.images,
+    override?.allowOff, override?.defaultStrength,
+  ])).digest('base64url')
+}
+
 async function buildModels(deps) {
   // Effective models, not the raw roster: `defaultStrength` here is what the
   // ADAPTER will use, so a page that reported the upstream value would show one
@@ -843,9 +870,19 @@ async function buildModels(deps) {
   const all = raw.map((model) => deps.catalog.effective(model)).filter(Boolean)
   const overrides = deps.catalog.overrides ?? {}
   const selection = deps.catalog.enabledIds === null ? null : new Set(deps.catalog.enabledIds)
+  // The account roster may still be waiting for credit and check-in probes.
+  const testAccountId = deps.credentials.accountId ?? null
+  const testAccount = deps.credentials.source === 'file' && testAccountId
+    ? locateStore().store.accounts.find(account => account.id === testAccountId) : null
   return {
     ok: true,
     scope: deps.catalog.scope,
+    loading: deps.catalogLoading,
+    selectionIncomplete: deps.selectionIncomplete,
+    providerEnabled: deps.settings.registerProvider !== false,
+    testSource: deps.credentials.source ?? null,
+    testAccountId,
+    testAccountLabel: testAccount ? testAccount.label ?? defaultLabel(testAccount.ak) : null,
     source: deps.catalog.source,
     refreshedAt: deps.catalog.refreshedAt ?? null,
     changes: deps.catalog.lastChanges ?? null,
@@ -858,6 +895,7 @@ async function buildModels(deps) {
       const { strengths, defaultStrength } = reasoningLevels(model)
       return {
         enabled: selection === null || selection.has(model.id),
+        testRevision: modelTestRevision(upstream, overrides[model.id]),
         overrides: overrides[model.id] ?? null,
         id: model.id,
         name: model.name,
@@ -898,9 +936,25 @@ async function buildAccount(deps) {
     const signature = accountInputSignature(resolved.source, deps.settings.gateway)
     const identity = parseIdentity(resolved.key.securityToken)
     const accountId = resolved.accountId ?? deps.credentials.accountId ?? resolved.source
-    const [credit, roles] = await Promise.all([readCredit(client), readRoles(client)])
+    // Compare the stored account revision rather than a rotating STS token.
+    const stored = resolved.source === 'file' ? activeAccount(locateStore().store) : null
+    const localIdentity = stored && stored.id === accountId ? healthSignature(stored, deps.settings.gateway) : null
+    const cached = localIdentity && deps.healthCache.get(accountId)
+    let creditError
+    const [credit, roles] = await Promise.all([
+      readCredit(client, { strict: true }).catch(error => { creditError = error; return null }),
+      readRoles(client),
+    ])
     if (deps.signal.aborted || signature !== accountInputSignature(resolved.source, deps.settings.gateway)) {
-      return { ...display, ok: false, stale: true, stage: 'gateway', error: '账号已变更，请重新读取积分' }
+      return { ...display, ok: false, stale: true, stage: 'gateway', health: accountHealth(), error: '账号已变更，请重新读取积分' }
+    }
+    // A subsequent pool read must not restore a superseded balance or error.
+    // Keep the original check-in cache deadline and any newer probe intact.
+    const health = accountHealth({ error: creditError, credit })
+    if (cached && cached.creditIdentity === localIdentity && deps.healthCache.get(accountId) === cached &&
+        (cached.health.state !== health.state || cached.credit?.remain !== credit?.remain ||
+         cached.credit?.expiring !== credit?.expiringTotal || cached.credit?.total !== credit?.total)) {
+      deps.healthCache.delete(accountId)
     }
     return {
       ...display,
@@ -914,15 +968,16 @@ async function buildAccount(deps) {
       expiresAt: resolved.expiresAtMs ?? null,
       credit,
       creditCheckedAt: credit ? Date.now() : null,
-      creditIdentity: createHash('sha256').update(JSON.stringify([resolved.source, resolved.accountId ?? identity.userId ?? resolved.key.ak, signature])).digest('hex'),
+      creditIdentity: localIdentity ?? createHash('sha256').update(JSON.stringify([resolved.source, resolved.accountId ?? identity.userId ?? resolved.key.ak, signature])).digest('hex'),
       roles,
-      health: accountHealth({ credit }),
+      health,
     }
   } catch (error) {
     return {
       ok: false,
       ...display,
       stage: error instanceof CredentialError || error instanceof AccountStoreError ? 'credentials' : 'gateway',
+      health: accountHealth({ error }),
       error: error?.message ?? String(error),
     }
   }
@@ -1027,13 +1082,15 @@ async function inspectAccount(account, deps, force = false) {
         // The eligible campaigns, discovered from the upstream list rather than
         // hardcoded, are what the row expands into; the fields above stay as the
         // aggregate the compact row was built around.
-        campaigns: checkin.campaigns.map(({ key, campaignId, label, claimable, claimedToday, amount, reason, description, attemptCount, maxAttempts, retryable, retryState, nextRetryAt, lastError }) => ({
+        campaigns: checkin.campaigns.map(({ key, campaignId, label, claimable, claimedToday, amount, unit, daily, reason, description, attemptCount, maxAttempts, retryable, retryState, nextRetryAt, lastError }) => ({
           key,
           campaignId,
           label,
           claimable,
           claimedToday,
           amount,
+          unit,
+          daily,
           description: description ?? null,
           reason: reason ?? null,
           attemptCount, maxAttempts, retryable, retryState, nextRetryAt, lastError,
@@ -1116,6 +1173,19 @@ function currentInspections(inspections, store, gateway) {
   })
 }
 
+/** A local snapshot for opening the composer. Never probe accounts or the gateway. */
+function accountRouting(deps, store) {
+  const ids = new Set(store.accounts.map(account => account.id))
+  return {
+    enabled: deps.settings.accountAutoSwitchEnabled === true,
+    memberIds: [...new Set(deps.settings.accountPoolIds ?? [])].filter(id => ids.has(id)),
+    environmentOverride: Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
+    cooldowns: deps.accountPool.cooldowns.filter(entry => ids.has(entry.id)),
+    lastSwitch: deps.accountPool.lastSwitch,
+    lastRequest: deps.lastRequest,
+  }
+}
+
 async function handleAccounts(deps) {
   const store = readStore()
   const inspections = await mapAccountsWithConcurrency(store.accounts, async (account) => {
@@ -1127,7 +1197,6 @@ async function handleAccounts(deps) {
   })
   // The user can switch or remove an account while the probes are running.
   const current = readStore()
-  const currentById = new Map(current.accounts.map(account => [account.id, account]))
   const rows = new Map(currentInspections(inspections, current, deps.settings.gateway).map(row => [row.id, row]))
   const poolIds = new Set(deps.settings.accountPoolIds ?? [])
   const accounts = current.accounts.map(account => ({
@@ -1135,12 +1204,7 @@ async function handleAccounts(deps) {
   }))
   return {
     ok: true, version: STORE_VERSION, activeId: current.activeId,
-    routing: {
-      enabled: deps.settings.accountAutoSwitchEnabled === true,
-      memberIds: [...poolIds].filter(id => currentById.has(id)),
-      environmentOverride: Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
-      lastSwitch: deps.accountPool.lastSwitch,
-    },
+    routing: accountRouting(deps, current),
     accounts,
     today: todaySummary(accounts),
   }
@@ -1303,13 +1367,16 @@ async function handleAccountRemove(req, deps) {
 
 async function handleAccountActivate(req, deps) {
   const body = await readJsonBody(req)
-  if (typeof body.id !== 'string') throw new HttpError(400, '缺少账号 id')
-  if (!readStore().accounts.some((account) => account.id === body.id)) throw new HttpError(404, '账号不存在')
-  await setActiveAccount(body.id)
-  deps.accountPool.clear(body.id)
+  if ('undoToken' in body) {
+    if (!body.undoToken || typeof body.undoToken !== 'string' || 'id' in body || 'joinPool' in body) throw new HttpError(400, '撤销请求无效')
+  } else {
+    if (typeof body.id !== 'string') throw new HttpError(400, '缺少账号 id')
+    if (!readStore().accounts.some((account) => account.id === body.id)) throw new HttpError(404, '账号不存在')
+  }
+  const result = await activateAccountWithPreferences(deps, body, () => Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()))
   deps.credentials.invalidate()
   void deps.refresh()
-  return { ok: true }
+  return { ...result, routing: accountRouting(deps, readStore()) }
 }
 
 async function handleAccountRename(req, deps) {
@@ -1327,8 +1394,14 @@ async function handleAccountRename(req, deps) {
  * Returns the real keys: an export that cannot be re-imported would be useless.
  * The route is loopback-only, like every other route here.
  */
-async function handleAccountExport(deps) {
-  return { ok: true, text: exportStore(readStore()) }
+async function handleAccountExport(req) {
+  const { confirmedIds } = await readJsonBody(req)
+  const store = readStore()
+  if (!Array.isArray(confirmedIds) || !confirmedIds.length) throw new InputError('请先确认要导出的账号')
+  if (confirmedIds.length !== store.accounts.length || store.accounts.some((account, i) => account.id !== confirmedIds[i])) {
+    throw new HttpError(409, '账号列表已变化，请重新确认导出范围')
+  }
+  return { ok: true, total: store.accounts.length, text: exportStore(store) }
 }
 
 // ── daily check-in ─────────────────────────────────────────────────────────
@@ -1343,9 +1416,10 @@ async function handleAccountExport(deps) {
 async function handleModelSelection(req, deps) {
   const body = await readJsonBody(req, { modelPreferences: true })
   const scope = deps.catalog.scope
-  if (!deps.isCatalogCurrent() || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
-  const selection = validateSelection({ enabledModelIds: body.enabledIds, modelOverrides: body.overrides ?? {} })
-  const saved = await applyPreferences({ ...deps, isCurrent: () => deps.catalog.scope === scope && deps.isCatalogCurrent() }, selection)
+  const isCurrent = () => canSaveModelSelection(deps, scope)
+  if (!isCurrent() || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
+  const selection = { enabledModelIds: body.enabledIds, modelOverrides: body.overrides ?? {} }
+  const saved = await applyPreferences({ ...deps, isCurrent, userSave: true }, selection)
   if (saved?.stale || saved?.ok === false) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
   if (deps.signal?.aborted || deps.catalog.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
   return { ok: true, enabled: deps.catalog.visible().length, total: deps.catalog.models().length }
@@ -1355,12 +1429,43 @@ async function handleModelSelection(req, deps) {
 async function handleModelTest(req, deps) {
   const body = await readJsonBody(req)
   const scope = deps.catalog.scope
-  const assertCurrent = () => {
-    if (!deps.isCatalogCurrent() || deps.catalog.scope !== scope || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
+  const { reviewedAccount, reviewedModel } = body
+  if (reviewedAccount !== undefined) {
+    if (!reviewedAccount || typeof reviewedAccount !== 'object' || Array.isArray(reviewedAccount) ||
+        !['env', 'file', 'codearts'].includes(reviewedAccount.source) ||
+        (reviewedAccount.source === 'file'
+          ? typeof reviewedAccount.accountId !== 'string' || !reviewedAccount.accountId.trim()
+          : reviewedAccount.accountId !== null)) {
+      throw new InputError('已确认的账号信息格式不正确，请重新选择测试范围')
+    }
   }
-  assertCurrent()
-  const model = typeof body.modelId === 'string' ? deps.catalog.find(body.modelId) : undefined
-  if (!model) throw new HttpError(400, '请选择目录中的模型进行测试')
+  if (reviewedModel !== undefined) {
+    if (!reviewedModel || typeof reviewedModel !== 'object' || Array.isArray(reviewedModel) ||
+        typeof reviewedModel.name !== 'string' ||
+        (reviewedModel.revision !== undefined && typeof reviewedModel.revision !== 'string') ||
+        !(reviewedModel.ratio === null || typeof reviewedModel.ratio === 'string')) {
+      throw new InputError('已确认的模型信息格式不正确，请重新选择测试范围')
+    }
+  }
+  // A refresh can replace the roster without changing the account's scope.
+  // Older clients omit the revision. Still hold the first read through dispatch.
+  let revision = reviewedModel?.revision
+  const assertCurrent = (expected = reviewedModel) => {
+    if (!deps.isCatalogCurrent() || deps.catalog.scope !== scope || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
+    const current = typeof body.modelId === 'string' ? deps.catalog.find(body.modelId) : undefined
+    if (!current) {
+      if (expected) throw new HttpError(409, '模型已从目录移除，请重新确认测试范围')
+      throw new HttpError(400, '请选择目录中的模型进行测试')
+    }
+    if (expected && (expected.name !== current.name || (expected.ratio ?? null) !== (current.ratio ?? null))) {
+      throw new HttpError(409, '模型名称或积分倍率已变化，请重新确认测试范围')
+    }
+    const currentRevision = modelTestRevision(current, deps.catalog.overrides?.[current.id])
+    revision ??= currentRevision
+    if (revision !== currentRevision) throw new HttpError(409, '模型能力或配置已变化，请重新确认测试范围')
+    return current
+  }
+  const model = assertCurrent()
   if (model.context < MIN_CONTEXT_WINDOW) throw new InputError('该模型的上下文不足 128K，无法满足当前宿主默认压缩预算，请选择更大上下文的模型')
   if (body.overrides !== undefined && (body.overrides === null || typeof body.overrides !== 'object' || Array.isArray(body.overrides))) {
     throw new InputError('模型覆盖配置格式不正确')
@@ -1385,29 +1490,60 @@ async function handleModelTest(req, deps) {
   const run = async () => {
     const resolved = await deps.credentials.resolve()
     controller.signal.throwIfAborted()
-    assertCurrent()
+    // Renewal may fall back to a different account even with unchanged inputs.
+    if (deps.scopeOf(resolved) !== scope || reviewedAccount &&
+        (reviewedAccount.source !== resolved.source || reviewedAccount.accountId !== (resolved.accountId ?? null))) {
+      throw new HttpError(409, '测试账号已变化，请刷新目录并重新确认测试范围')
+    }
+    const { source, accountId } = deps.credentials
+    const assertDispatch = () => {
+      controller.signal.throwIfAborted()
+      try {
+        if (source !== deps.credentials.source || accountId !== deps.credentials.accountId ||
+            source && (source !== resolved.source || accountId !== resolved.accountId)) {
+          throw new HttpError(409, '测试账号已变化，请刷新目录并重新确认测试范围')
+        }
+        assertCurrent(model)
+      } catch (error) {
+        // A capability test catches per-item errors and the transport wraps
+        // fetch failures. Keep the original conflict and stop further probes.
+        controller.abort(error)
+        throw error
+      }
+    }
+    assertDispatch()
     const sessionId = `codearts-test-${randomUUID()}`
     const client = new MadaoClient({
       credentials: resolved.key,
       gateway: deps.settings.gateway,
       sessionId,
-      fetch: (input, init) => globalThis.fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal }),
+      fetch: (input, init) => {
+        // streamChat awaits session negotiation before reaching this boundary.
+        if (new URL(input).pathname.endsWith(CHAT_PATH)) assertDispatch()
+        return globalThis.fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal })
+      },
     })
     let sawText = false
     try {
-      assertCurrent()
       await client.heartbeat('busy')
-      controller.signal.throwIfAborted()
-      assertCurrent()
+      assertDispatch()
       if (body.capabilities === true) {
-        const capabilities = await testModelCapabilities({ client, model: { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }, items: body.items, signal: controller.signal })
-        assertCurrent()
+        const checkedClient = {
+          streamChat(request) {
+            assertDispatch()
+            return client.streamChat(request)
+          },
+        }
+        const capabilities = await testModelCapabilities({ client: checkedClient, model: { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }, items: body.items, signal: controller.signal })
+        controller.signal.throwIfAborted()
+        assertCurrent(model)
         return capabilities
       }
+      const cap = defaultEffort && defaultEffort !== 'off' ? CAPABILITY_THINKING_MAX_TOKENS : CAPABILITY_TEST_MAX_TOKENS
       for await (const event of client.streamChat({
         model: model.id,
         messages: [{ role: 'user', content: '请只回复 OK。' }],
-        maxTokens: effective.maxOutput,
+        maxTokens: Math.min(effective.maxOutput, cap),
         reasoningEffort: defaultEffort,
         signal: controller.signal,
       })) {
@@ -1416,7 +1552,7 @@ async function handleModelTest(req, deps) {
         if (event.finish === 'error') throw new Error('码道上游报告对话失败')
       }
       controller.signal.throwIfAborted()
-      assertCurrent()
+      assertCurrent(model)
       if (!sawText) throw new Error('模型未返回正文，请稍后重试或检查推理设置')
     } finally {
       // Release only this probe's session, even when its main request timed out.
@@ -1437,6 +1573,8 @@ async function handleModelTest(req, deps) {
     // credits. Keep an unavailable amount distinct from a real zero charge.
     return result ?? { ok: true, elapsedMs: Date.now() - started, credit: null }
   } catch (error) {
+    if (controller.signal.reason instanceof HttpError) throw controller.signal.reason
+    if (error instanceof HttpError) throw error
     return { ok: false, elapsedMs: Date.now() - started, error: message(error), ...(body.capabilities === true ? {} : { credit: null }) }
   } finally {
     clearTimeout(timer)
@@ -1489,6 +1627,7 @@ async function handleCheckinClaim(req, deps) {
   const store = readStore()
   const account = id ? store.accounts.find((entry) => entry.id === id) : activeAccount(store)
   if (!account) throw new HttpError(400, '没有这个账号')
+  const withSummary = (result) => ({ ...result, summary: addCheckinResult(newCheckinSummary(), account.id, result) })
   let target
   try {
     target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch)
@@ -1500,25 +1639,25 @@ async function handleCheckinClaim(req, deps) {
     if (!result.claimed && !target.isCurrent()) throw new HttpError(409, '账号已变更，请重新签到')
     deps.healthCache.delete(account.id)
     deps.healthChecks.delete(account.id)
-    return {
+    return withSummary({
       ok: true,
       ...result,
       // `reason` stays the single-line summary the one-campaign UI showed;
       // `reasons` carries every campaign that was not claimed.
       reason: result.reasons.join('；') || undefined,
       label: account.label ?? defaultLabel(account.ak),
-    }
+    })
   } catch (error) {
     deps.healthCache.delete(account.id)
     deps.healthChecks.delete(account.id)
-    if (todayKey() !== expectedDay) return { ok: false, claimed: false, reason: '签到日期已变更，请重新签到' }
-    if (!hasAccount(account.id)) return { ok: false, claimed: false, reason: '账号已移除，不再执行签到' }
+    if (todayKey() !== expectedDay) return withSummary({ ok: false, claimed: false, reason: '签到日期已变更，请重新签到' })
+    if (!hasAccount(account.id)) return withSummary({ ok: false, claimed: false, reason: '账号已移除，不再执行签到' })
     const shouldContinue = target?.isCurrent ?? (() => matchesStoredAccount(account))
-    if (!shouldContinue()) return { ok: false, claimed: false, reason: '账号已变更，请重新签到' }
+    if (!shouldContinue()) return withSummary({ ok: false, claimed: false, reason: '账号已变更，请重新签到' })
     const failure = await recordCheckinReadFailure(account.id, error, { signal: deps.signal, shouldContinue, ...(target
       ? { prefix: '执行签到失败', phase: 'benefits' }
       : { prefix: '准备签到凭证失败', phase: 'credentials' }) })
-    return { ok: false, claimed: false, reason: error?.message ?? String(error), ...retryStatus(failure) }
+    return withSummary({ ok: false, claimed: false, reason: error?.message ?? String(error), ...retryStatus(failure) })
   } finally {
     deps.rescheduleDailyCheckin(false)
   }
@@ -1542,8 +1681,8 @@ async function handleCheckinClaimAll(req, deps) {
       if (todayKey() !== expectedDay) throw new HttpError(409, '签到日期已变更，请重新签到')
       const shouldContinue = () => matchesStoredAccount(account)
       if (!shouldContinue()) continue
-      await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: deps.signal, shouldContinue })
-      credentialFailures.push({ id: account.id, reason: message(error) })
+      const failure = await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: deps.signal, shouldContinue })
+      credentialFailures.push({ id: account.id, ok: false, reason: message(error), ...retryStatus(failure) })
     }
   }
   const summary = await deps.serializeCheckin(async () => {
@@ -1553,8 +1692,7 @@ async function handleCheckinClaimAll(req, deps) {
     }
     return claimAllDaily({ targets, expectedDay, signal: deps.signal, shouldContinue: () => !deps.signal?.aborted })
   })
-  summary.attempted += credentialFailures.length
-  summary.failures.push(...credentialFailures)
+  for (const failure of credentialFailures) addCheckinResult(summary, failure.id, failure)
   deps.healthCache.clear()
   deps.healthChecks.clear()
   deps.rescheduleDailyCheckin(false)
@@ -1593,7 +1731,7 @@ async function handleTest(deps) {
     steps.push({
       step: '积分',
       ok: credit !== null,
-      detail: credit ? `剩余 ${credit.remain} / 共 ${credit.total ?? '—'}` : '读不到积分（不影响对话）',
+      detail: credit ? `剩余 ${credit.remain} / 共 ${credit.total ?? '—'}` : '积分暂时无法读取，仍可尝试对话',
     })
 
     const identity = parseIdentity(resolved.key.securityToken)
@@ -1601,7 +1739,8 @@ async function handleTest(deps) {
       steps.push({ step: '账号', ok: true, detail: identity.accountName })
     }
 
-    return { ok: steps.every((step) => step.ok), steps }
+    const ok = steps.every((step) => step.ok || step.step === '积分')
+    return { ok, warning: ok && credit === null, steps }
   } catch (error) {
     steps.push({
       step: '凭证',

@@ -11,13 +11,15 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const peer = '@deepseek-ai/dsh-llm'
 
-test('the optional LLM peer admits Harness 0.3.0-rc.1 and retains the previous Host range', () => {
+test('the optional LLM peer admits Harness 0.3.0-rc.2 and retains the previous Host range', () => {
   const range = manifest.peerDependencies[peer]
   assert.equal(manifest.peerDependenciesMeta[peer].optional, true)
+  assert.ok(!Object.hasOwn(manifest.dependencies, peer), 'the Host supplies the runtime LLM package')
   // Package managers require an explicit prerelease comparator for 0.3.0.
-  assert.ok(semver.satisfies('0.3.0-rc.1', range))
+  const releases = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0']
+  for (const version of releases) assert.ok(semver.satisfies(version, range), version)
   const hostAccepts = (version: string) => semver.satisfies(version, range, { includePrerelease: true })
-  for (const version of ['0.1.7-rc.1', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0']) assert.ok(hostAccepts(version), version)
+  for (const version of ['0.1.7-rc.1', '0.2.2-rc.5', ...releases]) assert.ok(hostAccepts(version), version)
   for (const version of ['0.1.6', '0.3.0-alpha.1', '0.4.0-rc.1', '0.4.0']) assert.ok(!hostAccepts(version), version)
 })
 

@@ -115,6 +115,27 @@ test.each([
   })
 })
 
+test.each(['/checkin/claim', '/checkin/claim-all'])('manual %s gives one partial account the same outcome in the response and activity', async path => {
+  await withFixture({ enabled: false, oneoff: true, failClaims: 1 }, async app => {
+    const response = await app.request(path, { id: app.id })
+    const { failures, ...counts } = response.summary
+    assert.deepEqual(counts, {
+      attempted: 1, claimed: 0, partial: 1, failed: 0, skipped: 0,
+      creditAmount: 100, nextRetryAt: clock().getTime() + 60_000,
+    })
+    assert.equal(failures.length, 1)
+    const entry = (await app.request('/activities', {}, 'GET')).records.find(record => record.action === 'checkin.manual')
+    assert.equal(entry.status, 'warning')
+    assert.deepEqual(entry.details, { attempted: 1, claimed: 0, partial: 1, failed: 0, skipped: 0, reason: 'gateway' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    const retried = await app.request('/checkin/claim', { id: app.id })
+    assert.deepEqual(app.state.claims, [34, 42, 34])
+    assert.equal(retried.summary.creditAmount, 100)
+    assert.equal(retried.summary.claimed, 1)
+    assert.equal(retried.summary.nextRetryAt, null)
+  })
+})
+
 test.each(['/checkin/claim', '/checkin/claim-all'])('manual %s preserves exhausted welfare-list reads after credentials recover', async path => {
   await withFixture({ enabled: false }, async app => {
     const failure = exhaustedPreflight('benefits', '读取福利列表失败：mock temporarily unavailable HTTP 503')

@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findInstalledHost, loadInstalledHostPackage } from './helpers/installed-host.ts'
-import { compareVersions } from '../scripts/semver.mjs'
+import { compareVersions } from '../scripts/semver.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 type MarketVersion = {

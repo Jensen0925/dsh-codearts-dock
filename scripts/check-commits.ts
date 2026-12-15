@@ -6,10 +6,10 @@
  * executable half; keep the two in step, because a rule that lives only in
  * prose is a rule nobody follows after the first busy week.
  *
- *   node scripts/check-commits.mjs                    # CI: the range a push added
- *   node scripts/check-commits.mjs --range A..B       # an explicit range
- *   node scripts/check-commits.mjs --last 5           # the last N subjects
- *   node scripts/check-commits.mjs --message-file F   # a hook's COMMIT_EDITMSG
+ *   node --import tsx/esm scripts/check-commits.ts                    # CI: the range a push added
+ *   node --import tsx/esm scripts/check-commits.ts --range A..B       # an explicit range
+ *   node --import tsx/esm scripts/check-commits.ts --last 5           # the last N subjects
+ *   node --import tsx/esm scripts/check-commits.ts --message-file F   # a hook's COMMIT_EDITMSG
  *
  * Exit codes: 0 clean, 1 violations, 2 the range could not be determined (a
  * checkout too shallow to see the base commit, say). 2 is distinct on purpose:
@@ -50,17 +50,15 @@ const RULE = /^([a-z]+)(?:\(([a-z0-9][a-z0-9/-]*)\))?(!)?: (\S.*)$/
 /**
  * Check one commit message and return its problems.
  *
- * @param {string} message the raw message (`%B`), subject first.
- * @param {object} [options]
- * @param {string} [options.hash] shown in the report.
- * @returns {string[]} one line per problem; empty means the message is fine.
+ * @param message the raw message (`%B`), subject first.
+ * @param options shown in the report.
  */
-export function problems(message, { hash } = {}) {
+export function problems(message: string, { hash }: { hash?: string } = {}) {
   const where = hash ? `${hash.slice(0, 7)} ` : ''
   const lines = message.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n')
   const subject = lines[0] ?? ''
   const body = lines.slice(1).join('\n')
-  const found = []
+  const found: string[] = []
 
   if (subject.trim() === '') return [`${where}empty subject`]
   if (subject !== subject.trimEnd()) found.push(`${where}subject has trailing whitespace: ${JSON.stringify(subject)}`)

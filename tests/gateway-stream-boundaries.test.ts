@@ -140,6 +140,46 @@ test('a gateway error_code frame cannot disappear before the terminal sentinel',
     error.providerCode === 'rate_limit_exceeded' && error.code === 'RATE_LIMITED')
 })
 
+function isNetworkInterruption(error: unknown) {
+  return error instanceof GatewayError && error.code === 'REQUEST_FAILED' && error.retryable
+    && error.message === '码道网络连接意外中断，请重试'
+}
+
+test.each(['key exchange', 'chat fetch', 'first read'])('a transport AbortError during %s is a retryable network failure', async phase => {
+  const client: any = clientFor('')
+  if (phase === 'key exchange') client.sessionKey = null
+  const interruption = new DOMException('private transport detail', 'AbortError')
+  client.fetch = async () => {
+    if (phase !== 'first read') throw interruption
+    return new Response(new ReadableStream({ start(controller) { controller.error(interruption) } }))
+  }
+  await assert.rejects(collect(client), isNetworkInterruption)
+})
+
+test.each(['partial', 'finished'])('a transport AbortError preserves the state of a %s reply', async phase => {
+  const { signal } = new AbortController()
+  let interrupt!: () => void
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const choice = { delta: { content: 'received' }, finish_reason: phase === 'finished' ? 'stop' : null }
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [choice] })}\n\n`))
+      interrupt = () => controller.error(new DOMException('private transport detail', 'AbortError'))
+    },
+  })
+  const iterator = clientFor(body).streamChat({ model: 'offline', messages: [], signal })
+  const first = await iterator.next()
+  assert.equal(first.value.text, 'received')
+  interrupt()
+  if (phase === 'finished') {
+    assert.equal(first.value.finish, 'stop')
+    assert.equal((await iterator.next()).done, true)
+  } else {
+    await assert.rejects(iterator.next(), isNetworkInterruption)
+  }
+  assert.equal(signal.aborted, false)
+  assert.equal(body.locked, false)
+})
+
 test('a late response from a transport ignoring cancellation releases its body', async () => {
   for (const mode of ['json', 'chat']) {
     const controller = new AbortController()

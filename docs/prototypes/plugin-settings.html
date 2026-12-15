@@ -198,8 +198,8 @@
   font-size:11px;line-height:16px;
   color:var(--dsw-alias-label-secondary,#c6c9d0);
   padding:2px 6px;border:1px solid var(--dsw-alias-border-l2,#36373b);
-  border-radius:6px;background:var(--dsw-alias-bg-layer-1,#1c1d21);
-  cursor:pointer;transition:border-color .15s,background .15s;
+  border-radius:6px;background:transparent;
+  cursor:pointer;transition:border-color .15s;
 }
 .dca-model-flag:hover:not(:has(input:disabled)){
   border-color:var(--dsw-alias-label-dimmed,#777);
@@ -210,7 +210,7 @@
 }
 .dca-model-flag input[type="checkbox"]:disabled{cursor:default;opacity:.6}
 .dca-model-flag-on{
-  background:rgba(86,134,254,.08);
+  border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 38%,transparent);
   color:var(--dsw-alias-brand-primary,#5686fe);
 }
 .dca-card-plain{border-color:transparent;background:transparent;padding:0}
@@ -277,20 +277,22 @@
    reference does not, and at four sections the cards read as buttons.) */
 .dca-tabs{
   position:sticky;top:-1px;z-index:2;
-  display:flex;align-items:stretch;gap:2px;margin:0;
+  display:flex;align-items:stretch;gap:2px;margin:0;max-width:100%;
+  overflow-x:auto;overflow-y:hidden;scrollbar-width:none;
   border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
   background:var(--dsw-alias-bg-layer-1,#17181b);
 }
+.dca-tabs::-webkit-scrollbar{display:none}
 .dca-tab{
   appearance:none;font:inherit;cursor:pointer;border:0;background:transparent;
-  padding:7px 11px;margin-bottom:-1px;
+  padding:7px 11px;margin:0;
   border-bottom:2px solid transparent;
   color:var(--dsw-alias-label-tertiary,#999);
   font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;
   transition:color .15s,border-color .15s;
 }
 .dca-tab:hover:not(.dca-tab-on){color:var(--dsw-alias-label-primary,#e6e6e6)}
-.dca-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dca-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:-2px}
 .dca-tab-on{
   color:var(--dsw-alias-label-primary,#e6e6e6);
   border-bottom-color:var(--dsw-alias-brand-primary,#5686fe);
@@ -792,7 +794,7 @@
       <input class="dca-input" id="model-search" type="search" placeholder="搜索模型名称或 ID" aria-label="搜索模型" value="${esc(state.search)}"><div class="dca-toolbar"><div class="dca-filter-group">${[['all','全部'],['enabled','已启用']].map(([key,label])=>`<button class="dca-filter" data-action="model-filter" data-filter="${key}" aria-pressed="${(state.filter==='images'||state.filter==='thinking'?'all':state.filter)===key}">${label}</button>`).join('')}</div><select id="model-sort" class="dca-input dca-sort" aria-label="模型排序"><option value="default" ${state.sort==='default'?'selected':''}>默认顺序</option><option value="ratio" ${state.sort==='ratio'?'selected':''}>倍率从低到高</option><option value="name" ${state.sort==='name'?'selected':''}>名称排序</option></select></div><div class="dca-capability-filters"><label class="prototype-filter-label"><input type="checkbox" id="filter-images" ${state.imagesOnly?'checked':''}>支持图片</label><label class="prototype-filter-label"><input type="checkbox" id="filter-thinking" ${state.thinkingOnly?'checked':''}>支持推理</label></div><details class="dca-details"><summary>目录说明与使用帮助</summary><p class="dca-hint" style="margin-top:9px">点击测试会发送一次简短请求，检查模型当前能否调用；本原型仅模拟结果。</p><button class="btn text" data-action="catalog-error" style="margin-top:8px">模拟目录读取失败</button></details>
       <div class="dca-models" id="models-list">${visibleModels().length?visibleModels().map(modelCard).join(''):'<div class="empty-result">没有符合条件的模型。<button class="btn text" data-action="clear-filters">清除筛选</button></div>'}</div><p class="dca-hint">手动打开能力开关不会为上游模型增加其不支持的能力。倍率与能力在此均为演示数据。</p><div class="dca-model-actions"><span class="proto-save-message">${isDirty()?`${dirtyCount()} 个模型有未保存修改`:'模型配置已保存'}</span><div class="dca-model-actions-buttons"><button class="btn" data-action="discard-models" ${!isDirty()?'disabled':''}>放弃修改</button><button class="btn primary" data-action="save-models" ${!isDirty()?'disabled':''}>保存模型配置</button></div></div>`;
   }
-  function modelCard(m){const c=state.configs[m.id],result=state.testResults[m.id];return `<article class="dca-model ${c.enabled?'':'dca-model-off'}" data-model-id="${esc(m.id)}"><div class="dca-model-head"><div class="dca-model-name"><input class="dca-model-check" type="checkbox" data-model-enable="${esc(m.id)}" aria-label="启用 ${esc(m.name)}" ${c.enabled?'checked':''}><b>${esc(m.name)}</b><span class="dca-model-ratio">x${esc(m.ratio.replace('×',''))}</span>${m.promo?badge(m.promo,m.promo==='限时体验'?'accent':'green'):''}${m.isNew?badge('新增','green'):''}</div><div class="dca-model-controls"><label class="dca-model-flag ${c.images?'dca-model-flag-on':''}"><input type="checkbox" data-config="images" data-id="${esc(m.id)}" ${c.images?'checked':''} ${c.enabled?'':'disabled'}>图片</label>${m.strengths.length?`<label class="dca-model-flag"><input type="checkbox" ${c.allowOff!==false?'checked':''} ${c.enabled?'':'disabled'} data-allow-off="${esc(m.id)}">可关闭思考</label>`:''}</div></div><div class="dca-model-details"><div class="dca-model-meta"><span>上下文 ${esc(m.context)}</span><span>输出上限 32.8K</span>${m.strengths.length?`<label class="model-strength">默认推理强度<select class="select" data-config="strength" data-id="${esc(m.id)}" aria-label="${esc(m.name)}思考档位" ${c.enabled?'':'disabled'}>${['默认',...m.strengths].map(v=>`<option ${c.strength===v?'selected':''}>${v}</option>`).join('')}</select></label>`:''}</div></div><div class="dca-model-tools"><label class="prototype-model-context">上下文长度<select class="select" data-config="context" data-id="${esc(m.id)}" aria-label="${esc(m.name)}上下文">${[...new Set(['默认 · '+m.context,'32K','64K','128K'])].map(v=>`<option ${c.context===v?'selected':''}>${v}</option>`).join('')}</select></label><button class="btn" data-action="test-model" data-id="${esc(m.id)}" ${state.testBatch?.running||state.test?.running?'disabled':''}>${state.test?.running&&state.test.id===m.id?'测试中…':'测试模型'}</button>${state.test?.running&&state.test.id===m.id&&!state.testBatch?.running?'<button class="btn" data-action="stop-tests">停止测试</button>':''}</div>${modelTestFeedback(m.id,result)}</article>`;}
+  function modelCard(m){const c=state.configs[m.id],result=state.testResults[m.id];return `<article class="dca-model ${c.enabled?'':'dca-model-off'}" data-model-id="${esc(m.id)}"><div class="dca-model-head"><div class="dca-model-name"><input class="dca-model-check" type="checkbox" data-model-enable="${esc(m.id)}" aria-label="启用 ${esc(m.name)}" ${c.enabled?'checked':''}><b>${esc(m.name)}</b><span class="dca-model-ratio">x${esc(m.ratio.replace('×',''))}</span>${m.promo?badge(m.promo,m.promo==='限时体验'?'accent':'green'):''}${m.isNew?badge('新增','green'):''}</div><div class="dca-model-controls"><label class="dca-model-flag ${c.images?'dca-model-flag-on':''}"><input type="checkbox" data-config="images" data-id="${esc(m.id)}" ${c.images?'checked':''} ${c.enabled?'':'disabled'}>图片</label>${m.strengths.length?`<label class="dca-model-flag ${c.allowOff!==false?'dca-model-flag-on':''}"><input type="checkbox" ${c.allowOff!==false?'checked':''} ${c.enabled?'':'disabled'} data-allow-off="${esc(m.id)}">可关闭思考</label>`:''}</div></div><div class="dca-model-details"><div class="dca-model-meta"><span>上下文 ${esc(m.context)}</span><span>输出上限 32.8K</span>${m.strengths.length?`<label class="model-strength">默认推理强度<select class="select" data-config="strength" data-id="${esc(m.id)}" aria-label="${esc(m.name)}思考档位" ${c.enabled?'':'disabled'}>${['默认',...m.strengths].map(v=>`<option ${c.strength===v?'selected':''}>${v}</option>`).join('')}</select></label>`:''}</div></div><div class="dca-model-tools"><label class="prototype-model-context">上下文长度<select class="select" data-config="context" data-id="${esc(m.id)}" aria-label="${esc(m.name)}上下文">${[...new Set(['默认 · '+m.context,'32K','64K','128K'])].map(v=>`<option ${c.context===v?'selected':''}>${v}</option>`).join('')}</select></label><button class="btn" data-action="test-model" data-id="${esc(m.id)}" ${state.testBatch?.running||state.test?.running?'disabled':''}>${state.test?.running&&state.test.id===m.id?'测试中…':'测试模型'}</button>${state.test?.running&&state.test.id===m.id&&!state.testBatch?.running?'<button class="btn" data-action="stop-tests">停止测试</button>':''}</div>${modelTestFeedback(m.id,result)}</article>`;}
 
   function renderActivity(){const list=state.activities.filter(a=>(state.activityFilter==='all'||a.category===state.activityFilter)&&(state.activityStatus==='all'||a.status===state.activityStatus));return pageHead('','活动记录','最近的本机活动；不记录密钥、令牌或对话内容。',`<button class="btn" data-action="clear-activity">清空记录</button>`)+`<div class="dca-activity-filters"><label>活动类型<select class="dca-input" id="activity-filter">${[['all','全部'],['account','账号'],['models','模型'],['checkin','签到'],['system','系统']].map(([v,l])=>`<option value="${v}" ${v===state.activityFilter?'selected':''}>${l}</option>`).join('')}</select></label><label>结果<select class="dca-input" id="activity-status">${[['all','全部'],['success','成功'],['warning','异常']].map(([v,l])=>`<option value="${v}" ${v===state.activityStatus?'selected':''}>${l}</option>`).join('')}</select></label></div><p class="dca-hint">显示 ${list.length} 条演示记录</p><ol class="dca-activity-list">${list.map(a=>`<li class="dca-activity-item"><div class="dca-activity-head"><strong>${esc(a.title)}</strong><span class="dca-activity-result dca-activity-result-${a.status}">${a.status==='warning'?'需关注':'成功'}</span><time class="dca-activity-time">${esc(a.time)}</time></div><p class="dca-activity-detail">${esc(a.detail)}</p></li>`).join('')}</ol>${!list.length?'<p class="dca-hint">当前没有符合条件的记录。</p>':''}`;}
 
@@ -988,6 +990,7 @@
   $('#overlay').addEventListener('click',event=>{if(event.target!==$('#overlay'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closeModal();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')$$('.demo-menu[open]').forEach(d=>d.open=false);});
   stampControlIds($('.dca-tabs'),'nav');stampControlIds($('.review-bar'),'review');
+  $('.dca-tabs').addEventListener('focusin',event=>event.target.scrollIntoView({block:'nearest',inline:'nearest'}));
   $('.dca-tabs').addEventListener('keydown',event=>{const tabs=$$('.nav-button'),index=tabs.indexOf(event.target);if(index<0)return;let next;if(event.key==='ArrowRight')next=(index+1)%tabs.length;else if(event.key==='ArrowLeft')next=(index-1+tabs.length)%tabs.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=tabs.length-1;else return;event.preventDefault();tabs[next].click();tabs[next].focus();});
   if(captureMode==='model-test'){
     state.page='models';

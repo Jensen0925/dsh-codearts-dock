@@ -3,10 +3,15 @@
 import { InputError, StateConflictError, persistPreferences, portablePreferences, validatePreferences } from './preferences.js'
 import { accountHealth } from './health.js'
 import { validateContextOverrides } from './catalog.js'
-import { readStore, removeAccount } from './accounts.js'
+import { MIN_CONTEXT_WINDOW } from './context-budget.js'
+import { readStore, removeAccount, setActiveAccount } from './accounts.js'
+import { randomUUID } from 'node:crypto'
 import { PROVIDER_ID } from './identity.js'
 
 const preferenceMutations = new WeakMap()
+// Exactly one reversible selection per plugin instance. An intervening change
+// invalidates it even if a third operation later restores the same active ID.
+const pendingAccountUndo = new WeakMap()
 function serializePreferences(settings, operation) {
   const result = (preferenceMutations.get(settings) ?? Promise.resolve()).then(operation)
   preferenceMutations.set(settings, result.catch(() => {}))
@@ -15,8 +20,10 @@ function serializePreferences(settings, operation) {
 
 /** Store only a fixed failure category, never the exception or upstream text. */
 export function activityReason(error) {
-  if (!error || error instanceof InputError || [400, 404, 413].includes(error.status)) return 'unknown'
+  if (!error || error instanceof InputError || [404, 413].includes(error.status)) return 'unknown'
   const state = accountHealth({ error }).state
+  // Preserve explicit quota, throttling and authentication facts on HTTP 400.
+  if (error.status === 400 && state === 'gateway') return 'unknown'
   return state === 'available' ? 'unknown' : state
 }
 
@@ -89,6 +96,7 @@ export function reconcileAccountPool(settings, store = readStore()) {
 export function removeAccountWithPreferences(deps, id) {
   return serializePreferences(deps.settings, async () => {
     const store = await removeAccount(id)
+    pendingAccountUndo.delete(deps.settings)
     const restored = reconcileAccountPool(deps.settings, store)
     if (restored) await applyPreferencesUnlocked(deps, restored)
     return store
@@ -99,9 +107,52 @@ export function removeAccountWithPreferences(deps, id) {
 export function saveAccountsWithPreferences(deps, operation) {
   return serializePreferences(deps.settings, async () => {
     const result = await operation()
+    pendingAccountUndo.delete(deps.settings)
     const patch = reconcileAccountPool(deps.settings, { ...result.store,
       accountAliases: { ...result.store.accountAliases, ...result.mergedIdMap } })
     if (patch) await applyPreferencesUnlocked(deps, patch)
+    return result
+  })
+}
+
+/** The membership check and any undo share the queue with edits and removals. */
+export function activateAccountWithPreferences(deps, body, hasEnvironment) {
+  return serializePreferences(deps.settings, async () => {
+    deps.signal?.throwIfAborted()
+    if (hasEnvironment()) throw new StateConflictError('环境变量凭证优先，暂时无法切换本机账号')
+    const { settings } = deps
+    const { activeId, accounts } = readStore()
+    const undo = 'undoToken' in body
+    const saved = pendingAccountUndo.get(settings)
+    if (undo && (!saved || saved.token !== body.undoToken || saved.selected !== activeId)) {
+      throw new StateConflictError('账号或入池选择已变化，无法撤销。请刷新后重试')
+    }
+    const target = undo ? saved.previous : body.id
+    if (!accounts.some(account => account.id === target)) throw new StateConflictError('账号已移除，请刷新后重试')
+    const members = settings.accountPoolIds ?? []
+    const join = !undo && settings.accountAutoSwitchEnabled === true && !members.includes(target)
+    if (join && body.joinPool !== true) throw new StateConflictError('该账号未入池，请选择“加入并切换”')
+    if (!undo && body.joinPool === true && !settings.accountAutoSwitchEnabled) {
+      throw new StateConflictError('自动切换已关闭，请刷新后重试')
+    }
+    const next = join ? [...members, target] : undo && saved.joined ? members.filter(id => id !== saved.selected) : null
+    // Select first. When joining, the new target is still excluded from the pool
+    // until membership is saved. Roll back the selection if that write fails.
+    if (activeId !== target) await setActiveAccount(target)
+    try {
+      if (next) await applyPreferencesUnlocked({ ...deps, preserveCooldowns: true }, { accountPoolIds: next })
+    } catch (error) {
+      if (activeId && activeId !== target) await setActiveAccount(activeId)
+      throw error
+    }
+    pendingAccountUndo.delete(settings)
+    if (!undo) deps.accountPool?.clear(target)
+    const result = { ok: true, activeId: target, joined: join, undone: undo }
+    if (!undo && activeId && (join || activeId !== target)) {
+      const token = randomUUID()
+      pendingAccountUndo.set(settings, { token, previous: activeId, selected: target, joined: join })
+      return { ...result, undoToken: token }
+    }
     return result
   })
 }
@@ -110,6 +161,18 @@ async function applyPreferencesUnlocked(deps, patch) {
   deps.signal?.throwIfAborted()
   if (deps.isCurrent?.() === false) return { ok: false, stale: true }
   const validated = validatePreferences(patch)
+  let isCurrent = deps.isCurrent
+  // Only a user submitting an enabled list must choose a usable model. An
+  // automatic freeze must keep newly discovered models disabled even if the
+  // gateway removed every previously enabled model.
+  if (deps.userSave && 'enabledModelIds' in validated) {
+    const selected = validated.enabledModelIds && new Set(validated.enabledModelIds)
+    const hasUsableModel = () => deps.catalog.models().some(model =>
+      (!selected || selected.has(model.id)) && model.context >= MIN_CONTEXT_WINDOW)
+    if (!hasUsableModel()) throw new InputError('至少选择一个目录中上下文达到 128K 的模型，才能在对话中使用')
+    // A refresh can replace the roster without changing its scope.
+    isCurrent = () => deps.isCurrent?.() !== false && hasUsableModel()
+  }
   if ('modelOverrides' in validated) validateContextOverrides(deps.catalog, validated.modelOverrides)
   if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) {
     const store = readStore()
@@ -135,11 +198,14 @@ async function applyPreferencesUnlocked(deps, patch) {
         modelOverrides: validated.modelOverrides ?? deps.settings.modelOverrides,
       } }
   }
-  await persistPreferences(validated, { signal: deps.signal, isCurrent: deps.isCurrent })
+  await persistPreferences(validated, { signal: deps.signal, isCurrent })
   deps.signal?.throwIfAborted()
   if (deps.isCurrent?.() === false) return { ok: false, stale: true }
   Object.assign(deps.settings, validated)
-  if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) deps.accountPool?.clear()
+  if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) {
+    pendingAccountUndo.delete(deps.settings)
+    if (!deps.preserveCooldowns) deps.accountPool?.clear()
+  }
   if ('refreshIntervalMs' in validated) deps.rescheduleCatalog?.()
   if ('dailyCheckinEnabled' in validated && validated.dailyCheckinEnabled !== wasDailyCheckinEnabled) {
     deps.rescheduleDailyCheckin?.(validated.dailyCheckinEnabled)
@@ -150,15 +216,20 @@ async function applyPreferencesUnlocked(deps, patch) {
   }
   return { ok: true, preferences: portablePreferences(deps.settings) }
 }
+/** Recheck the live roster inside the preference queue and before the atomic write. */
+export function canSaveModelSelection(deps, scope) {
+  return scope === deps.catalog.scope && scope === (deps.settings.modelSelectionScope ?? null) &&
+    deps.isCatalogCurrent?.() !== false &&
+    (deps.catalog.source !== 'fallback' || (!deps.catalogLoading && !deps.selectionIncomplete))
+}
+
 export function registerFeatureRoutes(route, deps, readBody) {
   route('/preferences', () => ({ ok: true, preferences: portablePreferences(deps.settings) }))
   route('/preferences/save', async (req) => {
     const body = await readBody(req)
     const scope = deps.catalog.scope
     const hasSelection = 'enabledModelIds' in body || 'modelOverrides' in body
-    const isCurrent = () => !hasSelection || (
-      scope === deps.catalog.scope && scope === (deps.settings.modelSelectionScope ?? null) && deps.isCatalogCurrent?.() !== false
-    )
+    const isCurrent = () => !hasSelection || canSaveModelSelection(deps, scope)
     const scoped = 'scope' in body || hasSelection && scope !== null
     if ((scoped && body.scope !== scope) || !isCurrent()) {
       throw new StateConflictError('账号或模型目录已变更，请刷新后重试')
@@ -166,7 +237,7 @@ export function registerFeatureRoutes(route, deps, readBody) {
     const action = typeof body.dailyCheckinEnabled === 'boolean'
       ? (body.dailyCheckinEnabled ? 'checkin.enable' : 'checkin.disable')
       : ('enabledModelIds' in body || 'modelOverrides' in body) ? 'models.save' : 'settings.save'
-    const result = await recordOperation(deps, action, () => applyPreferences({ ...deps, isCurrent }, body))
+    const result = await recordOperation(deps, action, () => applyPreferences({ ...deps, isCurrent, userSave: true }, body))
     if (result?.stale || result?.ok === false) throw new StateConflictError('账号或模型目录已变更，请刷新后重试')
     return result
   })

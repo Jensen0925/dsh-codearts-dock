@@ -1,16 +1,20 @@
-// Feed adapter chunks through the installed Host's real BlockAssembler.
-// Only machines without a Host installation skip this check.
+// CI exercises the pinned LLM package even without a desktop installation.
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import { afterAll, test } from 'vitest'
+import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { createCodeArtsAdapter } from '../src/adapter.ts'
 import { findInstalledHost, loadInstalledHost } from './helpers/installed-host.ts'
 
-const location = findInstalledHost()
-if (!location) {
-  test.skip('BlockAssembler integration: no local Host; set DSH_INSTALL_DIR', () => {})
-} else {
+const pinned = { kind: 'directory' as const, path: fileURLToPath(new URL('../', import.meta.url)) }
+const installed = findInstalledHost()
+if (!installed) test.skip('BlockAssembler integration: no local Host; set DSH_INSTALL_DIR', () => {})
+
+for (const location of installed ? [pinned, installed] : [pinned]) {
   const { BlockAssembler, version, cleanup } = await loadInstalledHost(location)
   afterAll(cleanup)
-  test(`adapter chunks survive the installed Host BlockAssembler (${version})`, async () => {
-    const { createCodeArtsAdapter } = await import(new URL('../src/adapter.ts', import.meta.url).href)
+  const source = `${location === pinned ? 'pinned LLM' : 'installed Host'} ${version}`
+  test(`adapter chunks survive BlockAssembler (${source})`, async () => {
     const chunks = [
       { reasoning: '让我想想' },
       { text: '你好' },
@@ -26,6 +30,7 @@ if (!location) {
       catalog: { models: () => [], find: () => undefined },
       createClient: () => ({ heartbeat: async () => true, streamChat: async function* () { yield* chunks } }),
     })
+    assert.ok(adapter instanceof LlmAdapter, 'the adapter must use the LLM base class when available')
     const asm = new BlockAssembler()
     for await (const chunk of adapter.stream({ provider: 'codearts-dock', model: 'm', messages: [] })) asm.push(chunk)
     const blocks = asm.blocks()
@@ -36,6 +41,7 @@ if (!location) {
     if (reasoning !== '让我想想') throw new Error(`reasoning mismatch: ${reasoning}`)
     if (!call || call.name !== 'get_weather' || call.arguments !== '{"city":"BJ"}') throw new Error('tool-call mismatch')
     if (asm.finish?.kind !== 'tool-calls') throw new Error('finish mismatch')
+    assert.deepEqual(asm.usage, { inputTokens: 5, outputTokens: 9, totalTokens: 14 })
 
     const plainChunks = [
       { reasoning: '先想' },
@@ -58,8 +64,7 @@ if (!location) {
     if (plainReasoning !== '先想') throw new Error(`settle reasoning mismatch: ${plainReasoning}`)
   })
 
-  test.each(['length', 'max_tokens'])('the Host drops truncated tool calls after %s', async (finish) => {
-    const { createCodeArtsAdapter } = await import(new URL('../src/adapter.ts', import.meta.url).href)
+  test.each(['length', 'max_tokens'])(`BlockAssembler drops truncated tool calls after %s (${source})`, async (finish) => {
     const adapter = createCodeArtsAdapter({
       credentials: { resolve: async () => ({ key: { ak: 'A', sk: 'S', securityToken: 'T' } }) },
       catalog: { models: () => [], find: () => undefined },

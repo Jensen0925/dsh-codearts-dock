@@ -18,6 +18,7 @@
  */
 
 import { GatewayError, MadaoClient } from './gateway.js'
+import { reportChatFailure } from './chat-lifecycle.js'
 import { parseIdentity } from './account.js'
 import { resolveModelPromo } from './promo.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
@@ -31,6 +32,26 @@ const supportsHostContext = (model) => !model || !(model.context > 0) || model.c
 const MAX_COMPLETION_BYTES = 16 * 1024 * 1024
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 const MAX_TOOL_CALLS = 256
+const RETRYABLE_CODES = ['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED']
+
+function withOwner(signal, owner) {
+  return signal && owner ? AbortSignal.any([signal, owner]) : signal ?? owner
+}
+
+/** The combined signal retains the first reason even if both sources have since aborted. */
+function interruption(signal, owner) {
+  if (!signal?.aborted) return
+  if (owner?.aborted && signal.reason === owner.reason) {
+    return { kind: 'error', failure: { message: '码道驿站已卸载或重载，请确认插件启用后继续', code: 'PLUGIN_UNLOADED' } }
+  }
+  // Harness deadlines can originate from a different copy of dsh-timeout.
+  const reason = signal.reason
+  if (reason?.name === 'TimeoutError' ||
+      (reason?.name === 'TimeoutReason' && typeof reason.code === 'string' && Number.isFinite(reason.timeoutMs))) {
+    return { kind: 'error', failure: { message: '宿主等待码道回复超时', code: 'TIMEOUT' } }
+  }
+  return { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } }
+}
 
 /** Keep the stored geometry. Harness 0.3 splits the old byte target into hard and preferred limits. */
 function imageTarget(image, remaining = MAX_ATTACHMENT_BYTES, legacy = false) {
@@ -94,8 +115,11 @@ function assertHostContext(model) {
  * @property {() => any} [attachments] the Host attachment service, for image bytes.
  * @property {(key: any) => MadaoClient} [createClient] client factory, injected by tests.
  * @property {(line: string) => void} [log] diagnostic sink.
- * @property {(error: unknown) => void|Promise<void>} [onError] best-effort request failure notification.
+ * @property {(error: unknown, phase: string) => void|Promise<void>} [onError] best-effort request failure notification.
+ * @property {(error: unknown) => string} [classifyError] fixed category for cross-generation diagnostics.
+ * @property {(account: {source?: string, accountId?: string}) => void} [onRequest] last dispatch, without credentials.
  * @property {AbortSignal} [signal] owning plugin lifecycle.
+ * @property {import('./chat-lifecycle.js').ChatLifetime} [chats] shared only across a live module replacement.
  */
 
 /**
@@ -162,13 +186,13 @@ export function createCodeArtsAdapter(deps) {
 /** Credential switches can create several clients for the same gateway session. */
 const sessionHeartbeats = new Map()
 const clientHeartbeats = new WeakMap()
-function acquireBusySession(client, ownerSignal) {
+function acquireBusySession(client, ownerSignal, sessions = sessionHeartbeats) {
   let sessionKey
   if (typeof client.gateway === 'string' && typeof client.defaultSessionId === 'string' && client.defaultSessionId !== '') {
     try { sessionKey = JSON.stringify([new URL(client.gateway).href.replace(/\/+$/, ''), client.defaultSessionId]) }
     catch { /* Injected clients without a URL still own their object-local session. */ }
   }
-  const states = sessionKey === undefined ? clientHeartbeats : sessionHeartbeats
+  const states = sessionKey === undefined ? clientHeartbeats : sessions
   const key = sessionKey ?? client
   let state = states.get(key)
   if (!state) {
@@ -251,7 +275,7 @@ class CodeArtsAdapter extends LlmAdapter {
     return {
       mode: 'normal',
       maxRetries: 9,
-      retryableCodes: ['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'],
+      retryableCodes: [...RETRYABLE_CODES],
       initialDelayMs: 1000,
       maxDelayMs: 15_000,
       jitterRatio: 0.2,
@@ -317,8 +341,11 @@ class CodeArtsAdapter extends LlmAdapter {
    * @returns {AsyncGenerator<any>} Host stream chunks.
    */
   async *stream(options) {
-    if (this.deps.signal) options = { ...options, signal: options.signal ? AbortSignal.any([options.signal, this.deps.signal]) : this.deps.signal }
-    options.signal?.throwIfAborted()
+    const caller = options.signal
+    const owner = this.deps.signal
+    options = { ...options, signal: withOwner(caller, owner) }
+    const stopped = interruption(options.signal, owner)
+    if (stopped) { yield this.#finish(stopped, 'before_output'); return }
     if (options.provider !== PROVIDER_ID) {
       throw new GatewayError(`码道驿站适配器不服务于 provider "${options.provider}"`)
     }
@@ -330,7 +357,9 @@ class CodeArtsAdapter extends LlmAdapter {
       resolved = await waitWithSignal(binding ? binding.resolve() : this.deps.credentials.resolve(), options.signal)
       options.signal?.throwIfAborted()
     } catch (error) {
-      if (error?.name !== 'AbortError' && !options.signal?.aborted) this.#reportError(error)
+      const reason = interruption(options.signal, owner)
+      if (reason) { yield this.#finish(reason, 'credentials'); return }
+      this.#reportError(error, 'credentials')
       // Credential resolution has always rejected stream acquisition directly.
       throw error
     }
@@ -341,34 +370,43 @@ class CodeArtsAdapter extends LlmAdapter {
       let failure
       let finishChunk
       let emitted = false
-      for await (const chunk of this.#streamAttempt(options, client, error => { failure = error })) {
+      let hasOutput = false
+      const onDispatch = () => {
+        try { this.deps.onRequest?.({ source: resolved.source, accountId: resolved.accountId }) } catch {}
+      }
+      for await (const chunk of this.#streamAttempt(options, caller, client, error => { failure = error }, onDispatch)) {
         // Let the attempt's finally release the session before the Host stops
         // pulling at the terminal chunk.
         if (chunk.type === 'finish') finishChunk = chunk
-        else { emitted = true; yield chunk }
+        else {
+          emitted = true
+          if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') hasOutput = true
+          yield chunk
+        }
       }
       if (!finishChunk) return
-      if (finishChunk.reason?.kind !== 'error') { yield finishChunk; return }
-      if (failure && !emitted && !options.signal?.aborted) {
+      const phase = hasOutput ? 'partial' : 'before_output'
+      if (!failure || finishChunk.reason?.kind !== 'error') { yield this.#finish(finishChunk.reason, phase); return }
+      if (!emitted && !options.signal?.aborted) {
         let next
-        let cancelled = false
-        try { next = await waitWithSignal(Promise.resolve(binding?.next(failure)), options.signal) } catch (error) {
-          // Ordinary credential failures retain the upstream error; cancellation does not.
-          cancelled = error?.name === 'AbortError'
+        try { next = await waitWithSignal(Promise.resolve(binding?.next(failure)), options.signal) } catch {
+          // A failed backup credential exchange retains the original provider error.
         }
-        if (cancelled || options.signal?.aborted) {
-          yield { type: 'finish', reason: { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } } }
-          return
-        }
+        const reason = interruption(options.signal, owner)
+        if (reason) { yield this.#finish(reason, 'credentials'); return }
         if (next) { resolved = next; continue }
-      } else if (failure) binding?.recordFailure(failure)
-      if (failure?.name !== 'AbortError' && !options.signal?.aborted) this.#reportError(failure)
+      } else if (!options.signal?.aborted) binding?.recordFailure(failure)
+      // Keep usage attributed to its account, but usage alone is not reply
+      // content and must not block the Host's independent retry policy.
+      const detail = finishChunk.reason.failure
+      if (hasOutput && RETRYABLE_CODES.includes(detail.code)) detail.code = 'STREAM_CLOSED'
+      if (!caller?.aborted) this.#reportError(failure, phase)
       yield finishChunk
       return
     }
   }
 
-  async *#streamAttempt(options, client, onFailure) {
+  async *#streamAttempt(options, caller, client, onFailure, onDispatch) {
     const modelId = this.#canonicalId(options.model)
     const model = this.#effective(this.deps.catalog.find(modelId))
     assertHostContext(model)
@@ -394,6 +432,8 @@ class CodeArtsAdapter extends LlmAdapter {
     let completionBytes = 0
     /** Release only this stream's share of the client's session. */
     let releaseSession
+    let owner = this.deps.signal
+    let detachPreparation
 
     // The assembler replaces deltas with the authoritative block at close.
     const closeContent = function* () {
@@ -437,6 +477,17 @@ class CodeArtsAdapter extends LlmAdapter {
       const legacyImageTarget = Object.hasOwn(target, 'maxBytes')
       const messages = await toGatewayMessages(options, attachments, legacyImageTarget)
       options.signal?.throwIfAborted()
+      // Negotiation can await a shared exchange. Keep this waiter bound to the
+      // old generation right up to the chat POST, then detach that owner only.
+      if (this.deps.chats) {
+        const preparation = new AbortController()
+        const cancel = () => preparation.abort()
+        this.deps.signal?.addEventListener('abort', cancel, { once: true })
+        detachPreparation = () => this.deps.signal?.removeEventListener('abort', cancel)
+        owner = AbortSignal.any([this.deps.chats.controller.signal, preparation.signal])
+        options = { ...options, signal: withOwner(caller, owner) }
+        options.signal.throwIfAborted()
+      }
       const request = {
         // Never the display string: the gateway answers a `name · ratio` value
         // with HTTP 200 and an empty body, which surfaces only as "returned a
@@ -451,18 +502,20 @@ class CodeArtsAdapter extends LlmAdapter {
           : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         signal: options.signal,
+        onDispatch: () => {
+          detachPreparation?.()
+          onDispatch()
+        },
       }
 
       // The heartbeat only optimises the gateway's session quota; it must not
       // hold a model request behind a slow or unreachable heartbeat endpoint.
-      releaseSession = acquireBusySession(client, this.deps.signal)
+      releaseSession = acquireBusySession(client, this.deps.chats?.controller.signal ?? owner, this.deps.chats?.heartbeats)
 
+      // Injected transports have no separate gateway negotiation phase.
+      if (!(client instanceof MadaoClient)) request.onDispatch()
       for await (const event of cancellableEvents(client.streamChat(request), options.signal)) {
-        if (options.signal?.aborted) {
-          yield* closeAll()
-          yield { type: 'finish', reason: { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } } }
-          return
-        }
+        options.signal?.throwIfAborted()
 
         const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
         completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
@@ -623,29 +676,33 @@ class CodeArtsAdapter extends LlmAdapter {
         reason: pendingFinish ?? (sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }),
       }
     } catch (error) {
-      if (options.signal?.aborted) error = Object.assign(new Error('已取消'), { name: 'AbortError' })
-      onFailure(error)
+      const reason = interruption(options.signal, owner)
+      if (!reason) onFailure(error)
       yield* closeAll()
-
-      const failure = describeFailure(error)
-      // A cancellation surfaces as an aborted finish; anything else as an error.
-      yield {
-        type: 'finish',
-        reason:
-          error?.name === 'AbortError'
-            ? { kind: 'aborted', failure }
-            : { kind: 'error', failure },
-      }
+      yield { type: 'finish', reason: reason ?? { kind: 'error', failure: describeFailure(error) } }
     } finally {
+      detachPreparation?.()
       // Releasing the concurrency slot matters even on failure: the gateway
       // allows only a few sessions, and a held slot blocks every new turn.
       releaseSession?.()
     }
   }
 
+  /** A Host deadline is a failed call. User stops and plugin disposal are not. */
+  #finish(reason, phase) {
+    if (reason?.failure?.code === 'TIMEOUT') this.#reportError(reason.failure, phase)
+    return { type: 'finish', reason }
+  }
+
   /** Logging failures must not delay or replace the original model outcome. */
-  #reportError(error) {
-    try { void Promise.resolve(this.deps.onError?.(error)).catch(() => {}) } catch {}
+  #reportError(error, phase) {
+    try {
+      if (this.deps.signal?.aborted) {
+        if (this.deps.chats) reportChatFailure(this.deps.chats, this.deps.classifyError?.(error) ?? 'unknown', phase)
+        return
+      }
+      void Promise.resolve(this.deps.onError?.(error, phase)).catch(() => {})
+    } catch {}
   }
 
   /** Build (or reuse) the gateway client for the current credential. */
@@ -975,7 +1032,7 @@ function describeFailure(error) {
     }
   }
   if (error?.name === 'AbortError') {
-    return { message: '已取消', code: 'ABORTED' }
+    return { message: '码道请求意外中断，请重试', code: 'REQUEST_FAILED' }
   }
   return { message: error?.message ?? String(error), code: 'REQUEST_FAILED' }
 }

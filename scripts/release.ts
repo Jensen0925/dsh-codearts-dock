@@ -2,7 +2,7 @@
 /**
  * Prepare a release commit or repin the market index after publishing.
  *
- *   node scripts/release.mjs 1.1.0
+ *   node --import tsx/esm scripts/release.ts 1.1.0
  *
  * Publishing happens in GitHub Actions when the matching version tag is pushed.
  * The index records the registry's real publish time, so it is repinned only
@@ -10,7 +10,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { parseVersion, compareVersions } from './semver.mjs'
+import { parseVersion, compareVersions } from './semver.ts'
 
 const root = new URL('../', import.meta.url)
 const manifestPath = new URL('../package.json', import.meta.url)
@@ -21,7 +21,7 @@ const requested = args.find((a) => !a.startsWith('-'))
 const repin = args.includes('--repin')
 
 if (!requested && !repin) {
-  throw new Error('Usage: node scripts/release.mjs <version>   |   node scripts/release.mjs --repin')
+  throw new Error('Usage: node --import tsx/esm scripts/release.ts <version>   |   node --import tsx/esm scripts/release.ts --repin')
 }
 if ((requested && repin) || args.some((a) => a !== requested && a !== '--repin')) {
   throw new Error('Choose either a release version or --repin')
@@ -46,7 +46,7 @@ if (requested) {
       `  git add package.json CHANGELOG.md && git commit -m "chore: release v${requested}"\n` +
       `  git tag -a v${requested} -m "v${requested}" && git push origin main --follow-tags\n` +
       `  # after CI publishes:\n` +
-      `  node scripts/release.mjs --repin`,
+      `  node --import tsx/esm scripts/release.ts --repin`,
   )
   process.exit(0)
 }
@@ -56,7 +56,7 @@ const version = JSON.parse(readFileSync(manifestPath, 'utf8')).version
 // Rebuild the index in npm mode. This only succeeds after the version is on the
 // registry because the index records npm's real publish time.
 try {
-  execFileSync(process.execPath, ['scripts/build-market-index.mjs', '--npm'], {
+  execFileSync(process.execPath, ['--import', 'tsx/esm', 'scripts/build-market-index.ts', '--npm'], {
     cwd: root,
     stdio: 'inherit',
   })

@@ -1,10 +1,13 @@
 # 双插件联测记录
 
-验证日期：2026-12-06。
+两次验证均使用本机 DeepSeek Harness 内置的 `@deepseek-ai/dsh-llm` 和 npm 发布的 `dsh-codearts@1.4.18`（elegant01）适配器。
 
-本轮验证使用本机 DeepSeek Harness 内的真实 `@deepseek-ai/dsh-llm@0.2.2-rc.5`、npm 发布的 `dsh-codearts@1.4.18`（elegant01）适配器，以及 CodeArts Dock 1.9.0 实现。
+| 验证日期 | 宿主 LLM 版本 | CodeArts Dock |
+| --- | --- | --- |
+| 2026-12-15 | `0.3.0-rc.2` | 1.9.8 之后的未发布工作区版本 |
+| 2026-12-06 | `0.2.2-rc.5` | 1.9.0 |
 
-`tests/coexistence.test.ts` 的三个测试全部通过，覆盖：
+两次运行的 `tests/coexistence.test.ts` 均通过全部三个测试，覆盖以下场景。
 
 - `codearts` 与 `codearts-dock` 在真实宿主注册表中分别注册，设置目录拥有各自的命名空间。
 - 两个 provider 使用相同模型 ID 时，列表、能力解析、上下文和准备的请求仍归属各自适配器；注册顺序不影响归属。

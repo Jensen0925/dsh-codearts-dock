@@ -193,8 +193,9 @@ export class MadaoClient {
   }
 
   /** Signatures and temporary tokens are scoped to the configured endpoint. */
-  async #signedFetch(url, options) {
+  async #signedFetch(url, options, onDispatch?: () => void) {
     options.signal?.throwIfAborted()
+    onDispatch?.()
     const response = await this.fetch(url, { ...options, redirect: 'error' })
     // A transport may resolve after the caller's timeout or cancellation won
     // the race. No caller will read that response, so release it here.
@@ -468,6 +469,7 @@ export class MadaoClient {
    * @param {Array<object>} [request.tools] tool schemas.
    * @param {string|string[]} [request.stop] stop sequences.
    * @param {AbortSignal} [request.signal] cancellation.
+   * @param {() => void} [request.onDispatch] runs immediately before the chat POST.
    * @returns {AsyncGenerator<import('./protocol/sse.js').ParsedEvent>} parsed events.
    */
   async *streamChat(request) {
@@ -488,6 +490,9 @@ export class MadaoClient {
     } catch (error) {
       if (request.signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' })
       if (controller.signal.aborted) throw new GatewayError('码道对话请求超过总时限', { code: 'REQUEST_FAILED', retryable: true })
+      // A transport may abort key exchange, fetch or a body read on its own.
+      // Only the caller's signal can establish that the request was cancelled.
+      if (error?.name === 'AbortError') throw new GatewayError('码道网络连接意外中断，请重试', { code: 'REQUEST_FAILED', retryable: true })
       if (error instanceof StreamProtocolError) throw invalidResponse(error.message)
       throw error
     } finally {
@@ -582,7 +587,7 @@ export class MadaoClient {
         },
         body: envelope.body,
         signal: streamSignal,
-      })))
+      }, request.onDispatch)))
     } catch (error) {
       if (request.signal?.aborted) {
         throw Object.assign(new Error('已取消'), { name: 'AbortError' })

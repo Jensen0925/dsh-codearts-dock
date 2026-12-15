@@ -11,15 +11,20 @@ const scratch = mkdtempSync(join(tmpdir(), 'dca-runtime-'))
 process.env.APPDATA = scratch
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'legacy')
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'legacy.json')
-const { CredentialProvider } = await import('../src/credentials.ts')
+const { CredentialProvider, CredentialError } = await import('../src/credentials.ts')
 const { MadaoClient, MODELS_PATH, TENANT_SETTINGS_PATH, CREDIT_STATISTICS_PATH, BENEFITS_PATH, BENEFIT_CLAIM_PATH, THINKING_VARIANTS_PATH } = await import('../src/gateway.ts')
 const accounts = await import('../src/accounts.ts')
 const { getSts } = await import('../src/sts.ts')
 const resolvedKey = { ak: 'TEST_RUNTIME_AK', sk: 'TEST_RUNTIME_SK', securityToken: 'TEST_RUNTIME_TOKEN' }
-vi.spyOn(CredentialProvider.prototype, 'resolve').mockImplementation(async () => ({ key: resolvedKey, source: 'env', label: 'Test' }))
+vi.spyOn(CredentialProvider.prototype, 'resolve').mockImplementation(async () => {
+  if (credentialUnavailable) throw new CredentialError('test credential failure')
+  return { key: resolvedKey, source: 'env', label: 'Test' }
+})
 vi.mock('../src/sts.js', () => ({ getSts: vi.fn(async (ak: string, sk: string) => ({ ak, sk, securityToken: 'TEST_STS_TOKEN', expiresAt: new Date(Date.now() + 3_600_000).toISOString() })) }))
 const reads: Array<{ credentials: typeof resolvedKey }> = []
 let credit = 50
+let creditUnavailable = false
+let credentialUnavailable = false
 let modelEnabled = true
 let benefitRead: (() => Promise<unknown>) | undefined
 vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async function (this: { credentials: typeof resolvedKey }, path: string) {
@@ -27,6 +32,7 @@ vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async function (th
   if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: false }
   if (path === CREDIT_STATISTICS_PATH) {
     reads.push(this)
+    if (creditUnavailable) throw Object.assign(new Error('connection reset during credit read'), { code: 'ECONNRESET' })
     const remain = credit
     return { metrics: [{ name: 'usageTotalPackageCredit', package_credit_amount: 100, package_credit_used: 100 - remain, package_credit_remain: remain }] }
   }
@@ -67,6 +73,28 @@ test('read-only clients reuse an unchanged identity and rebuild when only the se
   assert.notEqual(reads.at(-1), first)
   assert.equal(reads.at(-1)!.credentials.sk, resolvedKey.sk)
   assert.equal(first.credentials.sk, 'TEST_RUNTIME_SK', 'a new secret cannot change the identity of an in-flight client')
+})
+
+test('/account returns a fixed health state for credential and credit-read failures', async () => {
+  try {
+    creditUnavailable = true
+    const creditResult = await request('/account')
+    assert.equal(creditResult.status, 200)
+    assert.equal(creditResult.body.ok, true, 'a failed optional balance read does not imply that credentials are unusable')
+    assert.equal(creditResult.body.credit, null)
+    assert.equal(creditResult.body.health.state, 'network')
+
+    creditUnavailable = false
+    credentialUnavailable = true
+    const credentialResult = await request('/account')
+    assert.equal(credentialResult.status, 200)
+    assert.equal(credentialResult.body.ok, false)
+    assert.equal(credentialResult.body.stage, 'credentials')
+    assert.equal(credentialResult.body.health.state, 'credentials')
+  } finally {
+    creditUnavailable = false
+    credentialUnavailable = false
+  }
 })
 
 test('a health cache cannot outlive a credential update made by another caller', async () => {

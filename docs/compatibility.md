@@ -1,15 +1,25 @@
 # 运行环境与兼容范围
 
-这个插件由 DeepSeek Harness 加载；Harness 负责提供宿主运行时和可选的 LLM 适配器。下面的范围描述了包元数据声明和本仓库能自动验证的边界，不能替代对具体 Harness 安装的实测。
+已用 macOS 版 **DeepSeek Harness `0.3.0-rc.2`** 安装包中的宿主模块完成离线联测。测试使用临时配置和模拟传输，未启动完整桌面应用，也未使用真实账号调用码道。
 
 | 维度 | 声明或验证范围 | 说明 |
 | --- | --- | --- |
-| Node.js | `^22.19.0 || >=24.9.0` | `package.json` 的 `engines.node`；CI 和发布流程固定使用 Node 24.9.0。 |
-| Harness LLM 适配器 | `@deepseek-ai/dsh-llm >=0.1.7-rc.1 <0.3.0-0` | 包的可选 peer dependency；当前锁文件解析到 `0.1.7-rc.2`。 |
-| Harness 主机集成 | macOS 自动探测已安装的 Harness；也可由 `DSH_INSTALL_DIR` 指定 | macOS 会探测 `/Applications/DeepSeek Harness.app` 与 `~/Applications/DeepSeek Harness.app`；其他环境需要设置变量。运行 `tests/assembler.test.ts` 和 `tests/market-index.test.ts` 检查实际宿主，未找到宿主时跳过主机专属断言。 |
-| 双插件适配器联测 | `dsh-llm@0.2.2-rc.5` + `dsh-codearts@1.4.18` | 已验证独立路由、同名模型归属、切换与卸载；使用本地模拟传输，完整桌面启动与真实账号并行调度尚未验证。版本、范围及复现步骤见[联测记录](coexistence.md)。 |
+| Node.js | `^22.19.0 \|\| >=24.9.0` | 以 `package.json` 的 `engines.node` 为准。CI 和发布流程固定使用 Node 24.9.0。 |
+| `@deepseek-ai/dsh-llm` | `>=0.1.7-rc.1 <0.3.0-0 \|\| >=0.3.0-rc.1 <0.4.0-0` | 运行时由宿主提供，声明为可选对等依赖。开发和 CI 固定使用 `0.3.0-rc.2`。 |
+| Harness 宿主联测 | `0.3.0-rc.2` | 已验证插件加载、市场索引解析、模型注册、流式文本与推理、工具调用与截断、热重载和禁用。 |
+| 双插件适配器联测 | `dsh-llm@0.3.0-rc.2` 与 `dsh-codearts@1.4.18` | 已验证同名模型归属、切换与卸载。历史版本及复现步骤见[联测记录](coexistence.md)。 |
 | 普通离线检查 | Node 24.9.0 + pnpm 10 | 类型检查、构建、协议/账号/UI 测试、入口导入、隐私扫描均在 CI 中执行。 |
 
-当前仓库没有把某个 Harness 应用版本标记为“逐版本兼容”。升级 Harness 后，请确认测试使用了对应安装版本（macOS 可自动探测，其他环境设置 `DSH_INSTALL_DIR`），运行 `pnpm run typecheck && pnpm test`，并记录实际 Harness 版本和结果，再更新本表。上游版本可能提高 Node 下限；以宿主发布说明和本插件的 `engines.node` 为准。
+## 复验宿主版本
 
-最后核对日期：2026-12-06。
+macOS 会自动探测 `/Applications/DeepSeek Harness.app` 与 `~/Applications/DeepSeek Harness.app`。其他平台或自定义安装位置请将 `DSH_INSTALL_DIR` 指向包含宿主 `node_modules` 的目录、应用包或 `app.asar`。
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run typecheck
+pnpm exec vitest run tests/host-compatibility.test.ts tests/assembler.test.ts tests/coexistence.test.ts tests/chat-lifecycle.test.ts tests/market-index.test.ts --reporter verbose
+```
+
+在输出中核对 `installed Host` 后的版本号。即使没有安装 Harness，`pinned LLM` 仍会使用开发依赖检查流式回复。只有安装宿主后才会运行宿主专属测试。完整离线检查请运行 `pnpm test`。
+
+最后核对日期为 2026-12-15。

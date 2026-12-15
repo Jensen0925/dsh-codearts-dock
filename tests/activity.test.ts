@@ -105,6 +105,39 @@ test('storage failures resolve safely and later writes still work', async () => 
   assert.equal(createActivityStore({ path }).read().length, 1)
 })
 
+test('model failures retain the newest phase, time and order after coalescing and restart', async () => {
+  const path = join(scratch, 'model-failures.json')
+  let now = 1000
+  const activity = createActivityStore({ path, now: () => now })
+  const failure = (reason: string, phase: string) => activity.record('models.request', 'error', { reason, phase })
+  await failure('gateway', 'before_output')
+  const first = activity.read()[0]
+  now += 100
+  await failure('network', 'before_output')
+  now += 100
+  await failure('gateway', 'partial')
+  assert.deepEqual(activity.read().map(row => row.details), [
+    { reason: 'gateway', phase: 'partial' }, { reason: 'network', phase: 'before_output' },
+  ])
+  const restarted = createActivityStore({ path, now: () => now })
+  assert.deepEqual(restarted.read()[0], { ...first, at: now, details: { reason: 'gateway', phase: 'partial' } })
+  now += 100
+  await restarted.record('models.request', 'error', { reason: 'gateway', phase: 'partial' })
+  assert.equal(restarted.read().length, 2)
+  assert.equal(restarted.read()[0].at, now)
+  now += 60_000
+  await restarted.record('models.request', 'error', { reason: 'gateway', phase: 'before_output' })
+  assert.equal(restarted.read().length, 3)
+  assert.notEqual(restarted.read()[0].id, first.id)
+  await Promise.all([
+    restarted.clear(),
+    restarted.record('models.request', 'error', { reason: 'gateway', phase: 'before_output' }),
+    restarted.record('models.request', 'error', { reason: 'gateway', phase: 'partial', message: 'OFFLINE_UNSAFE' }),
+  ])
+  assert.deepEqual(createActivityStore({ path }).read().map(row => row.details), [{ reason: 'gateway', phase: 'partial' }])
+  assert.ok(!readFileSync(path, 'utf8').includes('OFFLINE_UNSAFE'))
+})
+
 test('cleanup activity scratch data', () => {
   rmSync(scratch, { recursive: true, force: true })
 })

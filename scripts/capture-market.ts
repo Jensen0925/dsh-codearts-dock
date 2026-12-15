@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createMarketPreview } from './preview-market.mjs'
+import { createMarketPreview } from './preview-market.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const runtimeRoot = resolve(process.env.DCA_MARKET_RUNTIME || root)
@@ -91,13 +91,14 @@ try {
   await page.getByRole('switch', { name: '账号池自动切换', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.dcad-pool-auto-control button')?.getAttribute('aria-busy') === 'false')
   await page.getByRole('checkbox', { name: '将开发备用加入自动切换账号池', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('input[aria-label="将开发备用加入自动切换账号池"]')?.checked === true)
+  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('input[aria-label="将开发备用加入自动切换账号池"]')?.checked === true)
   assert.equal(await page.getByRole('switch', { name: '账号池自动切换', exact: true }).getAttribute('aria-checked'), 'true')
   const accounts = await capturePanel('accounts')
   await page.getByRole('tab', { name: /^模型/ }).click()
   await page.getByRole('button', { name: '已启用', exact: true }).click()
   assert.equal(await page.locator('.dcad-model').count(), 2)
   await page.getByRole('button', { name: '测试启用模型', exact: true }).click()
+  await page.getByRole('button', { name: '开始测试', exact: true }).click()
   await page.getByText('已测试 2/2', { exact: true }).waitFor()
   await page.waitForFunction(() => [...document.querySelectorAll('.dcad-model')].every(model => model.getAttribute('aria-busy') === 'false'))
   const models = await capturePanel('models')
@@ -110,7 +111,7 @@ try {
   const popup = page.getByRole('dialog', { name: '码道驿站账号与积分', exact: true })
   await popup.waitFor()
   await popup.getByRole('button', { name: '重新读取所有账号的积分', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.dcad-pop-refresh')?.disabled === false)
+  await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('.dcad-pop-refresh')?.disabled === false)
   assert.deepEqual(await popup.locator('.dcad-pop-balance').allTextContents(), ['8,420', '4,060'])
   const composerBox = await page.locator('.preview-composer-box').boundingBox()
   const popupBox = await popup.boundingBox()

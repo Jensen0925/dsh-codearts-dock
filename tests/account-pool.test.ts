@@ -80,6 +80,19 @@ test('an unchecked current account is excluded when automatic switching is enabl
   assert.equal(f.switches[0]?.reason, 'selection')
 })
 
+test('routing summaries expose only live cooldowns and do not mutate the routing state', async () => {
+  const f = enabled()
+  const binding = f.pool.bind()
+  await binding.resolve()
+  await binding.next(limited())
+  assert.deepEqual(f.pool.cooldowns, [{ id: 'a', reason: 'rate_limited', until: 61_000 }])
+  f.pool.cooldowns[0]!.until = 0
+  assert.equal((await f.pool.bind().resolve()).accountId, 'b')
+  f.state.now = 61_000
+  assert.deepEqual(f.pool.cooldowns, [])
+  assert.equal((await f.pool.bind().resolve()).accountId, 'a')
+})
+
 test('an empty or stale membership list fails explicitly without falling back to an unchecked account', async () => {
   for (const ids of [[], ['removed-account']]) {
     const f = enabled(ids)

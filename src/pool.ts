@@ -48,6 +48,11 @@ export function createAccountPool(deps: PoolDeps) {
   let lastSwitch: Switch | null = null
   return {
     get lastSwitch() { return lastSwitch && { ...lastSwitch } },
+    /** Read-only routing information for new requests. Never expose credentials. */
+    get cooldowns() {
+      const at = now()
+      return [...blocked].flatMap(([id, value]) => value.until > at ? [{ id, ...value }] : [])
+    },
     clear(id?: string) { if (id) blocked.delete(id); else blocked.clear() },
     bind(signal?: AbortSignal) {
       // Copy settings and credentials before any asynchronous IAM exchange.

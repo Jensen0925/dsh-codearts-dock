@@ -19,7 +19,7 @@ assert.match(
 )
 assert.match(
   pkg.scripts?.prepare ?? '',
-  /\bnode\s+scripts\/build-client\.mjs\b/,
+  /\bnode\s+--import\s+tsx\/esm\s+scripts\/build-client\.ts\b/,
   'Git installs must build the browser client during prepare',
 )
 assert.match(pkg.scripts?.build ?? '', /tsconfig\.build\.json/, 'the build must compile the Host entry')
@@ -68,7 +68,7 @@ const listed = index.plugins[0].versions.map((version) => version.version)
 if (!listed.includes(pkg.version)) {
   console.log(
     `note: market-index.json lists ${listed.join(', ')} but package.json is ${pkg.version}.` +
-      ' Run `node scripts/release.mjs --repin` after the publish so the Discover entry tracks this version.',
+      ' Run `pnpm run release:repin` after the publish so the Discover entry tracks this version.',
   )
 }
 
@@ -80,6 +80,11 @@ const release = read('.github/workflows/release.yml')
 const ci = read('.github/workflows/ci.yml')
 assert.ok(existsSync(resolve(root, 'pnpm-lock.yaml')), 'pnpm-lock.yaml must be committed for reproducible installs')
 assert.doesNotMatch(read('.gitignore'), /^pnpm-lock\.yaml$/m, '.gitignore must not hide pnpm-lock.yaml')
+assert.ok(
+  release.indexOf('run: pnpm install --frozen-lockfile --ignore-scripts') <
+    release.indexOf('run: node --import tsx/esm scripts/check-version-bump.ts'),
+  'the release workflow installs tsx before running TypeScript checks',
+)
 for (const [name, workflow] of [['CI', ci], ['release', release]]) {
   assert.match(workflow, /pnpm install --frozen-lockfile/, `${name} must install from the frozen pnpm lockfile`)
   assert.doesNotMatch(workflow, /(?:^|\s)npm install(?:\s|$)/m, `${name} must not resolve dependencies with npm install`)

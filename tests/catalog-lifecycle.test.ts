@@ -7,19 +7,28 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), homedir: () => process.env.APPDATA! }))
+let preferenceGate: (() => Promise<void>) | undefined
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>()
+  return { ...actual, writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+    await actual.writeFile(...args)
+    if (String(args[0]).includes('preferences.json.')) await preferenceGate?.()
+  } }
+})
 const scratch = mkdtempSync(join(tmpdir(), 'dca-catalog-owner-'))
 process.env.APPDATA = scratch
 process.env.DSH_CODEARTS_LEGACY_CONFIG_DIR = join(scratch, 'legacy')
 process.env.DSH_CONNECT_CODEARTS_LEGACY_CREDENTIAL = join(scratch, 'legacy.json')
 const credentialModule = await import('../src/credentials.ts')
 const { CredentialProvider } = credentialModule
-const { MadaoClient, MODELS_PATH, TENANT_SETTINGS_PATH, CREDIT_STATISTICS_PATH } = await import('../src/gateway.ts')
+const { MadaoClient, MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, CREDIT_STATISTICS_PATH } = await import('../src/gateway.ts')
 const accounts = await import('../src/accounts.ts')
 const { readPreferences } = await import('../src/preferences.ts')
 const { apply, Config } = await import('../src/index.ts')
 let owner = 'A'
 let fail = false
 let roster = ['model-A']
+let enterpriseId: string | undefined
 let modelGate: (() => Promise<void>) | undefined
 let creditGate: (() => Promise<void>) | undefined
 let credentialGate: (() => Promise<void>) | undefined
@@ -38,9 +47,12 @@ vi.spyOn(MadaoClient.prototype, 'getJson').mockImplementation(async function (th
     const models = [...roster]
     await modelGate?.()
     if (fail) throw new Error('offline')
-    return { builtinModels: models.map(id => ({ model_id: id, model_name: id, context_window: 131072, max_tokens: 8192, enabled: true })) }
+    return { builtinModels: models.map(id => ({ model_id: id, model_name: id, context_window: id === 'small-model' ? 65536 : 131072, max_tokens: 8192, enabled: true })) }
   }
-  if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: false }
+  if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: !!enterpriseId }
+  if (path.startsWith(THIRD_PARTY_MODELS_PATH + '?')) {
+    return { total: 1, list: [{ service_name: enterpriseId, context_window: 262144, max_tokens: 8192 }] }
+  }
   if (path === CREDIT_STATISTICS_PATH) {
     await creditGate?.()
     return { metrics: [{ name: 'usageTotalPackageCredit', package_credit_amount: 100, package_credit_used: 90, package_credit_remain: 10 }] }
@@ -55,12 +67,18 @@ function gate() {
   const waiting = new Promise<void>(resolve => { release = resolve })
   return { entered, release, wait: async () => { enter(); await waiting } }
 }
-function activate(config = {}) {
+function activate(config = {}, host = {}) {
   const disposers: Array<() => unknown> = []
   const routes = new Map<string, (req: any, res: any) => void>()
   const events: unknown[] = []
   const effect = (fn) => { const cleanup = fn(); if (typeof cleanup === 'function') disposers.push(cleanup); return () => {} }
-  apply({ effect, get() {}, emit(...args) { events.push(args) }, inject: (_deps, callback) => callback({ effect, webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } } }) }, { registerProvider: false, ...config })
+  let adapter: { stream(options: object): AsyncIterable<any> } | undefined
+  const llm = {
+    registerAdapter(_providers, instance) { adapter = instance },
+    registerConfigurableProviders() {},
+    registerModelDiscovery() {},
+  }
+  apply({ ...host, effect, llm, get() {}, emit(...args) { events.push(args) }, inject: (_deps, callback) => callback({ effect, webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } } }) }, { registerProvider: false, ...config })
   const request = (path: string, body?: unknown) => new Promise<{ status: number; body: any }>(resolve => {
     const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
       method: body === undefined ? 'GET' : 'POST', url: `/plugins/dsh-codearts-dock${path}`, headers: {}, socket: { remoteAddress: '127.0.0.1' },
@@ -70,12 +88,14 @@ function activate(config = {}) {
   })
   const dispose = async () => { for (const fn of disposers.splice(0).reverse()) await fn() }
   cleanups.push(dispose)
-  return { request, dispose, events }
+  return { request, dispose, events, adapter }
 }
 const cleanups: Array<() => Promise<void>> = []
 function select(value: string) { owner = value; process.env.CODEARTS_DOCK_AK = `FAKE_${value}_AK`; process.env.CODEARTS_DOCK_SK = 'FAKE_SK' }
 beforeEach(() => { select('A'); roster = ['model-A']; fail = false; credentialFailure = false; borrowed = false; queried.length = 0 })
 afterEach(async () => {
+  enterpriseId = undefined
+  preferenceGate = undefined
   modelGate = undefined; creditGate = undefined; credentialGate = undefined
   for (const cleanup of cleanups.splice(0)) await cleanup()
   rmSync(join(scratch, 'dsh-codearts-dock'), { recursive: true, force: true })
@@ -125,6 +145,73 @@ test('an old roster is detached before new credentials resolve, including failed
   assert.ok(!(await app.request('/models')).body.models.some(model => model.id === 'model-A'))
 })
 
+const selectionRoutes = [
+  { path: '/models/select', field: 'enabledIds' },
+  { path: '/preferences/save', field: 'enabledModelIds' },
+]
+
+test.each(selectionRoutes)('$path needs at least one compatible model in the current roster', async ({ path, field }) => {
+  roster = ['model-A', 'small-model']
+  const app = activate()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  const save = ids => app.request(path, { scope, [field]: ids })
+  const before = readPreferences()
+  const events = app.events.length
+  for (const ids of [['removed'], ['small-model'], ['removed', 'small-model']]) {
+    const result = await save(ids)
+    assert.equal(result.status, 400)
+    assert.match(result.body.error, /128K/)
+  }
+  assert.deepEqual(readPreferences(), before)
+  assert.equal(app.events.length, events)
+  assert.equal((await save(['removed', 'model-A'])).status, 200)
+  assert.deepEqual(readPreferences().enabledModelIds, ['removed', 'model-A'])
+
+  roster = ['small-model']
+  await app.request('/refresh')
+  assert.equal((await save(null)).status, 400)
+  assert.equal((await app.request('/preferences/save', { scope, modelOverrides: {} })).status, 200)
+  assert.equal((await app.request('/preferences/save', { composerChip: false })).status, 200)
+  assert.deepEqual(readPreferences().enabledModelIds, ['removed', 'model-A'])
+})
+
+test.each(selectionRoutes)('$path rechecks availability before committing a same-scope save', async ({ path, field }) => {
+  roster = ['model-A', 'model-B']
+  const app = activate()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  const before = readPreferences()
+  const refreshed = gate()
+  roster = ['model-B']
+  modelGate = refreshed.wait
+  const refresh = app.request('/refresh')
+  await refreshed.entered
+  const written = gate()
+  preferenceGate = written.wait
+  const save = app.request(path, { scope, [field]: ['model-A'] })
+  try {
+    await written.entered
+    refreshed.release()
+    assert.equal((await refresh).body.ok, true)
+  } finally {
+    refreshed.release()
+    written.release()
+  }
+  assert.equal((await save).status, 409)
+  assert.deepEqual(readPreferences(), before)
+  assert.equal((await app.request('/models')).body.enabledIds, null)
+})
+
+test('a full roster replacement still freezes the old IDs until the user opts in', async () => {
+  const app = activate()
+  await app.request('/refresh')
+  roster = ['model-B']
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  assert.deepEqual(readPreferences().enabledModelIds, ['model-A'])
+  assert.deepEqual((await app.request('/models')).body.enabledIds, [])
+})
+
 test('partial model saves preserve the other choice, including after switching accounts', async () => {
   const app = activate()
   roster = ['model-A', 'model-2']
@@ -150,6 +237,95 @@ test('partial model saves preserve the other choice, including after switching a
   assert.deepEqual(readPreferences().modelSelectionScopes[scope], { enabledModelIds: ['model-A'], modelOverrides })
   assert.deepEqual(readPreferences().enabledModelIds, ['model-A'])
   assert.deepEqual(readPreferences().modelOverrides, modelOverrides)
+})
+
+test.each(['selected', 'overridden', 'unconfigured'])('returning to A with an incomplete catalog and a previously %s enterprise model', async mode => {
+  const builtin = 'glm-5.3'
+  const enterprise = 'enterprise-A'
+  roster = [builtin]
+  enterpriseId = enterprise
+  const app = activate()
+  await app.request('/refresh')
+  const first = (await app.request('/models')).body
+  const scope = first.scope
+  assert.ok(scope)
+  assert.ok(first.models.some(model => model.id === enterprise))
+  const enabledIds = mode === 'selected' ? [enterprise, builtin] : [builtin]
+  const overrides = mode === 'overridden' ? { [enterprise]: { context: 131072 } } : {}
+  assert.equal((await app.request('/models/select', { scope, enabledIds, overrides })).status, 200)
+  const stored = { enabledModelIds: enabledIds, modelOverrides: overrides }
+  assert.deepEqual(readPreferences().modelSelectionScopes[scope], stored)
+
+  // B replaces the one on-disk catalog, so A has only the fallback while its request runs.
+  select('B'); roster = ['model-B']; enterpriseId = undefined
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  select('A'); roster = [builtin]; enterpriseId = enterprise
+  const pending = gate(); modelGate = pending.wait
+  const refresh = app.request('/refresh')
+  await pending.entered
+  const assertProtected = async () => {
+    assert.equal((await app.request('/models/select', { scope, enabledIds: [builtin], overrides: {} })).status, 409)
+    assert.equal((await app.request('/preferences/save', { scope, enabledModelIds: [builtin] })).status, 409)
+    assert.equal((await app.request('/preferences/save', { scope, modelOverrides: {} })).status, 409)
+    assert.deepEqual(readPreferences().modelSelectionScopes[scope], stored)
+  }
+  const hidden = mode !== 'unconfigured'
+  try {
+    const during = (await app.request('/models')).body
+    assert.equal(during.scope, scope)
+    assert.equal(during.source, 'fallback')
+    assert.equal(during.loading, true)
+    assert.ok(during.models.some(model => model.id === builtin))
+    assert.ok(!during.models.some(model => model.id === enterprise))
+    assert.equal(during.selectionIncomplete, hidden)
+    await assertProtected()
+    assert.equal((await app.request('/preferences/save', { refreshIntervalMs: 90000 })).status, 200)
+  } finally {
+    fail = true
+    pending.release()
+    modelGate = undefined
+    await refresh
+  }
+  const offline = (await app.request('/models')).body
+  assert.equal(offline.source, 'fallback')
+  assert.equal(offline.loading, false)
+  assert.equal(offline.selectionIncomplete, hidden)
+  if (hidden) await assertProtected()
+  else {
+    assert.equal((await app.request('/models/select', { scope, enabledIds: null })).status, 200)
+    assert.equal((await app.request('/preferences/save', { scope, enabledModelIds: [builtin] })).status, 200)
+  }
+
+  fail = false
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  const restored = (await app.request('/models')).body
+  assert.equal(restored.selectionIncomplete, false)
+  assert.equal(restored.source, 'gateway')
+  const model = restored.models.find(row => row.id === enterprise)
+  assert.equal(model.enabled, mode === 'selected')
+  assert.deepEqual(model.overrides, overrides[enterprise] ?? null)
+  assert.equal((await app.request('/models/select', { scope, enabledIds, overrides })).status, 200)
+})
+
+test('an offline first start preserves unscoped legacy overrides until discovery succeeds', async () => {
+  const modelOverrides = { 'enterprise-A': { context: 131072 } }
+  const { persistPreferences } = await import('../src/preferences.ts')
+  await persistPreferences({ enabledModelIds: null, modelOverrides })
+  credentialFailure = true
+  const app = activate()
+  await app.request('/refresh')
+  const models = (await app.request('/models')).body
+  assert.equal(models.scope, null)
+  assert.equal(models.selectionIncomplete, true)
+  assert.equal((await app.request('/models/select', { enabledIds: null, overrides: {} })).status, 409)
+  assert.equal((await app.request('/preferences/save', { modelOverrides: {} })).status, 409)
+  assert.deepEqual(readPreferences().modelOverrides, modelOverrides)
+  credentialFailure = false
+  enterpriseId = 'enterprise-A'
+  await app.request('/refresh')
+  const restored = (await app.request('/models')).body
+  assert.equal(restored.selectionIncomplete, false)
+  assert.deepEqual(restored.models.find(model => model.id === enterpriseId)?.overrides, modelOverrides[enterpriseId])
 })
 
 test('a credential renewal that changes its input restarts initial discovery immediately', async () => {
@@ -271,10 +447,95 @@ test('an active balance is discarded when the source changes while reading', asy
   const response = await old
   assert.equal(response.body.ok, false)
   assert.equal(response.body.stale, true)
+  assert.equal(response.body.health.state, 'unknown')
   assert.ok(!response.body.credit)
   const current = (await app.request('/account')).body
   assert.equal(current.credit.remain, 10)
   assert.equal(current.refreshIntervalMs, 90000)
+})
+
+test('real adapter diagnostics keep the latest partial failure across reload and clear the history on request', async () => {
+  const app = activate({ registerProvider: true })
+  await app.request('/refresh')
+  let partial = false
+  const heartbeat = vi.spyOn(MadaoClient.prototype, 'heartbeat').mockResolvedValue(true)
+  const stream = vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function* () {
+    if (partial) yield { text: 'PRIVATE_OUTPUT' }
+    throw Object.assign(new Error('PRIVATE_UPSTREAM'), { status: 400, providerCode: 'INSUFFICIENT_CREDITS' })
+  })
+  try {
+    for (const phase of ['before_output', 'partial']) {
+      partial = phase === 'partial'
+      let finish
+      for await (const chunk of app.adapter!.stream({ provider: 'codearts-dock', model: 'model-A', messages: [] })) {
+        if (chunk.type === 'finish') finish = chunk
+      }
+      assert.equal(finish.reason.kind, 'error')
+      const { lastFailure } = (await app.request('/status')).body
+      assert.deepEqual(lastFailure, { at: lastFailure.at, reason: 'insufficient', phase })
+    }
+    await app.dispose()
+    const restarted = activate()
+    await restarted.request('/refresh')
+    const { lastFailure } = (await restarted.request('/status')).body
+    assert.deepEqual(lastFailure, { at: lastFailure.at, reason: 'insufficient', phase: 'partial' })
+    const { records } = (await restarted.request('/activities')).body
+    assert.equal(records.filter(row => row.action === 'models.request').length, 1)
+    assert.doesNotMatch(JSON.stringify(records), /PRIVATE_OUTPUT|PRIVATE_UPSTREAM/)
+    assert.equal((await restarted.request('/activities/clear', {})).body.ok, true)
+    assert.equal((await restarted.request('/status')).body.lastFailure, null)
+  } finally {
+    stream.mockRestore()
+    heartbeat.mockRestore()
+  }
+})
+
+test('a chat interrupted after the account changes during HMR reports to the new plugin only', async () => {
+  const entry = {}
+  const fiber = { uid: 1 as number | null, runtime: { callback() {} }, entry }
+  let onPlugin!: (fiber: unknown) => void
+  const host = {
+    fiber, registry: { has: () => false },
+    on(event, callback) { if (event === 'internal/plugin') onPlugin = callback },
+  }
+  const first = activate({ registerProvider: true }, host)
+  await first.request('/refresh')
+  const heartbeat = vi.spyOn(MadaoClient.prototype, 'heartbeat').mockResolvedValue(true)
+  const stream = vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function* (request) {
+    request.onDispatch()
+    yield { text: 'PRIVATE_OUTPUT' }
+    throw Object.assign(new Error('PRIVATE_UPSTREAM'), { code: 'ECONNRESET' })
+  })
+  try {
+    const reply = first.adapter!.stream({ provider: 'codearts-dock', model: 'model-A', messages: [] })
+    const iterator = reply[Symbol.asyncIterator]()
+    assert.equal((await iterator.next()).value.type, 'block-start')
+    assert.equal((await iterator.next()).value.type, 'text-delta')
+    fiber.uid = null
+    onPlugin(fiber)
+    await first.dispose()
+    select('B')
+    roster = ['model-B']
+    const second = activate({ registerProvider: true }, { ...host, fiber: { ...fiber, uid: 2 } })
+    await second.request('/refresh')
+    assert.equal((await second.request('/status')).body.lastFailure, null)
+    assert.equal((await iterator.next()).value.type, 'block-end')
+    assert.equal((await iterator.next()).value.reason.failure.code, 'STREAM_CLOSED')
+    assert.equal((await iterator.next()).done, true)
+    const { lastFailure } = (await second.request('/status')).body
+    assert.deepEqual(lastFailure, { at: lastFailure.at, reason: 'network', phase: 'partial' })
+    assert.equal((await second.request('/accounts/routing')).body.routing.lastRequest, null)
+    await second.dispose()
+    const restarted = activate()
+    await restarted.request('/refresh')
+    const { records } = (await restarted.request('/activities')).body
+    const failures = records.filter(row => row.action === 'models.request')
+    assert.deepEqual(failures.map(row => row.details), [{ reason: 'network', phase: 'partial' }])
+    assert.doesNotMatch(JSON.stringify(records), /PRIVATE_OUTPUT|PRIVATE_UPSTREAM/)
+  } finally {
+    stream.mockRestore()
+    heartbeat.mockRestore()
+  }
 })
 
 test('restored cached models are announced even when the first network refresh fails', async () => {
@@ -312,6 +573,7 @@ test('large enterprise selections survive discovery, automatic freezing and both
 test('a full UTF-8 selection fits when long model IDs occur in both settings fields', async () => {
   const app = activate(); await app.request('/refresh')
   const enabledIds = Array.from({ length: 10500 }, (_, i) => String(i).padStart(200, '模'))
+  enabledIds[0] = 'model-A'
   const overrides = Object.fromEntries(enabledIds.map(id => [id, { images: true, allowOff: false, defaultStrength: 'high', context: 131072 }]))
   const result = await app.request('/models/select', { enabledIds, overrides })
   assert.equal(result.status, 200)

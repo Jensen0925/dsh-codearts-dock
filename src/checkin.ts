@@ -39,6 +39,7 @@ import { randomUUID } from 'node:crypto'
 import { CONFIG_DIR, configCandidates } from './paths.js'
 import { claimBenefit, isBenefitExpired, isRewardGone, listBenefits } from './account.js'
 import { BEIJING_UTC_OFFSET_MS, beijingDayKey } from './checkin-time.js'
+import { accountHealth } from './health.js'
 
 /** File holding the per-account claim record. */
 export const CHECKIN_STATE_PATH = join(CONFIG_DIR, 'checkin-state.json')
@@ -48,14 +49,23 @@ export const CHECKIN_RETRY_DELAYS_MS = Object.freeze([60_000, 300_000])
 /** Only recognisable temporary failures are eligible; an unknown business refusal is final. */
 export function checkinFailure(error) {
   const reason = String(error?.message ?? error?.reason ?? error ?? '')
-  const status = Number(error?.status ?? error?.statusCode ?? reason.match(/HTTP\s+(\d{3})/i)?.[1])
+  const status = Number(error?.status ?? error?.statusCode ?? reason.match(/HTTP\s*(\d{3})/i)?.[1])
   const code = String(error?.code ?? error?.cause?.code ?? '')
   if (/already[ _-]?(?:claimed|received)|已(?:经)?领(?:取|过)|重复领取|status=(?:CONFIRMED|CLAIMED|CONSUMED)/i.test(`${code} ${reason}`)) return { retryable: false, failureKind: 'already_claimed' }
   if (/not[ _-]?eligible|ineligible|不(?:符合|满足)|资格|不可领取|expired.?campaign|活动.*(?:过期|结束)/i.test(`${code} ${reason}`)) return { retryable: false, failureKind: 'ineligible' }
   if (status === 401 || status === 403 || /invalid.?credential|access.?denied|unauthorized|forbidden/i.test(code)) return { retryable: false, failureKind: 'credentials' }
   if (status === 429 || /rate.?limit|throttl|too many requests|限流|请求过于频繁/i.test(`${code} ${reason}`)) return { retryable: true, failureKind: 'rate_limited' }
-  if (['ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'ECONNRESET', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(code) || ['AbortError', 'TimeoutError'].includes(error?.name) || /fetch failed|network|offline|timed? ?out|timeout|无法连接|网络|超时/i.test(reason)) return { retryable: true, failureKind: 'network' }
+  // Reuse transport classification, but never retry an unknown business refusal
+  // merely because the general health check falls back to a gateway error.
+  const { state } = accountHealth({ error: {
+    name: error?.name, code, status, message: reason, providerCode: error?.providerCode, providerType: error?.providerType,
+  } })
+  if (state === 'credentials') return { retryable: false, failureKind: 'credentials' }
+  if (state === 'insufficient' || status === 402) return { retryable: false, failureKind: 'business' }
+  if (state === 'rate_limited') return { retryable: true, failureKind: 'rate_limited' }
+  if (state === 'network') return { retryable: true, failureKind: 'network' }
   if (status >= 500 && status <= 599) return { retryable: true, failureKind: 'gateway' }
+  if (/offline|timed? ?out/i.test(reason)) return { retryable: true, failureKind: 'network' }
   return { retryable: false, failureKind: 'business' }
 }
 
@@ -403,9 +413,12 @@ export async function readCheckin(client, options = {}) {
     const campaignRetry = retryStatus(attempt, now)
     const waitForList = blocked && !claimedToday && (['not_attempted', 'ready'].includes(campaignRetry.retryState) ||
       campaignRetry.retryState === 'cooling' && (readRetry.nextRetryAt === null || readRetry.nextRetryAt > campaignRetry.nextRetryAt))
+    // A successful read-only refresh must not hide the retry action once the
+    // account's failed list read can be retried by an explicit claim.
+    const retryList = waitForList || (readRetry?.retryState === 'ready' && campaignRetry.retryState === 'not_attempted')
     const retry = claimedToday
       ? { ...campaignRetry, retryState: 'claimed', retryable: false, nextRetryAt: null, lastError: null, failureKind: undefined }
-      : waitForList ? readRetry : campaignRetry
+      : retryList ? readRetry : campaignRetry
     const claimable = isManuallyClaimable(item) && !claimedToday && ['not_attempted', 'ready'].includes(retry.retryState)
     return {
       key: campaignKey(item.campaignId),
@@ -417,16 +430,18 @@ export async function readCheckin(client, options = {}) {
       claimable,
       status: item.status ?? null,
       amount: rewardAmount(item),
+      unit: item.unit,
+      daily: isDailyCampaign(item),
       title: item.title,
       claimedToday,
       ...retry,
-      reason: waitForList ? retryReason('福利列表读取', retry) : attempt && !claimedToday ? retryReason(item.title, retry) : undefined,
+      reason: !claimedToday && retryList ? retryReason('福利列表读取', retry) : attempt && !claimedToday ? retryReason(item.title, retry) : undefined,
       expireAt: item.expireAt,
     }
   })
 
-  // Everything left on the table, so the pool row matches the button beside it.
-  const pendingTotal = campaigns.reduce((sum, campaign) => sum + (campaign.claimable ? campaign.amount : 0), 0)
+  // Other entitlements still count toward progress, but have a different unit.
+  const pendingTotal = campaigns.reduce((sum, campaign) => sum + (campaign.claimable && campaign.unit === 'CREDIT' ? campaign.amount : 0), 0)
   const unavailable = (Array.isArray(items) ? items : [])
     // Campaigns already listed in the signed roster are accounted for above;
     // only the rest need an explanation here.
@@ -614,7 +629,7 @@ async function claimDailyUnlocked(client, options, expectedDay) {
   const successful = results.filter((result) => result.claimed)
   return {
     claimed: successful.length > 0,
-    amount: successful.reduce((sum, result) => sum + (result.amount ?? 0), 0),
+    amount: successful.reduce((sum, result) => sum + (result.unit === 'CREDIT' ? result.amount : 0), 0),
     reasons: results.filter((result) => result.retryState !== 'claimed' && result.reason).map((result) => result.reason),
     campaigns: results,
     nextRetryAt: earliestRetry(results),
@@ -691,7 +706,7 @@ async function claimOne(client, { clock, item, accountId, signal, shouldContinue
   const entry = { ...base, inProgress: false, claimed: true, retryable: false, amount }
   delete entry.nextRetryAt
   await storeAttempt(accountId, key, entry, { signal })
-  return { key, campaignId: item.campaignId, label, claimed: true, amount, ...retryStatus(entry, now) }
+  return { key, campaignId: item.campaignId, label, claimed: true, amount, unit: result.campaign.unit, ...retryStatus(entry, now) }
 }
 
 async function storeAttempt(accountId, key, attempt, owner: CheckinOwner = {}) {
@@ -721,6 +736,34 @@ export function nextCheckinRetryAt({ accountIds, dailyOnly = false, now = new Da
   return at === null ? null : Math.max(now.getTime(), at)
 }
 
+/** Each attempted account belongs to one outcome, even with several rewards. */
+export function newCheckinSummary() {
+  return {
+    attempted: 0, claimed: 0, partial: 0, failed: 0, skipped: 0,
+    creditAmount: 0, nextRetryAt: null as number | null,
+    failures: [] as Array<{ id: string; reason: string; failureKind?: string }>,
+  }
+}
+
+export function addCheckinResult(summary: ReturnType<typeof newCheckinSummary>, id: string, result) {
+  summary.attempted++
+  const reasons = result.skipped ? [] : result.reasons ?? (result.reason ? [result.reason] : [])
+  if (result.claimed) {
+    if (reasons.length) summary.partial++
+    else summary.claimed++
+  } else if (reasons.length || result.ok === false) summary.failed++
+  else summary.skipped++
+  for (const campaign of result.campaigns ?? []) {
+    if (campaign.claimed && campaign.unit === 'CREDIT' && Number.isFinite(campaign.amount)) summary.creditAmount += campaign.amount
+  }
+  if (Number.isFinite(result.nextRetryAt)) summary.nextRetryAt = Math.min(summary.nextRetryAt ?? Infinity, result.nextRetryAt)
+  for (const reason of reasons) {
+    const failure = result.campaigns?.find((campaign) => !campaign.claimed && campaign.reason === reason) ?? result
+    summary.failures.push({ id, reason, ...(failure.failureKind ? { failureKind: failure.failureKind } : {}) })
+  }
+  return summary
+}
+
 /**
  * Claim once across every stored account after an explicit user action.
  *
@@ -734,29 +777,22 @@ export function nextCheckinRetryAt({ accountIds, dailyOnly = false, now = new Da
  * @param {boolean} [options.dailyOnly] restrict claims to recurring daily campaigns.
  * @param {() => boolean} [options.shouldContinue] checked before each account.
  * @param {(id: string) => boolean} [options.shouldInclude] recheck membership before each account and claim.
- * @returns {Promise<{attempted: number, claimed: number, skipped: number, failures: Array<{id: string, reason: string, failureKind?: string}>}>} the summary.
+ * @returns {Promise<ReturnType<typeof newCheckinSummary>>} the summary.
  */
 export async function claimAllDaily({ targets, now = undefined as Date | undefined, expectedDay = todayKey(now), dailyOnly = false, signal = undefined as AbortSignal | undefined, shouldContinue = () => true, shouldInclude = () => true }) {
-  const summary: { attempted: number; claimed: number; skipped: number; failures: Array<{ id: string; reason: string; failureKind?: string }> } = { attempted: 0, claimed: 0, skipped: 0, failures: [] }
+  const summary = newCheckinSummary()
 
   for (const target of targets ?? []) {
     signal?.throwIfAborted()
     if (!shouldContinue()) break
     const current = () => shouldInclude(target.id) && (target.isCurrent?.() ?? true)
     if (!current()) continue
-    summary.attempted += 1
     try {
       const result = await claimDaily(target.client, { accountId: target.id, now, expectedDay, dailyOnly, signal, shouldContinue: () => shouldContinue() && current() })
-      if (result.skipped) { summary.skipped += 1; continue }
-      if (result.claimed) summary.claimed += 1
-      else if (result.reasons.length === 0) summary.skipped += 1
-      for (const reason of result.reasons) {
-        const failure = result.campaigns.find((campaign) => !campaign.claimed && campaign.reason === reason) ?? result
-        summary.failures.push({ id: target.id, reason, ...(failure.failureKind ? { failureKind: failure.failureKind } : {}) })
-      }
+      addCheckinResult(summary, target.id, result)
     } catch (error) {
       signal?.throwIfAborted()
-      summary.failures.push({ id: target.id, reason: error?.message ?? String(error) })
+      addCheckinResult(summary, target.id, { ok: false, reason: error?.message ?? String(error) })
     }
   }
 

@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const temp = mkdtempSync(join(process.env.TMPDIR || '/tmp', 'dsh-codearts-package-'))
 const textExtensions = new Set(['.cjs', '.js', '.json', '.mjs', '.md', '.patch', '.sh', '.ts', '.txt', '.yml', '.yaml'])
 const placeholder = /(?:test|example|dummy|placeholder|redacted|masked|offline|sample|fake|secret_|raw_|temp_|pair|one|two|old|new|backup|wrong)[_-]?/i
-const rules = [
+const rules: Array<[string, RegExp]> = [
   ['private key header', /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/],
   ['absolute macOS/Linux path', /(?:^|["'`\s(=])(?:\/Users\/[A-Za-z0-9._-]+(?:\/|$)|\/home\/[A-Za-z0-9._-]+(?:\/|$))/],
   ['absolute Windows user path', /(?:^|["'`\s(=])[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\/],
@@ -84,7 +84,7 @@ execFileSync('tar', ['-xzf', archive, '-C', temp])
 const packageRoot = join(temp, 'package')
 const packageHits = scanTree(packageRoot, packageRoot)
 assert.deepEqual(packageHits, [], `sensitive information found in package archive:\n${packageHits.join('\n')}`)
-execFileSync(process.execPath, [resolve(root, 'scripts/verify-package.mjs'), archive], { cwd: root, stdio: 'inherit' })
+execFileSync(process.execPath, ['--import', 'tsx/esm', resolve(root, 'scripts/verify-package.ts'), archive], { cwd: root, stdio: 'inherit' })
 
 rmSync(temp, { recursive: true, force: true })
 console.log('package: source/docs/tests and exact installed archive passed privacy and entry checks')

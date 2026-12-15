@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { test, vi } from 'vitest'
 import { createCodeArtsAdapter, PROVIDER_ID } from '../src/adapter.ts'
 import { Catalog } from '../src/catalog.ts'
 import { GatewayError, MadaoClient } from '../src/gateway.ts'
@@ -393,17 +395,132 @@ test.each(['credentials', 'attachment', 'stream'])('plugin disposal cancels an o
     } }),
   })
   const pending = collect(adapter, phase === 'attachment' ? { messages: [{ role: 'user', content: [{ type: 'image', attachment: { mediaType: 'image/png' } }] }] } : {})
-  // Credential acquisition rejects directly; attach this handler before disposal.
-  const outcome = pending.then(chunks => chunks, error => error)
   await started.promise
   owner.abort()
-  const chunksOrError = await outcome
-  if (phase === 'credentials') assert.equal(chunksOrError.name, 'AbortError')
-  else assert.equal(chunksOrError.at(-1).reason.kind, 'aborted')
+  const chunks = await pending
+  assert.equal(chunks.at(-1).reason.kind, 'error')
+  assert.equal(chunks.at(-1).reason.failure.code, 'PLUGIN_UNLOADED')
+  assert.match(chunks.at(-1).reason.failure.message, /卸载/)
+  assert.equal(chunks.filter(chunk => chunk.type === 'finish').length, 1)
   gate.resolve()
   await new Promise(setImmediate)
   assert.equal(heartbeats.includes('idle'), false)
-  assert.equal(Array.isArray(chunksOrError) && chunksOrError.some(chunk => chunk.type === 'text-delta'), false)
+  assert.equal(chunks.some(chunk => chunk.type === 'text-delta'), false)
+})
+
+test.each(['before_output', 'partial'])('a transport abort is recorded as a network failure at %s and only retries before output', async phase => {
+  const reports: any[] = []
+  let fail!: () => void
+  const client = new MadaoClient({ credentials, fetch: async () => new Response(new ReadableStream({
+    start(controller) {
+      fail = () => controller.error(new DOMException('private transport detail', 'AbortError'))
+      if (phase === 'partial') controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"reasoning_content":"part"}}]}\n\n'))
+      else fail()
+    },
+  })) })
+  Object.assign(client, { sessionKey: { keyId: 'offline', key: Buffer.alloc(16), expiresAt: Date.now() + 3600000 }, heartbeat: async () => true })
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: credentials }) }, catalog, createClient: () => client,
+    onError: (error, stage) => reports.push({ error, stage }),
+  })
+  const chunks: any[] = []
+  for await (const chunk of adapter.stream(options)) {
+    chunks.push(chunk)
+    if (chunk.type === 'reasoning-delta') fail()
+  }
+  const { kind, failure } = chunks.at(-1).reason
+  assert.equal(kind, 'error')
+  assert.equal(failure.code, phase === 'partial' ? 'STREAM_CLOSED' : 'REQUEST_FAILED')
+  assert.equal(adapter.providerRetryPolicy().retryableCodes.includes(failure.code), phase === 'before_output')
+  assert.equal(chunks.filter(c => c.type === 'block-end').length, phase === 'partial' ? 1 : 0)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].stage, phase)
+  assert.match(reports[0].error.message, /网络/)
+  assert.doesNotMatch(JSON.stringify(chunks), /private transport detail/)
+})
+
+test('a host timeout is distinct from a manual stop even with a custom reason', async () => {
+  const caller = new AbortController()
+  const chunks = await collect(withClient({ heartbeat: async () => true, streamChat: async function* () {
+    caller.abort(new DOMException('private timeout detail', 'TimeoutError'))
+    yield { text: 'too late' }
+  } }), { signal: caller.signal })
+  assert.equal(chunks.length, 1)
+  assert.equal(chunks[0].reason.kind, 'error')
+  assert.equal(chunks[0].reason.failure.code, 'TIMEOUT')
+  assert.doesNotMatch(JSON.stringify(chunks), /private timeout detail/)
+})
+
+test.each(['timeout', 'stop'])('a Harness deadline preserves the first cause after partial output (%s)', async cause => {
+  // Resolve the timeout primitive from the pinned LLM package even with isolated pnpm dependencies.
+  const host = createRequire(import.meta.resolve('@deepseek-ai/dsh-llm'))
+  const { deadline } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-timeout')).href)
+  const caller = new AbortController()
+  const reports: unknown[] = []
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: credentials }) }, catalog,
+    onError: (error, phase) => reports.push({ error, phase }),
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* () {
+      yield { text: 'part' }
+      if (cause === 'stop') caller.abort()
+      vi.advanceTimersByTime(1000)
+      yield { text: 'too late' }
+    } }),
+  })
+  vi.useFakeTimers()
+  try {
+    const limit = deadline(caller.signal, 1000, 'SESSION_TITLE_TIMEOUT')
+    try {
+      const chunks = await collect(adapter, { signal: limit.signal })
+      assert.deepEqual(chunks.map(chunk => chunk.type), ['block-start', 'text-delta', 'block-end', 'finish'])
+      const { kind, failure } = chunks.at(-1).reason
+      assert.equal(kind, cause === 'stop' ? 'aborted' : 'error')
+      assert.equal(failure.code, cause === 'stop' ? 'ABORTED' : 'TIMEOUT')
+      assert.deepEqual(reports, cause === 'stop' ? [] : [{ error: failure, phase: 'partial' }])
+      assert.doesNotMatch(JSON.stringify(chunks), /SESSION_TITLE_TIMEOUT/)
+    } finally { limit[Symbol.dispose]() }
+  } finally { vi.useRealTimers() }
+})
+
+test('usage with no reply content preserves the Host retry code and before-output diagnostics', async () => {
+  const client = new MadaoClient({
+    credentials,
+    fetch: async () => new Response('data: {"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":0}}\n\n'),
+  })
+  Object.assign(client, { sessionKey: { keyId: 'offline', key: Buffer.alloc(16), expiresAt: Date.now() + 3600000 }, heartbeat: async () => true })
+  const reports: string[] = []
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => ({ key: credentials }) }, catalog, createClient: () => client,
+    onError: (_error, phase) => reports.push(phase),
+  })
+  const chunks = await collect(adapter)
+  assert.deepEqual(chunks.map(chunk => chunk.type), ['usage', 'finish'])
+  assert.equal(chunks[0].usage.outputTokens, 0)
+  const code = chunks.at(-1).reason.failure.code
+  assert.equal(code, 'REQUEST_FAILED')
+  assert.ok(adapter.providerRetryPolicy().retryableCodes.includes(code))
+  assert.deepEqual(reports, ['before_output'])
+})
+
+test.each(['credentials', 'before_output', 'partial'])('a Host deadline at %s reports one sanitized diagnostic', async stage => {
+  const caller = new AbortController()
+  const reports: any[] = []
+  const timeout = () => caller.abort(new DOMException('private timeout detail', 'TimeoutError'))
+  const adapter = createCodeArtsAdapter({
+    credentials: { resolve: async () => {
+      if (stage === 'credentials') timeout()
+      return { key: credentials }
+    } },
+    catalog, onError: (error, phase) => reports.push({ error, phase }),
+    createClient: () => ({ heartbeat: async () => true, streamChat: async function* () {
+      if (stage === 'partial') yield { text: 'part' }
+      timeout()
+    } }),
+  })
+  const chunks = await collect(adapter, { signal: caller.signal })
+  assert.equal(chunks.at(-1).reason.failure.code, 'TIMEOUT')
+  assert.deepEqual(reports, [{ error: chunks.at(-1).reason.failure, phase: stage }])
+  assert.doesNotMatch(JSON.stringify(reports), /private timeout detail/)
 })
 
 test('attachment limits apply across messages and report failure before dispatch', async () => {

@@ -40,6 +40,12 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
   })
   const preferences = { dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] }
   let activeId = 'demo-personal'
+  let undo = null, undoSequence = 0
+  const routing = () => ({
+    enabled: preferences.accountAutoSwitchEnabled, memberIds: preferences.accountPoolIds,
+    environmentOverride: false, cooldowns: [], lastSwitch: null,
+    lastRequest: { source: 'file', accountId: 'demo-personal', at: demoNow - 120000 },
+  })
   const accounts = [
     { id: 'demo-personal', label: '个人账号', akMasked: 'DEMO…A001', credit: { remain: 8420, total: 10000, expiring: 120, plan: '演示套餐' }, checkin: { claimable: false, claimedToday: true } },
     { id: 'demo-backup', label: '开发备用', akMasked: 'DEMO…B002', credit: { remain: 4060, total: 5000, expiring: 60, plan: '演示套餐' }, checkin: { claimable: true, claimedToday: false } },
@@ -57,20 +63,33 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
     'GET /status': () => ({ ok: true, settings: preferences, credential: { configured: true, source: 'local', savedAk: true, savedSk: true }, catalog: { source: 'gateway', models: models.length, refreshedAt: demoNow }, registration: { configSchema: true } }),
     'GET /models': modelData,
     'GET /account': () => ({ ok: true, accountId: activeId, source: 'local', ...accountRows().find(account => account.active) }),
-    'GET /accounts': () => ({ ok: true, activeId, accounts: accountRows(), routing: { enabled: preferences.accountAutoSwitchEnabled, memberIds: preferences.accountPoolIds, environmentOverride: false } }),
+    'GET /accounts': () => ({ ok: true, activeId, accounts: accountRows(), routing: routing() }),
+    'GET /accounts/routing': () => ({ ok: true, activeId, routing: routing() }),
     'GET /refresh': () => ({ ok: true, ...modelData() }),
     'GET /activities': () => ({ ok: true, limit: 200, records: [] }),
     'GET /test': () => ({ ok: true, steps: [{ ok: true, step: '演示连接', detail: '仅内存演示，未连接真实服务' }] }),
     'POST /preferences/save': body => {
+      if ('accountAutoSwitchEnabled' in body || 'accountPoolIds' in body) undo = null
       for (const key of ['dailyCheckinEnabled', 'accountAutoSwitchEnabled']) if (typeof body[key] === 'boolean') preferences[key] = body[key]
       if (Array.isArray(body.accountPoolIds)) preferences.accountPoolIds = body.accountPoolIds.filter(id => accounts.some(account => account.id === id))
       if (preferences.accountAutoSwitchEnabled && preferences.accountPoolIds.length === 0) preferences.accountPoolIds = [activeId]
       return { ok: true, preferences }
     },
     'POST /accounts/activate': body => {
+      if (body.undoToken) {
+        if (body.undoToken !== undo?.token) return { ok: false, error: '演示账号选择已变化' }
+        activeId = undo.previous
+        preferences.accountPoolIds = undo.members
+        undo = null
+        return { ok: true, activeId, undone: true, routing: routing() }
+      }
       if (!accounts.some(account => account.id === body.id)) return { ok: false, error: 'Unknown demo account' }
+      const joined = preferences.accountAutoSwitchEnabled && !preferences.accountPoolIds.includes(body.id)
+      if (joined && !body.joinPool) return { ok: false, error: '该演示账号未入池' }
+      undo = { token: 'demo-' + ++undoSequence, previous: activeId, members: [...preferences.accountPoolIds] }
+      if (joined) preferences.accountPoolIds.push(body.id)
       activeId = body.id
-      return { ok: true }
+      return { ok: true, activeId, joined, undoToken: undo.token, routing: routing() }
     },
     'POST /accounts/check-all': () => ({ ok: true, accounts: accountRows() }),
     'POST /accounts/rename': body => {
@@ -79,7 +98,10 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
       account.label = body.label.slice(0, 80)
       return { ok: true }
     },
-    'POST /models/test': body => models.some(model => model.id === body.modelId) ? { ok: true, elapsedMs: body.modelId === 'GLM-5.2' ? 2420 : 1280, demo: true } : { ok: false, error: 'Unknown demo model', elapsedMs: 0 },
+    'POST /models/test': body => {
+      if (!models.some(model => model.id === body.modelId)) return { ok: false, error: 'Unknown demo model', elapsedMs: 0 }
+      return { ok: true, elapsedMs: body.modelId === 'GLM-5.2' ? 2420 : 1280, demo: true }
+    },
     'POST /models/select': body => {
       if (body.enabledIds === null) enabledIds = null
       else if (Array.isArray(body.enabledIds)) enabledIds = body.enabledIds.filter(id => models.some(model => model.id === id))
@@ -131,9 +153,10 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
     else if (path === '/client.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(readFileSync(resolve(root, 'client.js'))) }
     else res.writeHead(404).end()
   })
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen({ port: 0, host: '127.0.0.1' }, resolve) })
   const address = server.address()
-  return { url: `http://127.0.0.1:${address.port}`, requests, close: () => new Promise((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections() }) }
+  if (!address || typeof address === 'string') throw new Error('The preview server did not bind a TCP address')
+  return { url: `http://127.0.0.1:${address.port}`, requests, close: () => new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections() }) }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

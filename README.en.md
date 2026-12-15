@@ -90,9 +90,9 @@ Install through Harness; running `npm install` in an arbitrary directory will no
 
 ### 1. Add an account
 
-Open **Settings → CodeArts → Accounts**, then choose **Add an account → Browser authorization → Authorize in browser** and sign in on the official Huawei Cloud page. The plugin verifies the connection before adding the account. Authorizing the same account again updates its existing credentials.
+Open **Settings → CodeArts Dock → Accounts**. **Browser authorization** is selected by default on first use. Click **Authorize in browser** and sign in on the official Huawei Cloud page. If you already have accounts, first click **Add an account**. The plugin verifies the connection before adding the account. Authorizing the same account again updates its credentials.
 
-Authorization uses the Huawei Cloud account already signed in to your browser. To add another account, click **Open Huawei Cloud sign-in page**, manually sign out on the Huawei Cloud website and sign in to another account, then return to the plugin and click **Authorize in browser**. If authorization has already started, click **Cancel authorization** in the plugin before switching accounts in your browser and starting authorization again.
+Authorization uses the Huawei Cloud account already signed in to your browser. To switch accounts, cancel any pending authorization and open **Add another account → Open Huawei Cloud sign-in page**. Sign out on the Huawei Cloud website, sign in to the intended account, then return to the plugin and click **Authorize in browser**.
 
 Alternatively, choose **AK / SK**, enter your Access Key ID (AK) and Secret Access Key (SK), then click **Add**.
 
@@ -102,29 +102,30 @@ For instructions on obtaining AK/SK, see Huawei Cloud's [access key guide](https
 
 ### 2. Choose a model and start chatting
 
-Return to your conversation and choose a model from the **码道 CodeArts** group in the model picker.
+Wait for the live catalog to sync and check how many models are available in chat. Return to your conversation and choose a model from the **码道驿站 CodeArts Dock** group in the model picker.
 
-To shorten the model list or adjust parameters, open **Settings → CodeArts → Models**, change the enabled models, capability switches, or context lengths, then click **Save model settings**. You can also use **Test model** first to check a configuration. Tests send real requests and may consume a small amount of credit.
+If there are no selectable models, open **Manage models**, select at least one model with a context window of 128K or more and click **Save model settings**. Click **Test model** to check availability. Tests send real requests and may consume credits.
 
 ## Features
 
 ### See your credits and switch accounts while chatting
 
-- **Manage accounts in one place**: Add, rename, import, and export accounts. View balances, expiring credits, and health status in the same list.
-- **View balances while chatting**: Click the credit indicator beside the composer to see each account's balance and update time, or manually switch the active account.
-- **Check accounts together**: Check all added accounts for invalid credentials or insufficient permissions, insufficient credits, rate limits, and network errors.
+- **Credit alerts** show expiring credits across accounts. Low balance alerts are off by default. Set a local threshold on the Accounts tab or enter 0 to disable it. An alert never switches accounts.
+- **Switch accounts in chat** using the credit indicator beside the composer. All chats share the preference for new requests. The latest request across chats shows which account was most recently tried. A manual switch only affects new requests and can be undone from the confirmation.
+- **Check all accounts** to identify invalid credentials, permission issues, insufficient credits, rate limits, and network errors.
 
 ![Conversation credits: account balances, expiring credits, and quick account switching beside the composer](docs/assets/market-credits.png)
 
-Your account selection is retained after a restart. Automatic rotation is off by default; when you enable the account pool and select members, only insufficient-credit or account-level rate-limit failures before any reply can switch to another pool member. Partial replies are never replayed, and environment credentials still take priority.
+Your manual selection survives restarts. Automatic switching is off by default. When enabled, select at least two accounts to provide a backup or use **Join and switch** for an account outside the pool. A request can switch accounts only if credits run out or an account-level rate limit occurs before any output. Partial replies are never replayed. Environment credentials take priority.
 
 ![Account management: automatic switching, pool membership, balances, and check-in status](docs/assets/market-accounts.png)
 
 ### Find the right model and make it work your way
 
-- **Find models quickly**: Search by name or ID, filter by enabled status or image/reasoning support, and sort by credit multiplier.
-- **Configure each model**: Adjust image and thinking switches, default reasoning level, and context length. Save to apply the changes in Harness.
-- **Check offers and test models**: View model multipliers and promotion labels. Send a short request to check availability and latency, individually or for all enabled models.
+- **Model filters** help you find models by name, ID, enabled status, or image and reasoning support. Sort by name or credit multiplier.
+- **Model settings** let you adjust image input, whether reasoning can be turned off, the default reasoning level, and context length directly in each model’s row. Preview how many models will appear in chat after saving. Drafts stay separate for each account and gateway while the settings page is open. Save before closing it.
+- **Test enabled models** lets you review the account, model list, and request count before sending text requests. Choose compatible enabled models in the filtered results or across the catalog. Review failures and retry just those models.
+- **Test model** immediately sends one short text request. The result shows availability and response time or explains why the request failed. Tests may consume credits.
 
 Context choices start at 128K and stay within each model's catalog limit to support the Host's default compaction budget. Older 32K/64K selections revert to the model default while retaining other capability settings. Capability switches depend on what the model actually supports. A failed refresh keeps the last successful cached catalog; the built-in list is used only when no cache exists. Successful refreshes show additions, removals, and metadata changes for review. Catalog data, multipliers, and status may be delayed; actual availability and billing are determined by the upstream service.
 
@@ -134,10 +135,10 @@ Context choices start at 128K and stay within each model's catalog limit to supp
 
 | Feature | How it works |
 | --- | --- |
-| Automatic daily check-in | Off by default. When enabled, attempts daily check-ins for all added accounts from 09:00 Beijing time (UTC+8) while the plugin is running. Earlier starts wait until 09:00; later starts catch up. Temporary failures retry after one minute, then five minutes, with a three-attempt daily cap and daily records based on Beijing time. |
-| Manual check-in | Can be triggered at any time to claim check-in rewards and other eligible benefits for all added accounts. Eligibility and results are determined by the upstream service. |
-| Local activity history | Keeps the latest 200 account, configuration, check-in, and error events. Supports filtering and clearing, and survives restarts. |
-| Connection diagnostics | Checks connection status and copies a report containing selected diagnostic fields to help investigate issues. |
+| Automatic daily check-in | Off by default. While running, the plugin checks in all added accounts from 09:00 Beijing time (UTC+8) and catches up on later starts. Temporary failures retry after one minute, then five minutes. Manual and automatic claims share a daily limit of three attempts per campaign per account. |
+| Manual check-in | Claims eligible benefits for all accounts. Each account counts once as completed, partially completed, failed, or skipped. See credits claimed and retry individual accounts after cooldown. The service determines eligibility and results. |
+| Local activity history | Filter or clear the latest 200 events, which persist across restarts. Open an issue in Diagnostics and retry failed check-ins by account. |
+| Connection diagnostics | View the current connection alongside a selected event or the latest model request error. Refresh credits, switch accounts, undo a switch, reauthorize, sync the catalog or copy a redacted report. |
 
 See the [user guide](docs/USAGE.md) (Chinese) for check-in rules, credential priority, draft settings, and other details. The overview, account management, model configuration, and conversation credit images use actual UI components from the current source with demonstration data and contain no real account credentials. The composer shown in the credit image is a development mockup. Models, balances, multipliers, and test results are illustrative; actual availability, billing, and campaigns depend on the installed version and upstream data.
 
@@ -160,9 +161,9 @@ Credentials are resolved in this order: **environment variables → local accoun
 <details>
 <summary>What if credits or the model catalog fail to load, or a reply stops midway?</summary>
 
-First use **Check all accounts** on the Accounts tab, reload the catalog on the Models tab, then open **Diagnostics**. Check network access, credentials, service activation, and permissions. A cached or built-in catalog does not reflect live model status.
+Open **Diagnostics** and select **Refresh status**. This sends no model test message. Follow the prompts to refresh credits, reauthorize or sync the catalog. A cached or built-in catalog does not reflect live model status.
 
-If a reply disconnects before a completion signal arrives, the plugin reports an error. A disconnect can only be attributed to service congestion when the upstream explicitly reports that cause. See [interrupted replies and diagnostics](docs/USAGE.md#回复中断与诊断) (Chinese).
+If a reply stops after partial output, the plugin does not resend the request automatically. Review the reply and any tool actions before continuing. See [interrupted replies and diagnostics](docs/USAGE.md#回复中断与诊断) (Chinese).
 
 </details>
 
@@ -181,7 +182,7 @@ The current version no longer offers model presets or restore options for config
 
 ## Data and credentials
 
-Account credentials are stored locally in plain text, and ordinary account exports also contain keys. Keep them secure. Model requests and the necessary authentication information are sent to the configured gateway and authentication services; use only trusted addresses for a custom gateway. See the [security notes](SECURITY.md) (Chinese) for storage locations, network boundaries, and diagnostic data handling.
+Account credentials are stored locally in plain text. To migrate devices, click **Export** on the accounts page, review the full account list and confirm. **Exports contain plaintext keys or sign-in credentials.** Keep them private. Model requests and the necessary authentication information are sent to the configured gateway and authentication services. Use only trusted gateway addresses. See the [security notes](SECURITY.md) (Chinese) for storage locations, network boundaries, and diagnostic data handling.
 
 Activity history does not store keys or conversation content. When opening an [issue](https://github.com/Jensen0925/dsh-codearts-dock/issues), include the Harness version, plugin version, reproduction steps, and redacted diagnostics. Review screenshots and logs before sharing them. Report security issues through the [private reporting channel](SECURITY.md#报告安全问题) (Chinese).
 

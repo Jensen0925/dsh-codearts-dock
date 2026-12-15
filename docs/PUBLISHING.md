@@ -84,8 +84,8 @@ npm trust github dsh-codearts-dock --file release.yml --allow-publish --dry-run 
 
 以下命令中的 `X.Y.Z` 均须替换为本次发布的新版本号。
 
-1. 将 `CHANGELOG.md` 的 `[Unreleased]` 内容整理到新版本条目，再运行 `node scripts/release.mjs X.Y.Z` 更新 `package.json`。版本号必须高于当前版本。
-2. 检查 `pnpm run typecheck`、`pnpm test`、`pnpm run check:release`、`pnpm run check:package` 和 `pnpm pack` 的输出，确认包内不含账号、令牌、本机笔记、导出或备份。`check:package` 还会把实际归档安装到独立临时目录，仅使用离线缓存中的生产依赖，在隔离配置与禁用网络条件下验证入口和宿主注册契约；先完成正常的依赖安装以准备缓存。也可用 `node scripts/verify-package.mjs <归档.tgz>` 验证指定归档。发布工作流会发布同一份已验证归档。`pnpm test` 和 `pnpm run build` 会从 `src/client.ts` 重新生成 `client.js`，确认生成文件一并提交；CI 会阻止生成文件漂移。界面改动后同步更新 `docs/assets/` 中的截图和根目录 `screenshots.json` 的相对路径清单，确认截图文件均已提交并进入发布包；隐私扫描只检查文本，截图的脱敏和可读性需人工核对。
+1. 将 `CHANGELOG.md` 的 `[Unreleased]` 内容整理到新版本条目，再运行 `pnpm run release:prepare X.Y.Z` 更新 `package.json`。版本号必须高于当前版本。
+2. 检查 `pnpm run typecheck`、`pnpm test`、`pnpm run check:release`、`pnpm run check:package` 和 `pnpm pack` 的输出，确认包内不含账号、令牌、本机笔记、导出或备份。`check:package` 还会把实际归档安装到独立临时目录，仅使用离线缓存中的生产依赖，在隔离配置与禁用网络条件下验证入口和宿主注册契约；先完成正常的依赖安装以准备缓存。也可用 `node --import tsx/esm scripts/verify-package.ts <归档.tgz>` 验证指定归档。发布工作流会发布同一份已验证归档。`pnpm test` 和 `pnpm run build` 会从 `src/client.ts` 重新生成 `client.js`，确认生成文件一并提交；CI 会阻止生成文件漂移。界面改动后同步更新 `docs/assets/` 中的截图和根目录 `screenshots.json` 的相对路径清单，确认截图文件均已提交并进入发布包；隐私扫描只检查文本，截图的脱敏和可读性需人工核对。
 3. 提交并推 tag：
 
    ```bash
@@ -100,7 +100,7 @@ npm trust github dsh-codearts-dock --file release.yml --allow-publish --dry-run 
 4. 发布完成后重钉索引，让「发现」页指向刚发布的版本及真实发布时间：
 
    ```bash
-   node scripts/release.mjs --repin
+   pnpm run release:repin
    git add market-index.json && git commit -m "chore: repin index for vX.Y.Z" && git push
    ```
 
@@ -108,7 +108,7 @@ npm trust github dsh-codearts-dock --file release.yml --allow-publish --dry-run 
 
 5. 核实 npm 上的具体版本和索引里的安装目标，并按需提交社区目录收录申请。
 
-重绘市场展示图可运行 `node scripts/capture-market.mjs`。该脚本需要可选开发工具 `@playwright/test`、`esbuild`、`react` 和 `react-dom`，以及本机 Chrome；可用 `DCA_MARKET_RUNTIME` 指向已安装这些工具的项目目录，或用 `CHROME_PATH` 指定浏览器。它仅启动本机内存演示服务，使用当前 `client.js` 组件生成四张 1600 × 1000 展示图，不读取真实凭证或调用模型。修改客户端后请先运行 `pnpm run build:client`；生成后仍需人工检查画面与脱敏。
+重绘市场展示图可运行 `node --import tsx/esm scripts/capture-market.ts`。该脚本需要可选开发工具 `@playwright/test`、`esbuild`、`react` 和 `react-dom`，以及本机 Chrome；可用 `DCA_MARKET_RUNTIME` 指向已安装这些工具的项目目录，或用 `CHROME_PATH` 指定浏览器。它仅启动本机内存演示服务，使用当前 `client.js` 组件生成四张 1600 × 1000 展示图，不读取真实凭证或调用模型。修改客户端后请先运行 `pnpm run build:client`；生成后仍需人工检查画面与脱敏。
 
 `main` 分支的每次推送都会跑 `.github/workflows/ci.yml`（冻结依赖安装、类型检查、离线测试、入口与隐私检查、发布元数据和打包清单），它不发布任何东西。
 

@@ -29,7 +29,7 @@ const initialModels = {
   ],
 }
 
-function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?: any } = {}) {
+function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?: any; localStorage?: Pick<Storage, 'getItem' | 'setItem'> } = {}) {
   const postResponses = new Map<string, unknown>()
   const confirmations: string[] = []
   const controls = { confirmAnswer: true, now: Date.now(), popupBlocked: false, hostProtocol: 'http:', hostName: 'localhost' }
@@ -54,6 +54,8 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
   const copied: string[] = []
   const downloads: Download[] = []
   const blobs = new Map<string, Blob>()
+  const windowListeners = new Map<string, Set<(event: any) => void>>()
+  let renderComposerAlongsideSettings = false
   const state = () => {
     const index = cursor++
     return [active!, index] as const
@@ -136,7 +138,14 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
         pending.push({ path, options, resolve: (body) => resolve({ ok: true, text: async () => JSON.stringify(body) }), reject })
       })
     },
-    window: { location: { get protocol() { return controls.hostProtocol }, get hostname() { return controls.hostName ?? '' } }, open: (url: string, target?: string, features?: string) => {
+    window: { localStorage: host.localStorage,
+      addEventListener: (type: string, listener: (event: any) => void) => {
+        const listeners = windowListeners.get(type) ?? new Set<(event: any) => void>()
+        listeners.add(listener)
+        windowListeners.set(type, listeners)
+      },
+      removeEventListener: (type: string, listener: (event: any) => void) => windowListeners.get(type)?.delete(listener),
+      location: { get protocol() { return controls.hostProtocol }, get hostname() { return controls.hostName ?? '' } }, open: (url: string, target?: string, features?: string) => {
       browserOpens.push({ url, target, features })
       // Match the installed Harness: dispatch HTTP(S), deny renderer windows.
       if (controls.hostProtocol === 'dsh-app:') {
@@ -191,7 +200,11 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
       return result
     }
     const component = surface === 'settings' ? SettingsPage : surface === 'model-label' ? exposed.module.__modelPromoLabel : ComposerChip
-    currentTree = resolve(React.createElement(component, rootProps), 'root')
+    if (renderComposerAlongsideSettings) {
+      const settingsTree = resolve(React.createElement(SettingsPage, rootProps), 'root')
+      const composerTree = resolve(React.createElement(ComposerChip, rootProps), 'composer-root')
+      currentTree = { type: React.Fragment, props: { children: [settingsTree, composerTree] } }
+    } else currentTree = resolve(React.createElement(component, rootProps), 'root')
     for (const [key, instance] of instances) {
       if (!live.has(key)) {
         instance.hooks.forEach((hook) => hook?.cleanup?.())
@@ -227,7 +240,11 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
   }
   render()
   const unmount = () => { for (const instance of instances.values()) instance.hooks.forEach((hook) => hook?.cleanup?.()); instances.clear() }
-  return { render, findAll, one, text, settle, fail, pending, writes, posted, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
+  const mountComposer = () => { renderComposerAlongsideSettings = true; return render() }
+  const dispatchStorage = (key: string | null) => {
+    for (const listener of windowListeners.get('storage') ?? []) listener({ key, storageArea: host.localStorage })
+  }
+  return { render, mountComposer, dispatchStorage, findAll, one, text, settle, fail, pending, writes, posted, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
 }
 
 async function flushSettings(instance, responses) {
@@ -713,15 +730,21 @@ await drain()
 
 assert.equal(features.findAll((node) => node.props.role === 'tab').length, 4)
 const brand = features.one((node) => node.props.className === 'dcad-brand')
-assert.match(features.text(brand), /码道驿站.*华为云码道模型.*账号与积分管理.*点个 Star/)
-assert.equal(features.text(features.one((node) => node.props.className === 'dcad-brand-version', brand)), `v${packageVersion}`)
-assert.equal(features.one((node) => node.props.className === 'dcad-brand-encourage', brand).props.href, 'https://github.com/Jensen0925/dsh-codearts-dock')
+assert.match(features.text(brand), /码道驿站.*华为云码道模型.*账号与积分管理/)
+const brandActions = features.one((node) => node.props.className === 'dcad-brand-actions', brand)
+const starLink = features.one((node) => node.props.className === 'dcad-brand-encourage')
+assert.equal(starLink.type, 'a')
+assert.equal(starLink.props.href, 'https://github.com/Jensen0925/dsh-codearts-dock')
+assert.match(features.text(starLink), /点个 Star\s*★/)
+assert.equal(brandActions.props.children[0], starLink)
+assert.equal(brandActions.props.children[1].props.className, 'dcad-brand-version')
+assert.equal(features.text(brandActions.props.children[1]), `v${packageVersion}`)
 assert.deepEqual(
   features.findAll((node) => node.props.role === 'tab').map((node) => features.text(node)),
   ['账号1', '模型4', '活动记录', '诊断'],
   'tabs follow the reference order and show live account/model counts',
 )
-assert.doesNotMatch(features.text(fp('account')), /余额提醒/)
+assert.match(features.text(fp('account')), /设置低余额提醒/)
 assert.ok(!features.pending.some((request) => ['/usage', '/preferences'].includes(request.path)))
 const dailyToggle = () => features.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '每天自动签到')
 assert.equal(dailyToggle().type, 'button', 'automatic check-in uses a switch button, not a checkbox')
@@ -847,7 +870,7 @@ assert.equal(chip.one((node) => node.type === 'time', creditMeta).props.dateTime
 assert.equal(chip.findAll((node) => node.props.className === 'dcad-pop-soon', dialog()).length, 1)
 assert.equal(chip.text(chip.one((node) => node.props.className === 'dcad-pop-soon', dialog())), '12 积分即将到期')
 assert.equal(chipRow('Primary').props.disabled, true)
-assert.equal(chip.text(chipRow('Primary')), 'Primary当前选用')
+assert.equal(chip.text(chipRow('Primary')), 'Primary首选')
 assert.equal(chip.text(chipRow('Backup')), 'Backup')
 assert.equal(chip.text(chipRow('Network')), 'Network网络异常')
 assert.equal(chip.findAll((node) => node.props.title === 'RAW_NETWORK_ERROR', dialog()).length, 1)
@@ -863,14 +886,14 @@ assert.equal(chipRow('Network').props.disabled, true)
 assert.equal(chip.findAll((node) => node.type === 'svg' && node.props.className?.includes('dcad-pop-refresh-icon-spin')).length, 0, 'switching must not look like a refresh')
 await chip.settle('/account', { ok: true, credit: { remain: 13.25 } })
 await chip.settle('/accounts', { ok: true, accounts: chipPool.accounts.map((account) => ({ ...account, active: account.id === 'backup' })) })
-assert.equal(chip.text(chipRow('Backup')), 'Backup当前选用')
+assert.equal(chip.text(chipRow('Backup')), 'Backup首选')
 assert.equal(chipRow('Backup').props['aria-busy'], false)
 assert.match(chip.text(dialog()), /已切换到「Backup」/)
 chip.postResponses.set('/accounts/activate', { ok: false, error: 'Switch refused' })
 chipRow('Primary').props.onClick()
 await new Promise(setImmediate); chip.render()
 assert.equal(chipRow('Primary').props.disabled, false, 'failed account switches can be retried')
-assert.equal(chip.text(chipRow('Backup')), 'Backup当前选用', 'failed switches keep the current account')
+assert.equal(chip.text(chipRow('Backup')), 'Backup首选', 'failed switches keep the current account')
 assert.match(chip.text(dialog()), /切换到「Primary」失败：Switch refused/)
 assert.doesNotMatch(chip.text(dialog()), /已切换到「Backup」/)
 chip.one((node) => node.props.className === 'dcad-pop-settings').props.onClick()
@@ -1034,12 +1057,14 @@ names.one((node) => node.type === 'button' && names.text(node) === '添加账号
 names.render()
 assert.equal(names.findAll((node) => node.type === 'input' && node.props.id === 'dcad-label').length, 0)
 assert.doesNotMatch(names.text(names.one((node) => node.props.id === 'dcad-add-account')), /名称（可选）|账号名称/)
+names.one(node => node.type === 'button' && names.text(node) === 'AK / SK').props.onClick()
+names.render()
 names.one((node) => node.type === 'input' && node.props['aria-label'] === 'Access Key ID').props.onChange({ target: { value: 'OFFLINE_NEW_AK' } })
 names.render()
 names.one((node) => node.type === 'input' && node.props['aria-label'] === 'Secret Access Key').props.onChange({ target: { value: 'OFFLINE_NEW_SK' } })
 names.render()
 names.postResponses.set('/accounts/add', { ok: true, added: true })
-names.one((node) => node.type === 'form').props.onSubmit({ preventDefault() {} })
+names.one((node) => node.type === 'form' && node.props.className === 'dcad-form').props.onSubmit({ preventDefault() {} })
 await flushSettings(names, fixtures)
 assert.deepEqual(names.writes.at(-1), { path: '/accounts/add', body: { ak: 'OFFLINE_NEW_AK', sk: 'OFFLINE_NEW_SK' } })
 assert.ok(names.writes.some((entry) => entry.path === '/accounts/rename'), 'the account name save uses the rename route')
@@ -1122,7 +1147,7 @@ const staleChip = harness('composer', { useProjection: () => ({ next: { provider
 const chipCheckedAt = staleChip.controls.now - 300000
 const currentAccount = { ok: true, accountId: 'primary', creditIdentity: 'primary-key', credit: { remain: 20 }, creditCheckedAt: chipCheckedAt }
 const currentPool = { ok: true, accounts: [
-  { id: 'primary', creditIdentity: 'primary-key', active: true, label: 'Primary', credit: { remain: 20 }, creditCheckedAt: chipCheckedAt },
+  { id: 'primary', creditIdentity: 'primary-key', active: true, label: 'Primary', credit: { remain: 20, expiring: 5 }, creditCheckedAt: chipCheckedAt },
   { id: 'backup', creditIdentity: 'backup-key', active: false, label: 'Backup', credit: { remain: 0 }, creditCheckedAt: chipCheckedAt },
 ] }
 await staleChip.settle('/account', currentAccount)
@@ -1130,29 +1155,32 @@ await staleChip.settle('/accounts', currentPool)
 const chipTrigger = () => staleChip.one((node) => node.props['aria-haspopup'] === 'dialog')
 const chipRefresh = () => staleChip.one((node) => node.props.className === 'dcad-pop-refresh')
 chipTrigger().props.onClick(); staleChip.render()
+const creditDialog = () => staleChip.one((node) => node.props.className === 'dcad-pop')
+assert.match(staleChip.text(creditDialog()), /5 积分即将到期/)
 const failedRefresh = chipRefresh().props.onClick()
 await staleChip.fail('/account')
 await staleChip.fail('/accounts')
 await failedRefresh; staleChip.render()
-assert.equal(staleChip.text(chipTrigger()), '◈上次积分 20')
+assert.equal(staleChip.text(chipTrigger()), '◈Primary上次积分 20')
 assert.match(staleChip.text(staleChip.render()), /积分刷新失败，显示上次结果/)
+assert.doesNotMatch(staleChip.text(creditDialog()), /积分即将到期/)
 assert.match(staleChip.text(staleChip.render()), /5 分钟前/)
 assert.equal(staleChip.text(chipRefresh()).includes('重试'), true)
 const nullRefresh = chipRefresh().props.onClick()
 await staleChip.settle('/account', { ...currentAccount, credit: null, creditCheckedAt: null })
 await staleChip.settle('/accounts', { ok: true, accounts: currentPool.accounts.map((account) => ({ ...account, credit: null, creditCheckedAt: null })) })
 await nullRefresh; staleChip.render()
-assert.equal(staleChip.text(chipTrigger()), '◈上次积分 20', 'an HTTP success without credit data is still a failed credit read')
+assert.equal(staleChip.text(chipTrigger()), '◈Primary上次积分 20', 'an HTTP success without credit data is still a failed credit read')
 const gatewayError = chipRefresh().props.onClick()
 await staleChip.settle('/account', { ok: false, stage: 'gateway', error: 'offline gateway error' })
 await staleChip.settle('/accounts', { ok: false, error: 'offline gateway error' })
 await gatewayError; staleChip.render()
-assert.equal(staleChip.text(chipTrigger()), '◈上次积分 20', 'HTTP-200 error payloads must retain last successful values too')
+assert.equal(staleChip.text(chipTrigger()), '◈Primary上次积分 20', 'HTTP-200 error payloads must retain last successful values too')
 const recovery = chipRefresh().props.onClick()
 await staleChip.settle('/account', { ...currentAccount, credit: { remain: 7 }, creditCheckedAt: staleChip.controls.now })
 await staleChip.settle('/accounts', { ok: true, accounts: currentPool.accounts.map((account) => ({ ...account, credit: { remain: account.id === 'primary' ? 7 : 0 } })) })
 await recovery; staleChip.render()
-assert.equal(staleChip.text(chipTrigger()), '◈积分 7')
+assert.equal(staleChip.text(chipTrigger()), '◈Primary积分 7')
 assert.equal(staleChip.findAll((node) => node.props.className === 'dcad-credit-status').length, 0)
 // An older background response must not overwrite a newer manual refresh.
 staleChip.intervals[0]()
@@ -1163,7 +1191,7 @@ await staleChip.settle('/accounts', currentPool)
 await newestRefresh
 for (const request of olderReads) request.resolve(request.path === '/account' ? { ...currentAccount, credit: { remain: 999 } } : currentPool)
 await new Promise(setImmediate); staleChip.render()
-assert.equal(staleChip.text(chipTrigger()), '◈积分 9', 'late background responses cannot restore an older value')
+assert.equal(staleChip.text(chipTrigger()), '◈Primary积分 9', 'late background responses cannot restore an older value')
 staleChip.one((node) => node.props['aria-label'] === '切换到 Backup').props.onClick()
 await new Promise(setImmediate); staleChip.render()
 assert.doesNotMatch(staleChip.text(chipTrigger()), /9/, 'switching clears the previous account headline immediately')
@@ -1346,8 +1374,241 @@ test('check-in retry states stay visible with attempts and next retry details', 
   assert.match(details.props.children.map(app.text).join(''), /已尝试 2\/3 次/)
   assert.match(details.props.children.map(app.text).join(''), /临时网络错误/)
   assert.match(details.props.children.map(app.text).join(''), /下次可重试/)
+  assert.match(app.text(details), /需手动重试/)
+  const retry = node => node.type === 'button' && app.text(node) === '重试此账号'
+  assert.equal(app.findAll(retry).length, 0, 'cooling rows offer no early retry')
+  const toolbar = app.one(node => node.type === 'button' && app.text(node) === '一键签到')
+  assert.equal(toolbar.props.disabled, true, 'a cooling retry is not sent early from the batch action')
+  assert.equal(toolbar.props.title, `最早可于 ${new Date(retryAt).toLocaleString()} 重试`)
+  app.controls.now = retryAt
+  app.intervals[app.intervalDelays.indexOf(30_000)]()
+  app.render()
+  const button = app.one(retry)
+  app.postResponses.set('/checkin/claim', { ok: true, claimed: true, summary: { claimed: 1, failed: 0, partial: 0, skipped: 0, creditAmount: 100 } })
+  const pending = button.props.onClick()
+  button.props.onClick()
+  await flushSettings(app, { ...responses, '/accounts': { ok: true, activeId: 'retry', accounts: [{
+    ...responses['/accounts'].accounts[0], checkin: { claimedToday: true, claimable: false, campaigns: [] },
+  }] } })
+  await pending
+  app.render()
+  assert.deepEqual(app.writes, [{ path: '/checkin/claim', body: { id: 'retry' } }])
+  assert.match(app.text(app.render()), /本轮领取 100 积分/)
+  assert.match(app.text(app.one(node => node.props.key === 'retry' && node.props.className?.startsWith('dcad-pool-row'))), /已领取/)
+  assert.equal(app.findAll(retry).length, 0, 'a successful refresh retires the retry button')
 })
 
+test.each([
+  { label: '重试此账号', route: '/checkin/claim', body: { id: 'retry' } },
+  { label: '一键签到', route: '/checkin/claim-all', body: {} },
+])('successful $label retires stale claims when the account refresh fails', async ({ label, route, body }) => {
+  const app = harness()
+  const retryAccount = {
+    id: 'retry', label: '重试账号', active: true,
+    checkin: { available: true, claimable: true, claimedToday: false, campaigns: [{
+      key: '34', label: '每日签到', claimable: true, claimedToday: false, amount: 125, unit: 'CREDIT',
+      daily: true, retryable: true, retryState: 'ready', attemptCount: 1, maxAttempts: 3,
+    }] },
+  }
+  const responses = {
+    '/status': { ok: true, settings: {} }, '/models': initialModels, '/account': { ok: true },
+    '/accounts': { ok: true, accounts: [retryAccount] },
+  }
+  await flushSettings(app, responses)
+  const row = () => app.one(node => node.props.key === 'retry' && node.props.className?.startsWith('dcad-pool-row'))
+  const button = (text: string) => app.one(node => node.type === 'button' && app.text(node) === text)
+  assert.match(app.text(row()), /可领 125 积分/)
+  assert.equal(button(label).props.disabled, false)
+  app.postResponses.set(route, { ok: true, summary: { claimed: 1, failed: 0, partial: 0, skipped: 0, creditAmount: 125 } })
+  const action = button(label).props.onClick()
+  await new Promise(setImmediate)
+  await app.fail('/accounts')
+  await flushSettings(app, responses)
+  await action
+  assert.match(app.text(app.render()), /本轮领取 125 积分/)
+  assert.doesNotMatch(app.text(row()), /可领 125 积分|重试此账号|可重试/)
+  assert.equal(button('一键签到').props.disabled, true)
+  assert.match(app.text(app.render()), /先检查全部账号/)
+  assert.deepEqual(app.writes, [{ path: route, body }])
+  app.unmount()
+})
+
+test('check-in restores each retry button at its deadline without waiting for a polling tick or sending a claim', async () => {
+  const { vi } = await import('vitest')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const app = harness()
+    const starts = app.controls.now
+    await flushSettings(app, {
+      '/status': { ok: true, settings: {} }, '/account': { ok: true }, '/models': initialModels,
+      '/accounts': { ok: true, accounts: [2500, 4000].map(delay => ({
+        id: String(delay), label: String(delay),
+        checkin: { reason: '读取福利列表超时', retryState: 'cooling', nextRetryAt: starts + delay, attemptCount: 1, campaigns: [] },
+      })) },
+    })
+    const arrived = (ms, expected) => {
+      app.controls.now += ms
+      vi.advanceTimersByTime(ms)
+      app.render()
+      assert.deepEqual(app.findAll(node => node.type === 'button' && app.text(node) === '重试此账号').map(node => node.props.title), expected)
+    }
+    arrived(2499, [])
+    arrived(1, ['重试领取「2500」的可领福利'])
+    arrived(1500, ['重试领取「2500」的可领福利', '重试领取「4000」的可领福利'])
+    assert.deepEqual(app.writes, [])
+    assert.deepEqual(app.pending, [])
+    app.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('partial check-in progress and terminal failures remain explicit beside retry timing', async () => {
+  const app = harness()
+  const retryAt = Date.now() + 60_000
+  const partial = {
+    id: 'partial', label: '部分账号', active: true,
+    checkin: { available: true, claimable: false, claimedToday: false, amount: 1000, campaigns: [
+      { key: '34', campaignId: 34, label: '每日签到', claimable: false, claimedToday: true, amount: 100, unit: 'CREDIT', daily: true },
+      { key: '40', campaignId: 40, label: 'Skill创新赛每日签到礼', claimable: false, claimedToday: false, amount: 1000, unit: 'CREDIT', daily: true,
+        retryState: 'cooling', retryable: true, attemptCount: 1, maxAttempts: 3, nextRetryAt: retryAt, lastError: '上游暂时不可用' },
+    ] },
+  }
+  const stopped = {
+    id: 'stopped', label: '停止重试账号', active: false,
+    checkin: { available: true, claimable: false, claimedToday: false, amount: 100, campaigns: [
+      { key: '34', campaignId: 34, label: '每日签到', claimable: false, claimedToday: false, amount: 100, unit: 'CREDIT', daily: true,
+        retryState: 'skipped', retryable: false, attemptCount: 1, maxAttempts: 3, lastError: '活动资格已结束' },
+    ] },
+  }
+  const responses = {
+    '/status': { ok: true, settings: { dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] } },
+    '/models': initialModels,
+    '/account': { ok: true, credit: { remain: 10 } },
+    '/accounts': { ok: true, accounts: [partial, stopped] },
+  }
+  await flushSettings(app, responses)
+  const row = id => app.one(node => node.props.key === id && node.props.className?.startsWith('dcad-pool-row'))
+  const badge = id => app.one(node => node.props.className?.includes('dcad-checkin-badge'), row(id))
+  assert.match(app.text(badge('partial')), /已签 1\/2 · 等待重试/)
+  assert.match(badge('partial').props.className, /dcad-checkin-progress/)
+  assert.match(app.text(row('partial')), /上游暂时不可用/)
+  assert.match(app.text(badge('stopped')), /已停止重试/)
+  assert.match(app.text(row('stopped')), /活动资格已结束/)
+  assert.equal(app.findAll(node => node.type === 'button' && app.text(node) === '重试此账号', row('partial')).length, 0)
+  assert.equal(app.findAll(node => node.type === 'button' && app.text(node) === '重试此账号', row('stopped')).length, 0)
+  assert.match(app.text(app.render()), /最早可于/)
+
+  app.controls.now = retryAt
+  app.intervals[app.intervalDelays.indexOf(30_000)]()
+  app.render()
+  const retry = app.one(node => node.type === 'button' && app.text(node) === '重试此账号', row('partial'))
+  app.postResponses.set('/checkin/claim', {
+    ok: true,
+    claimed: false,
+    summary: { claimed: 0, partial: 0, failed: 1, skipped: 0, creditAmount: 0, nextRetryAt: retryAt + 300_000,
+      failures: [{ id: 'partial', reason: '服务限流', failureKind: 'rate_limited' }] },
+  })
+  const request = retry.props.onClick()
+  Object.assign(partial.checkin.campaigns[1], { nextRetryAt: retryAt + 300_000, attemptCount: 2, lastError: '服务限流' })
+  await flushSettings(app, responses)
+  await request
+  app.render()
+  assert.deepEqual(app.writes, [{ path: '/checkin/claim', body: { id: 'partial' } }])
+  const alert = app.one(node => node.props.role === 'alert', row('partial'))
+  assert.match(app.text(alert), /签到失败 · 服务限流 · 下次可重试/)
+  assert.match(app.text(badge('partial')), /已签 1\/2 · 等待重试/)
+  assert.match(app.text(row('partial')), /已尝试 2\/3 次/)
+  assert.equal(app.findAll(node => node.type === 'button' && app.text(node) === '重试此账号').length, 0)
+})
+
+test('batch check-in reports partial causes without exposing upstream text or claiming other accounts on retry', async () => {
+  const app = harness()
+  const responses = {
+    '/status': { ok: true, settings: { dailyCheckinEnabled: true } },
+    '/models': initialModels, '/account': { ok: true },
+    '/accounts': { ok: true, accounts: [
+      { id: 'daily', label: '每日账号', active: true, checkin: { claimable: true } },
+      { id: 'other', label: '其他账号', checkin: { claimedToday: true } },
+    ] },
+  }
+  await flushSettings(app, responses)
+  const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
+  app.postResponses.set('/checkin/claim-all', { ok: true, summary: {
+    claimed: 0, partial: 1, failed: 0, skipped: 1, creditAmount: 60, nextRetryAt: app.controls.now - 1,
+    failures: [{ id: 'daily', failureKind: 'network', reason: 'RAW_ERROR' }, { id: 'daily', failureKind: 'network', reason: 'RAW_ERROR' }],
+  } })
+  const request = button('一键签到').props.onClick()
+  const refreshed = { ...responses, '/accounts': { ok: true, accounts: [
+    { ...responses['/accounts'].accounts[0], checkin: { claimable: true, campaigns: [
+      { label: '每日签到', daily: true, retryState: 'ready', claimable: true, attemptCount: 1 },
+      { label: '手动奖励', daily: false, retryState: 'ready', claimable: true, attemptCount: 1 },
+    ] } },
+    responses['/accounts'].accounts[1],
+  ] } }
+  await flushSettings(app, refreshed)
+  await request
+  const notice = app.one(node => node.props.role === 'status' && app.text(node).includes('本轮签到'))
+  assert.match(app.text(notice), /部分完成 1 · 失败 0 · 跳过 1 · 本轮领取 60 积分 · 可重试 · 网络异常 · 展开账号的签到状态/)
+  assert.doesNotMatch(app.text(notice), /RAW_ERROR|下次可重试/)
+  const details = app.one(node => node.props.className === 'dcad-checkin-details')
+  assert.match(app.text(details), /每日签到.*北京时间 09:00 起自动重试/)
+  assert.match(app.text(details), /手动奖励.*需手动重试/)
+  app.postResponses.set('/checkin/claim', { ok: true, summary: { claimed: 0, partial: 1, failed: 0, skipped: 0, creditAmount: 15 }, reason: '网络超时' })
+  const retry = button('重试此账号').props.onClick()
+  await flushSettings(app, refreshed)
+  await retry
+  assert.deepEqual(app.writes, [{ path: '/checkin/claim-all', body: {} }, { path: '/checkin/claim', body: { id: 'daily' } }])
+  const feedback = app.one(node => node.props.className === 'dcad-pool-feedback')
+  assert.match(app.text(feedback), /部分完成 · 本轮领取 15 积分 · 网络超时/)
+})
+
+test('low-credit alerts are opt-in, local and skip stale or unknown balances', async () => {
+  const data = new Map<string, string>()
+  const localStorage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value) }
+  const responses = {
+    '/status': { ok: true, settings: {} }, '/models': initialModels, '/account': { ok: true },
+    '/accounts': { ok: true, accounts: [
+      { id: 'low', label: '低', active: true, credit: { remain: 9.99, expiring: 5 } },
+      { id: 'limit', label: '边界', credit: { remain: 10, expiring: 4 } },
+      { id: 'unknown', label: '未知', credit: null },
+    ] },
+  }
+  const app = harness('settings', {}, { localStorage })
+  await flushSettings(app, responses)
+  const alerts = (instance = app) => instance.one(node => node.props.className === 'dcad-credit-alerts')
+  const change = (value: string, instance = app) => {
+    instance.one(node => node.type === 'input', alerts(instance)).props.onChange({ target: { value } })
+    instance.render()
+    instance.one(node => node.type === 'form', alerts(instance)).props.onSubmit({ preventDefault() {} })
+    instance.render()
+  }
+  assert.match(app.text(alerts()), /2 个账号共 9 积分即将到期/)
+  const lowRow = () => app.one(node => node.props.key === 'low' && node.props.className?.startsWith('dcad-pool-row'))
+  assert.match(app.text(lowRow()), /5 积分即将到期/)
+  assert.doesNotMatch(app.text(alerts()), /余额偏低/)
+  change('-10')
+  assert.match(app.text(alerts()), /请输入非负数/)
+  assert.equal(data.size, 0)
+  change('10')
+  assert.match(app.text(alerts()), /1 个账号余额偏低/)
+  assert.deepEqual([...data], [['dsh-codearts-dock.lowCreditThreshold', '10']])
+  assert.equal(app.writes.length, 0)
+  const restored = harness('settings', {}, { localStorage })
+  await flushSettings(restored, responses)
+  assert.match(restored.text(alerts(restored)), /1 个账号余额偏低/)
+  app.intervals[0]()
+  await app.fail('/accounts')
+  assert.doesNotMatch(app.text(alerts()), /余额偏低|积分即将到期/)
+  assert.match(app.text(lowRow()), /上次结果/)
+  assert.doesNotMatch(app.text(lowRow()), /余额偏低|积分即将到期/)
+  change('0', restored)
+  assert.doesNotMatch(restored.text(alerts(restored)), /余额偏低/)
+  const disabled = harness()
+  await flushSettings(disabled, responses)
+  change('10', disabled)
+  assert.match(disabled.text(alerts(disabled)), /1 个账号余额偏低.*只在当前窗口有效/)
+})
 
 test('activity loads on demand, filters, retries without losing history, and confirms clearing', async () => {
   const app = harness()
@@ -1440,6 +1701,20 @@ async function modelContextHarness(context?: number, contextLimit = 524288) {
   return { app, select, button, testButton, change, save }
 }
 
+test('model rows keep switches, reasoning and tests directly accessible in three lines', async () => {
+  const { app } = await modelContextHarness()
+  const row = app.one(node => node.props.key === 'reasoner' && node.props.className === 'dcad-model')
+  const [head, details, tools] = row.props.children
+  assert.equal(app.findAll(node => node.type === 'details', row).length, 0)
+  assert.equal(head.props.className, 'dcad-model-head')
+  assert.deepEqual(app.findAll(node => node.type === 'label', head).map(app.text), ['图片', '可关闭思考'])
+  assert.equal(details.props.className, 'dcad-model-details')
+  assert.equal(app.one(node => node.type === 'select', details).props['aria-label'], '默认推理强度 — Reasoner')
+  assert.equal(tools.props.className, 'dcad-model-tools')
+  assert.equal(app.one(node => node.type === 'select', tools).props['aria-label'], '上下文长度 — Reasoner')
+  assert.deepEqual(app.findAll(node => node.type === 'button', tools).map(app.text), ['测试模型'])
+})
+
 test('model context choices preserve existing values, save selections, and restore the default', async () => {
   const { app, select, button, change, save } = await modelContextHarness(202752, 524288)
   assert.equal(Number(select().props.value), 202752, 'a saved non-preset context remains selectable')
@@ -1480,16 +1755,21 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   app.one((node) => node.type === 'input' && node.props['aria-label'] === 'Reasoner').props.onChange({ target: { checked: false } })
   app.render()
   assert.equal(testButton().props.disabled, false)
+  assert.equal(testButton().props['aria-haspopup'], undefined)
   let finishTest: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise((resolve) => { finishTest = resolve }))
   const testing = testButton().props.onClick()
-  assert.equal(app.writes.length, 1, 'one click sends exactly one availability request')
+  assert.equal(app.writes.length, 1, 'one click immediately starts a single availability request')
   app.render()
+  assert.equal(app.findAll(node => node.type === 'dialog').length, 0)
+  assert.equal(app.confirmations.length, 0)
   assert.match(app.text(testButton()), /测试中/)
   assert.equal(testButton().props.disabled, true, 'the in-flight test cannot be submitted twice')
+  testButton().props.onClick()
+  assert.equal(app.writes.length, 1, 'a repeated click cannot trigger a second request')
   assert.deepEqual(latest(app.writes), {
     path: '/models/test',
-    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 } },
+    body: { modelId: 'reasoner', overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 }, reviewedModel: { name: 'Reasoner', ratio: '0.7x' } },
   })
   finishTest({ ok: true, elapsedMs: 124 })
   await testing
@@ -1505,7 +1785,7 @@ test('model tests use an unsaved context, expose progress and outcomes, and pres
   app.postResponses.set('/models/test', { ok: false, elapsedMs: 60, error: 'MODEL_UNAVAILABLE' })
   await testButton().props.onClick()
   app.render()
-  assert.match(app.text(app.render()), /✗ 不可用（0\.06s）.*MODEL_UNAVAILABLE/)
+  assert.match(app.text(app.render()), /✗ 测试失败（0\.06s）.*MODEL_UNAVAILABLE/)
   assert.doesNotMatch(app.text(app.render()), /项通过|测试成功/)
   assert.equal(Number(select().props.value), 131072, 'a rejected test preserves the selected context')
   assert.equal(testButton().props.disabled, false, 'a failed test can be retried')
@@ -1645,7 +1925,7 @@ test('row buttons switch accounts manually and automatic check-in saves after ac
   }
   const pool = app.one((node) => node.props.className === 'dcad-pool')
   assert.deepEqual(pool.props.children.filter(Boolean).map((node) => node.props.id ?? node.props.className), [
-    'dcad-pool-card-head', 'dcad-pool-routing-description', 'dcad-pool-routing-hint', 'dcad-pool-modebar', 'dcad-pool-toolbar', 'dcad-pool-table',
+    'dcad-pool-card-head', 'dcad-pool-routing-hint', 'dcad-pool-modebar', 'dcad-credit-alerts', 'dcad-pool-toolbar', 'dcad-pool-table',
   ], 'automatic-switching guidance follows its header, before check-in settings and batch actions')
   const header = app.one((node) => node.props.className === 'dcad-pool-card-head', pool)
   const auto = app.one((node) => node.props.role === 'switch' && node.props['aria-label'] === '账号池自动切换', header)
@@ -1777,9 +2057,9 @@ test('batch account actions include all accounts independently from opt-in membe
   assert.deepEqual(app.writes.at(-1), { path: '/checkin/claim-all', body: {} })
   assert.match(currentRow().props.className, /dcad-pool-row-current/, 'batch check-in preserves the manual account choice')
 
-  app.postResponses.set('/checkin/claim-all', { ok: true, summary: { claimed: 1, failures: [{ id: 'primary' }, { id: 'primary' }, { id: 'backup' }] } })
+  app.postResponses.set('/checkin/claim-all', { ok: true, summary: { claimed: 1, partial: 1, failed: 1, skipped: 0, creditAmount: 125, nextRetryAt: app.controls.now + 60_000, failures: [{ id: 'primary' }, { id: 'primary' }, { id: 'backup' }] } })
   await save(() => button('一键签到').props.onClick())
-  assert.match(app.text(panel()), /1 个账号已签到，2 个失败/)
+  assert.match(app.text(panel()), /全部完成 1 · 部分完成 1 · 失败 1 · 跳过 0 · 本轮领取 125 积分 · 下次可重试/)
 
   responses['/accounts'].accounts = responses['/accounts'].accounts.map((account) => ({ ...account, checkin: { claimable: false } }))
   app.intervals[0]()
@@ -1915,8 +2195,251 @@ test('environment credentials disable automatic switching while saved pool choic
   assert.equal(member('备用账号').props.checked, true)
   assert.equal(member('主账号').props.checked, false)
   assert.match(app.text(panel()), /环境变量凭证优先/)
+  const switches = app.findAll(node => node.type === 'button' && app.text(node) === '切换', panel())
+  assert.equal(switches.length, 2)
+  assert.ok(switches.every(node => node.props.disabled))
+  assert.equal(app.findAll(node => node.props.className?.includes('dcad-pool-row-current'), panel()).length, 0)
   assert.doesNotMatch(app.text(panel()), /并发与排队|本地并发/)
   assert.equal(app.writes.length, 0)
+})
+
+test('the account tab keeps switch and remove together and supports reversible enrollment', async () => {
+  const { app, panel, button, responses, drain } = await routingHarness({
+    settings: { accountAutoSwitchEnabled: true, accountPoolIds: ['primary'] },
+  })
+  const rows = () => app.findAll(node => node.props.className?.startsWith('dcad-pool-row'), panel())
+  assert.match(app.text(panel()), /新请求首选 主账号 · 暂无备用/)
+  for (const [index, label] of ['切换', '加入并切换'].entries()) {
+    const actions = app.one(node => node.props.className === 'dcad-pool-actions', rows()[index])
+    assert.deepEqual(actions.props.children.map(node => [node.type, app.text(node)]), [
+      ['button', label], ['button', '移除'],
+    ])
+  }
+  app.controls.confirmAnswer = false
+  app.one(node => node.props['aria-label'] === '移除：备用账号', rows()[1]).props.onClick()
+  assert.match(latest(app.confirmations), /移除/)
+  assert.equal(app.writes.length, 0, 'canceling removal leaves the account untouched')
+  app.controls.confirmAnswer = true
+  const rules = app.one(node => node.props.id === 'dcad-pool-routing-description')
+  assert.equal(rules.type, 'details')
+  assert.ok(!rules.props.open)
+  const update = (id: string, members: string[]) => {
+    responses['/status'].settings.accountPoolIds = members
+    responses['/accounts'].activeId = id
+    responses['/accounts'].accounts = responses['/accounts'].accounts.map(account => ({ ...account, active: account.id === id }))
+  }
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: 'backup', joined: true, undoToken: 'once' })
+  const joining = button('加入并切换').props.onClick()
+  update('backup', ['primary', 'backup'])
+  await drain(); await joining; app.render()
+  assert.deepEqual(latest(app.writes), { path: '/accounts/activate', body: { id: 'backup', joinPool: true } })
+  assert.equal(rows()[0].props.key, 'backup')
+  assert.match(app.text(panel()), /新请求首选 备用账号 · 1 个备用/)
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: 'primary', undone: true })
+  const undoing = button('撤销切换').props.onClick()
+  update('primary', ['primary'])
+  await drain(); await undoing; app.render()
+  assert.equal(rows()[0].props.key, 'primary')
+  assert.deepEqual(latest(app.writes), { path: '/accounts/activate', body: { undoToken: 'once' } })
+  assert.match(app.text(panel()), /已恢复切换前的选择/)
+  assert.doesNotMatch(app.text(panel()), /撤销切换/)
+})
+
+test('the composer separates the default, preferred and last global request, and sends an explicit undo', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const at = app.controls.now - 12000
+  const rows = [{ id: 'a', label: '个人', credit: { remain: 20 } }, { id: 'b', label: '工作', credit: { remain: 51 } }]
+  const load = async (activeId: string, memberIds: string[], environmentOverride = false) => {
+    const active = rows.find(row => row.id === activeId)!
+    await app.settle('/account', environmentOverride ? { ok: true, source: 'env', credit: { remain: 99 } }
+      : { ok: true, source: 'file', accountId: activeId, credit: active.credit })
+    await app.settle('/accounts', { ok: true, activeId, accounts: rows.map(row => ({ ...row, active: row.id === activeId })),
+      routing: { enabled: true, memberIds, environmentOverride,
+        lastRequest: { source: 'file', accountId: 'a', at }, lastSwitch: { fromId: 'a', toId: 'b', reason: 'selection', at } } })
+    app.render()
+  }
+  await load('a', ['b'])
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  assert.match(app.text(trigger()), /工作积分 51/)
+  trigger().props.onClick(); app.render()
+  const dialog = () => app.one(node => node.props.role === 'dialog')
+  assert.deepEqual(app.pending.map(request => request.path), ['/accounts/routing'], 'opening the panel only asks for local routing state')
+  assert.match(app.text(dialog()), /新请求首选 工作 · 暂无备用/)
+  assert.match(app.text(dialog()), /全局最近请求 · 个人/)
+  assert.match(app.text(dialog()), /个人 → 工作/)
+  assert.doesNotMatch(app.text(dialog()), /当前选用|本次对话/)
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: 'a', joined: true, undoToken: 'revert' })
+  app.one(node => node.props['aria-label'] === '将个人加入账号池并设为首选').props.onClick()
+  await new Promise(setImmediate)
+  assert.deepEqual(latest(app.writes).body, { id: 'a', joinPool: true })
+  await load('a', ['a', 'b'])
+  await app.settle('/accounts/routing', { ok: true, activeId: 'a', routing: { enabled: true, memberIds: ['b'] } })
+  assert.match(app.text(trigger()), /个人积分 20/)
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: 'a', undone: true })
+  const undo = app.one(node => node.type === 'button' && app.text(node) === '撤销切换').props.onClick()
+  await new Promise(setImmediate)
+  await load('a', ['b']); await undo
+  assert.deepEqual(latest(app.writes).body, { undoToken: 'revert' })
+  assert.match(app.text(trigger()), /工作积分 51/)
+  const refresh = app.one(node => node.props.className === 'dcad-pop-refresh').props.onClick()
+  await load('a', ['b'], true); await refresh
+  assert.match(app.text(trigger()), /环境凭证积分 99/)
+  assert.match(app.text(dialog()), /环境变量凭证优先/)
+  assert.ok(app.findAll(node => node.props.className === 'dcad-pop-switch').every(node => node.props.disabled))
+})
+
+test('opening the panel refreshes the latest global request and observes temporary cooldowns without rechecking credits', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const routing = { enabled: true, memberIds: ['a', 'b'] }
+  const accounts = [{ id: 'a', label: '个人', active: true, credit: { remain: 20 } }, { id: 'b', label: '工作', credit: { remain: 51 } }]
+  await app.settle('/account', { ok: true, source: 'file', accountId: 'a', credit: accounts[0].credit })
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts, routing })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  trigger().props.onClick(); app.render()
+  await app.settle('/accounts/routing', { ok: true, activeId: 'a', routing: { ...routing,
+    lastRequest: { accountId: 'b', source: 'file', at: app.controls.now },
+    cooldowns: [{ id: 'a', reason: 'rate_limited', until: app.controls.now + 30000 }],
+  } })
+  assert.equal(app.pending.length, 0)
+  assert.match(app.text(trigger()), /工作积分 51/)
+  assert.match(app.text(app.render()), /全局最近请求 · 工作/)
+  assert.match(app.text(app.render()), /备用账号暂不可用/)
+  app.controls.now += 30001
+  app.intervals.at(-1)!(); app.render()
+  assert.match(app.text(trigger()), /个人积分 20/)
+})
+
+test.each([true, false])('opening the composer follows a switch in another window (account cached: %s)', async cached => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const first = { id: 'a', label: '甲', credit: { remain: 80 } }
+  const second = { id: 'b', label: '乙', credit: { remain: 25 } }
+  const routing = { enabled: false, memberIds: [], environmentOverride: false }
+  await app.settle('/account', { ok: true, source: 'file', accountId: first.id, credit: first.credit })
+  await app.settle('/accounts', { ok: true, activeId: first.id, accounts: cached ? [first, second] : [first], routing })
+  const trigger = () => app.one(node => node.props.className?.includes('dcad-chip-trigger'))
+  trigger().props.onClick(); app.render()
+  const current = { ...routing, lastRequest: { accountId: second.id, source: 'file', at: app.controls.now } }
+  await app.settle('/accounts/routing', { ok: true, activeId: second.id, routing: current })
+  assert.deepEqual(app.pending.map(r => r.path), ['/account', '/accounts'])
+  assert.doesNotMatch(app.text(trigger()), /甲|80/)
+  if (cached) assert.match(app.text(app.render()), /新请求首选 乙.*全局最近请求 · 乙/)
+  await app.settle('/account', { ok: true, source: 'file', accountId: second.id, credit: { remain: 19 } })
+  await app.settle('/accounts', { ok: true, activeId: second.id, accounts: [first, second], routing: current })
+  assert.match(app.text(trigger()), /乙积分 19/)
+  assert.match(app.text(app.render()), /新请求首选 乙.*全局最近请求 · 乙/)
+  assert.equal(app.pending.length, 0)
+  app.unmount()
+})
+
+test.each([true, false])('opening the composer follows a newly enrolled account without a switch (default readable: %s)', async readable => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const first = { id: 'a', label: '甲', credit: { remain: 80 } }
+  const second = { id: 'b', label: '乙', credit: { remain: 25 } }
+  const account = { ok: true, source: 'file', accountId: first.id, credit: first.credit }
+  const routing = { enabled: true, memberIds: [second.id], cooldowns: [] }
+  await app.settle('/account', account)
+  await app.settle('/accounts', { ok: true, activeId: first.id, accounts: [first], routing: { enabled: true, memberIds: [first.id] } })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  trigger().props.onClick(); app.render()
+  await app.settle('/accounts/routing', { ok: true, activeId: first.id, routing })
+  assert.deepEqual(app.pending.map(r => r.path), ['/account', '/accounts'])
+  assert.doesNotMatch(app.text(app.render()), /均在冷却中|没有有效的入池账号|新请求首选 甲|积分 80/)
+  await app.settle('/account', readable ? account : { ok: false, stage: 'credentials' })
+  await app.fail('/accounts')
+  assert.doesNotMatch(app.text(app.render()), /均在冷却中|没有有效的入池账号|新请求首选 甲|80/)
+  const refresh = app.one(node => node.props.className === 'dcad-pop-refresh').props.onClick()
+  await app.settle('/account', account)
+  await app.settle('/accounts', { ok: true, activeId: first.id, accounts: [first, second], routing })
+  await refresh
+  assert.match(app.text(trigger()), /乙积分 25/)
+  assert.match(app.text(app.render()), /新请求首选 乙/)
+  assert.equal(app.pending.length, 0)
+  app.unmount()
+})
+
+test('a newer full read or unmount prevents late composer routing from starting another read', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const account = { ok: true, source: 'file', accountId: 'a', credit: { remain: 80 } }
+  const routing = { enabled: false, memberIds: [] }
+  const pool = { ok: true, activeId: 'a', routing, accounts: [{ id: 'a', label: '甲', credit: account.credit }] }
+  await app.settle('/account', account)
+  await app.settle('/accounts', pool)
+  const toggle = () => { app.one(node => node.props['aria-haspopup'] === 'dialog').props.onClick(); app.render() }
+  toggle()
+  const refresh = app.one(node => node.props.className === 'dcad-pop-refresh').props.onClick()
+  await app.settle('/account', { ...account, credit: { remain: 71 } })
+  await app.settle('/accounts', pool)
+  await refresh
+  await app.settle('/accounts/routing', { ok: true, activeId: 'b', routing })
+  assert.match(app.text(app.render()), /积分 71.*新请求首选 甲/)
+  assert.equal(app.pending.length, 0)
+  toggle(); toggle()
+  const pending = latest(app.pending)
+  app.unmount()
+  assert.equal(pending.options.signal?.aborted, true)
+  pending.resolve({ ok: true, activeId: 'b', routing })
+  await new Promise(setImmediate)
+  assert.deepEqual(app.pending.map(r => r.path), ['/accounts/routing'])
+})
+
+test('composer uses the serving local pool row when the status read falls back to the desktop client', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const accounts = [
+    { id: 'a', label: '个人', active: true, credit: { remain: 20 } },
+    { id: 'b', label: '工作', credit: { remain: 51 } },
+  ]
+  await app.settle('/account', { ok: true, source: 'codearts', accountId: 'desktop', credit: { remain: 999 } })
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts,
+    routing: { enabled: true, memberIds: ['b'], environmentOverride: false } })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  assert.match(app.text(trigger()), /工作积分 51/)
+  assert.doesNotMatch(app.text(trigger()), /999|桌面客户端/)
+  trigger().props.onClick(); app.render()
+  assert.deepEqual(app.pending.map(request => request.path), ['/accounts/routing'])
+  await app.settle('/accounts/routing', { ok: true, activeId: 'a', routing: { enabled: true, memberIds: ['b'], environmentOverride: false } })
+  assert.match(app.text(app.render()), /新请求首选 工作/)
+  assert.doesNotMatch(app.text(app.render()), /999/)
+  app.unmount()
+})
+
+test('composer explains when environment credentials fall back to the selected local account', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const accounts = [
+    { id: 'a', label: '个人', active: true, credit: { remain: 20 } },
+    { id: 'b', label: '工作', credit: { remain: 51 } },
+  ]
+  const routing = { enabled: true, memberIds: ['b'], environmentOverride: true }
+  await app.settle('/account', { ok: true, source: 'file', accountId: 'a', credit: { remain: 20 } })
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts, routing })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  assert.match(app.text(trigger()), /个人积分 20/)
+  assert.doesNotMatch(app.text(trigger()), /工作积分 51/)
+  trigger().props.onClick(); app.render()
+  assert.deepEqual(app.pending.map(request => request.path), ['/accounts/routing'])
+  await app.settle('/accounts/routing', { ok: true, activeId: 'a', routing })
+  assert.match(app.text(app.render()), /环境变量凭证不可用，已回退到「个人」/)
+  assert.match(app.text(app.render()), /本机账号切换仍暂停/)
+  app.unmount()
+})
+
+test('the acknowledged enrollment is reversible even when the subsequent account reads both fail', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const routing = { enabled: true, memberIds: ['a'] }
+  const accounts = [{ id: 'a', label: '甲', active: true, credit: { remain: 20 } }, { id: 'b', label: '乙', credit: { remain: 55 } }]
+  await app.settle('/account', { ok: true, source: 'file', accountId: 'a', credit: accounts[0].credit })
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts, routing })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  trigger().props.onClick(); app.render()
+  await app.settle('/accounts/routing', { ok: true, activeId: 'a', routing })
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: 'b', joined: true, undoToken: 'undo',
+    routing: { enabled: true, memberIds: ['a', 'b'] } })
+  app.one(node => node.props['aria-label'] === '将乙加入账号池并设为首选').props.onClick()
+  await new Promise(setImmediate)
+  await app.fail('/account')
+  await app.fail('/accounts')
+  assert.match(app.text(app.render()), /新请求首选 乙/)
+  assert.doesNotMatch(app.text(trigger()), /20/)
+  assert.match(app.text(app.render()), /撤销切换/)
 })
 
 test('availability tests send one plain request regardless of model capability settings', async () => {
@@ -1927,7 +2450,7 @@ test('availability tests send one plain request regardless of model capability s
   assert.equal(app.writes.length, 1)
   assert.equal(app.findAll((node) => node.props['data-capability-key'] || node.props.className?.startsWith('dcad-test')).length, 0)
   assert.doesNotMatch(app.text(app.render()), /逐项测试模型能力|文本回复|图片理解|工具结果回传|重新测试|项通过/)
-  assert.deepEqual(Object.keys(latest(app.writes).body).sort(), ['modelId', 'overrides'])
+  assert.deepEqual(Object.keys(latest(app.writes).body).sort(), ['modelId', 'overrides', 'reviewedModel'])
   const reasoner = app.one((node) => node.props.className?.startsWith('dcad-model') && node.props.key === 'reasoner')
   const images = app.one((node) => node.type === 'label' && node.props.className?.startsWith('dcad-model-flag') && app.text(node) === '图片', reasoner)
   app.one((node) => node.type === 'input', images).props.onChange({ target: { checked: false } })
@@ -1935,7 +2458,7 @@ test('availability tests send one plain request regardless of model capability s
   await testButton().props.onClick()
   app.render()
   assert.equal(app.writes.length, 2, 'retesting sends exactly one additional request')
-  assert.deepEqual(Object.keys(latest(app.writes).body).sort(), ['modelId', 'overrides'])
+  assert.deepEqual(Object.keys(latest(app.writes).body).sort(), ['modelId', 'overrides', 'reviewedModel'])
   assert.equal(latest(app.writes).body.overrides.images, false)
   assert.match(app.text(app.render()), /✓ 可用（0\.01s）/)
 })
@@ -1954,7 +2477,6 @@ test('stopping an availability test aborts its request and ignores a late respon
   assert.equal(request.options.signal?.aborted, true)
   assert.equal(app.findAll(node => node.props['aria-busy'] === true).length, 0)
   assert.equal(testButton().props.disabled, false, 'stopping unlocks the interface before a server response arrives')
-  assert.equal(testButton().props.disabled, false)
   finish({ ok: true, elapsedMs: 99 })
   await testing
   app.render()
@@ -2344,7 +2866,7 @@ test.each([undefined, null, 'yes'])('availability tests reject an invalid succes
   app.render()
   const summary = app.one(node => node.props.className?.startsWith('dcad-model-feedback'))
   assert.equal(summary.props.role, 'alert')
-  assert.match(app.text(summary), /✗ 不可用（0\.00s） · 未收到有效响应/)
+  assert.match(app.text(summary), /✗ 测试失败（0\.00s） · 未收到有效响应/)
   assert.equal(testButton().props.disabled, false)
 })
 
@@ -2356,11 +2878,309 @@ test('an unavailable model shows a short reason and elapsed time', async () => {
   const summary = app.one(node => node.props.className?.startsWith('dcad-model-feedback'))
   assert.equal(summary.props.role, 'alert')
   assert.match(summary.props.className, /dcad-msg-error/)
-  assert.equal(app.text(summary), '✗ 不可用（0.02s） · 服务暂不可用')
+  assert.match(app.text(summary), /^✗ 测试失败（0\.02s） · 服务暂不可用 · /)
   assert.equal(app.writes.length, 1)
 })
 
-test('enabled model tests run sequentially with draft snapshots and ignore search filters', async () => {
+function startBatch(app: ReturnType<typeof harness>, button, all = true) {
+  const before = app.writes.length
+  button('测试启用模型').props.onClick()
+  app.render()
+  assert.equal(app.writes.length, before, 'previewing a batch sends no requests')
+  const dialog = app.one(node => node.type === 'dialog' && node.props.className.includes('dcad-model-preview'))
+  const options = app.findAll(node => node.type === 'input' && node.props.type === 'radio', dialog)
+  if (options.length) {
+    assert.equal(options[0].props.checked, true, 'a filter narrows the default test scope')
+    if (all) options[1].props.onChange()
+    app.render()
+  }
+  assert.equal(button('开始测试').props.disabled, false)
+  return button('开始测试').props.onClick()
+}
+
+test('batch preview defaults to visible enabled models, explains charges and cancels without a request', async () => {
+  const { app, button, change } = await modelContextHarness()
+  change('131072')
+  app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: 'Reasoner' } })
+  app.render()
+  button('测试启用模型').props.onClick()
+  app.render()
+  const preview = app.one(node => node.type === 'dialog')
+  assert.match(app.text(preview), /测试账号.*筛选内已启用 \(1\).*全部已启用 \(2\).*Reasoner.*未保存.*1 次文本请求.*可能消耗积分/)
+  assert.doesNotMatch(app.text(preview), /Coder/)
+  app.one(node => node.type === 'button' && app.text(node) === '取消', preview).props.onClick()
+  app.render()
+  assert.equal(app.writes.length, 0)
+  app.postResponses.set('/models/test', { ok: true, elapsedMs: 100 })
+  await startBatch(app, button, false)
+  assert.deepEqual(app.writes.map(entry => entry.body.modelId), ['reasoner'])
+})
+
+test('a pending preview cannot submit after catalog capabilities change', async () => {
+  const { app, button } = await modelContextHarness()
+  button('测试启用模型').props.onClick()
+  app.render()
+  app.intervals[0]()
+  await new Promise(setImmediate)
+  await app.settle('/models', modelContextFixture(undefined, 131072))
+  assert.match(app.text(app.render()), /账号或配置已变更/)
+  assert.equal(button('开始测试').props.disabled, true)
+  button('开始测试').props.onClick()
+  assert.equal(app.writes.length, 0)
+})
+
+test.each([
+  { field: 'name', value: 'Renamed Reasoner' },
+  { field: 'ratio', value: '9.9x' },
+])('a pending batch preview is blocked when the catalog %s changes', async ({ field, value }) => {
+  const { app, button } = await modelContextHarness()
+  button('测试启用模型').props.onClick()
+  app.render()
+  const preview = () => app.one(node => node.type === 'dialog')
+  assert.equal(button('开始测试').props.disabled, false)
+
+  app.intervals[0]()
+  await new Promise(setImmediate)
+  const fixture = modelContextFixture()
+  await app.settle('/models', { ...fixture, models: fixture.models.map(model =>
+    model.id === 'reasoner' ? { ...model, [field]: value } : model) })
+  assert.match(app.text(preview()), /账号或配置已变更/)
+  assert.equal(button('开始测试').props.disabled, true)
+  button('开始测试').props.onClick()
+  assert.equal(app.writes.filter(write => write.path === '/models/test').length, 0)
+})
+
+test.each([
+  { field: 'name', value: 'Renamed Reasoner' },
+  { field: 'ratio', value: '9.9x' },
+])('an in-flight batch stops before its next model when the catalog %s changes', async ({ field, value }) => {
+  const { app, button } = await modelContextHarness()
+  let finish: (value: unknown) => void = () => {}
+  app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
+  const running = startBatch(app, button)
+  app.render()
+  const request = latest(app.posted)
+
+  app.intervals[0]()
+  await new Promise(setImmediate)
+  const fixture = modelContextFixture()
+  await app.settle('/models', { ...fixture, models: fixture.models.map(model =>
+    model.id === 'reasoner' ? { ...model, [field]: value } : model) })
+  assert.equal(request.options.signal?.aborted, true)
+  finish({ ok: true, elapsedMs: 20 })
+  await running
+  assert.equal(app.writes.filter(write => write.path === '/models/test').length, 1)
+  assert.match(app.text(app.render()), /已停止 · 已测试/)
+})
+
+test('model tests wait for an identifiable billing account when the account list is unavailable', async () => {
+  const app = harness()
+  const models = { ...modelContextFixture(), scope: 'account-scope', testSource: 'file', testAccountId: 'selected' }
+  await app.settle('/models', models)
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  const batch = () => app.one(node => node.type === 'button' && app.text(node) === '测试启用模型')
+  assert.equal(batch().props.disabled, true)
+  await app.fail('/accounts')
+  assert.equal(batch().props.disabled, true)
+  assert.equal(app.one(node => node.props['aria-label'] === '测试模型 — Reasoner').props.disabled, true)
+  assert.equal(app.writes.length, 0)
+
+  // The catalog can identify the billed account without waiting for pool probes.
+  app.intervals[0]()
+  await app.settle('/models', { ...models, testAccountLabel: '测试账号甲',
+    models: models.models.map(model => ({ ...model, testRevision: 'limits-v1' })) })
+  assert.equal(batch().props.disabled, false)
+  batch().props.onClick()
+  app.render()
+  assert.match(app.text(app.one(node => node.type === 'dialog')), /测试账号 · 测试账号甲/)
+  await app.one(node => node.type === 'button' && app.text(node) === '开始测试').props.onClick()
+  for (const request of app.writes) {
+    assert.deepEqual(request.body.reviewedAccount, { source: 'file', accountId: 'selected' })
+    assert.equal(request.body.reviewedModel.revision, 'limits-v1')
+  }
+  assert.equal(app.writes.length, 2)
+  app.unmount()
+})
+
+test('batch preview shows the resolved test identity and blocks confirmation when account ids change even if labels match', async () => {
+  const app = harness()
+  const fixture = { ...modelContextFixture(), scope: 'account-scope', testSource: 'file', testAccountId: 'selected' }
+  await app.settle('/accounts', { ok: true, accounts: [
+    { id: 'primary', active: true, label: '主账号' },
+    { id: 'selected', active: false, label: '测试账号乙' },
+    { id: 'other', active: false, label: '测试账号乙' },
+  ] })
+  await app.settle('/models', fixture)
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  app.one(node => node.type === 'button' && app.text(node) === '测试启用模型').props.onClick()
+  app.render()
+  const preview = () => app.one(node => node.type === 'dialog')
+  assert.match(app.text(preview()), /测试账号 · 测试账号乙/)
+  assert.doesNotMatch(app.text(preview()), /主账号/)
+  app.intervals[0]()
+  await new Promise(setImmediate)
+  await app.settle('/models', { ...fixture, testAccountId: 'other' })
+  assert.match(app.text(preview()), /账号或配置已变更/)
+  assert.equal(app.one(node => node.type === 'button' && app.text(node) === '开始测试').props.disabled, true)
+  assert.equal(app.writes.length, 0)
+})
+
+test('image filters follow declaration, not user choice, while unsupported rows never empty the chat picker', async () => {
+  const app = harness()
+  const fixture = modelContextFixture()
+  await app.settle('/models', { ...fixture, models: [
+    { ...fixture.models[0], declaredImages: true, supportsImages: false, overrides: { images: false } },
+    { ...fixture.models[1], declaredImages: false, supportsImages: true, overrides: { images: true }, context: 65536, defaults: { context: 65536 } },
+  ] })
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  assert.match(app.text(app.render()), /聊天可选 1 个/)
+  assert.match(app.text(app.render()), /图片已开启，目录未声明支持/)
+  const imageFilter = app.one(node => node.type === 'label' && app.text(node) === '支持图片')
+  app.one(node => node.type === 'input', imageFilter).props.onChange({ target: { checked: true } })
+  app.render()
+  assert.deepEqual(app.findAll(node => node.props.className === 'dcad-model-check').map(node => node.props['aria-label']), ['Reasoner'])
+  assert.match(app.text(app.render()), /图片已关闭/)
+  app.one(node => node.props.className === 'dcad-model-check').props.onChange({ target: { checked: false } })
+  app.render()
+  const save = app.one(node => node.type === 'button' && app.text(node) === '保存模型配置')
+  assert.equal(save.props.disabled, true)
+  assert.match(app.text(app.render()), /保存后可选 0 个.*请至少勾选一个上下文达到 128K 的模型/)
+  await save.props.onClick()
+  assert.equal(app.writes.length, 0)
+})
+
+test('catalog discovery keeps polling after transient errors and releases the timer and pending read', async () => {
+  const app = harness()
+  const models = { ...modelContextFixture(), scope: 'alpha', testSource: 'file', testAccountId: 'a' }
+  const loading = { ...models, source: 'fallback', loading: true }
+  await flushSettings(app, {
+    '/status': { ok: true, settings: { refreshIntervalMs: 86_400_000 } }, '/account': { ok: true },
+    '/accounts': { ok: true, accounts: [] }, '/models': loading,
+  })
+  const tick = () => {
+    const timers = app.intervalDelays.flatMap((delay, i) => delay === 1200 && !app.clearedIntervals.includes(i + 1) ? [i] : [])
+    assert.equal(timers.length, 1)
+    app.intervals[timers[0]]()
+    return timers[0] + 1
+  }
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner')
+  assert.equal(context().props.disabled, true)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    tick(); tick()
+    assert.deepEqual(app.pending.map(r => r.path), ['/models'])
+    await app.fail('/models')
+    assert.match(app.text(app.render()), /Offline refresh failure/)
+  }
+  const activeTimer = tick()
+  await app.settle('/models', { ...models, source: 'gateway', loading: false })
+  assert.ok(app.clearedIntervals.includes(activeTimer))
+  assert.doesNotMatch(app.text(app.render()), /Offline refresh failure/)
+  assert.equal(context().props.disabled, false)
+  app.intervals[0]()
+  await app.settle('/models', loading)
+  const nextTimer = tick()
+  const pending = latest(app.pending)
+  assert.equal(pending.path, '/models')
+  app.unmount()
+  assert.equal(pending.options.signal?.aborted, true)
+  assert.ok(app.clearedIntervals.includes(nextTimer))
+})
+
+test.each(['saved', 'draft'])('fallback locks edits for a hidden %s selection until the complete catalog returns', async mode => {
+  const app = harness()
+  const live = { ...modelContextFixture(), scope: 'alpha', source: 'gateway', selectionIncomplete: false }
+  const fallback = { ...live, source: 'fallback', selectionIncomplete: mode === 'saved', models: live.models.slice(0, 1) }
+  const reload = async models => {
+    app.intervals[0]()
+    await app.settle('/models', models)
+    app.render()
+  }
+  await app.settle('/models', live)
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  const coder = () => app.one(node => node.props['aria-label'] === 'Coder')
+  const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
+  if (mode === 'draft') {
+    coder().props.onChange({ target: { checked: false } })
+    app.render()
+    assert.equal(button('保存模型配置').props.disabled, false)
+  }
+  await reload({ ...live, scope: 'beta' })
+  await reload(fallback)
+  assert.match(app.text(app.render()), /当前目录不完整/)
+  const row = app.one(node => node.props.key === 'reasoner' && node.props.className?.startsWith('dcad-model'))
+  const controls = app.findAll(node => node.type === 'input' || node.type === 'select', row)
+  assert.ok(controls.length && controls.every(node => node.props.disabled))
+  assert.equal(button('保存模型配置').props.disabled, true)
+  assert.equal(button('放弃修改').props.disabled, true)
+  await button('保存模型配置').props.onClick()
+  assert.deepEqual(app.writes, [])
+  await reload(live)
+  assert.doesNotMatch(app.text(app.render()), /当前目录不完整/)
+  assert.equal(coder().props.disabled, false)
+  assert.equal(coder().props.checked, mode !== 'draft')
+  assert.equal(button('保存模型配置').props.disabled, mode !== 'draft')
+  app.unmount()
+})
+
+test('unsaved model settings follow their account in memory without favorites UI', async () => {
+  const app = harness()
+  const fixture = modelContextFixture()
+  const changeScope = async (scope: string) => {
+    app.intervals[0]()
+    await new Promise(setImmediate)
+    await app.settle('/models', { ...fixture, scope })
+    app.render()
+  }
+  await app.settle('/models', { ...fixture, scope: 'alpha' })
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  assert.deepEqual(app.findAll(node => node.type === 'button' && node.props.className === 'dcad-filter').map(app.text), ['全部', '已启用'])
+  assert.equal(app.findAll(node => node.props.className === 'dcad-model-favorite').length, 0)
+  assert.doesNotMatch(app.text(app.render()), /收藏模型|取消收藏/)
+  const context = () => app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner')
+  const enabled = () => app.one(node => node.type === 'input' && node.props['aria-label'] === 'Coder')
+  context().props.onChange({ target: { value: '131072' } })
+  enabled().props.onChange({ target: { checked: false } })
+  app.render()
+  assert.match(app.text(app.render()), /有 2 个模型的修改未保存/)
+  await changeScope('beta')
+  assert.equal(context().props.value, '')
+  assert.equal(enabled().props.checked, true)
+  await changeScope('alpha')
+  assert.equal(context().props.value, 131072)
+  assert.equal(enabled().props.checked, false)
+  app.one(node => node.type === 'button' && app.text(node) === '放弃修改').props.onClick()
+  app.render()
+  await changeScope('beta')
+  await changeScope('alpha')
+  assert.equal(context().props.value, '')
+  assert.equal(enabled().props.checked, true)
+  assert.deepEqual(app.findAll(node => node.props.className === 'dcad-model-check').map(node => node.props['aria-label']), ['Reasoner', 'Coder'])
+  assert.equal(app.writes.length, 0)
+})
+
+test('a large model roster can be searched or expanded without losing hidden selections', async () => {
+  const app = harness()
+  const models = Array.from({ length: 120 }, (_, index) => ({ ...initialModels.models[1], id: `model-${index}`, name: `Model ${index}` }))
+  await app.settle('/models', { ...initialModels, models })
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  const rows = () => app.findAll(node => node.props.className === 'dcad-model-check')
+  assert.equal(rows().length, 50)
+  app.one(node => node.type === 'button' && app.text(node) === '显示更多模型').props.onClick()
+  app.render()
+  assert.equal(rows().length, 100)
+  app.one(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: 'model-119' } })
+  app.render()
+  assert.equal(rows()[0].props['aria-label'], 'Model 119')
+  assert.match(app.text(app.render()), /聊天可选 120 个/)
+})
+
+test('enabled model tests run sequentially with draft snapshots after explicitly selecting all', async () => {
   const app = harness()
   const fixture = modelContextFixture()
   await app.settle('/models', { ...fixture, enabledIds: ['reasoner', 'coder'], models: [...fixture.models, { ...fixture.models[1], id: 'disabled-model', name: 'Disabled Model' }] })
@@ -2376,7 +3196,7 @@ test('enabled model tests run sequentially with draft snapshots and ignore searc
   const first = new Promise(resolve => { finishFirst = resolve })
   const second = new Promise(resolve => { finishSecond = resolve })
   app.postResponses.set('/models/test', body => body.modelId === 'reasoner' ? first : second)
-  const running = button('测试启用模型').props.onClick()
+  const running = startBatch(app, button)
   app.render()
   const testWrites = () => app.writes.filter(write => write.path === '/models/test')
   assert.deepEqual(testWrites().map(write => write.body.modelId), ['reasoner'], 'only one model is in flight')
@@ -2388,7 +3208,8 @@ test('enabled model tests run sequentially with draft snapshots and ignore searc
   await new Promise(setImmediate)
   app.render()
   assert.deepEqual(testWrites().map(write => write.body.modelId), ['reasoner', 'coder'], 'search does not exclude an enabled model and disabled models are not tested')
-  assert.ok(testWrites().every(write => JSON.stringify(Object.keys(write.body).sort()) === JSON.stringify(['modelId', 'overrides'])), 'each enabled model uses the plain availability route')
+  assert.ok(testWrites().every(write => JSON.stringify(Object.keys(write.body).sort()) === JSON.stringify(['modelId', 'overrides', 'reviewedModel'])), 'confirmed tests carry the reviewed model snapshot')
+  assert.deepEqual(testWrites()[0].body.reviewedModel, { name: 'Reasoner', ratio: '0.7x' })
   assert.match(app.text(app.render()), /已测试 1\/2/)
   finishSecond({ ok: true, elapsedMs: 10 })
   await running
@@ -2407,12 +3228,23 @@ test('enabled model tests continue after an unavailable model', async () => {
   app.postResponses.set('/models/test', body => body.modelId === 'reasoner'
     ? { ok: false, elapsedMs: 12, error: 'MODEL_UNAVAILABLE' }
     : { ok: true, elapsedMs: 8 })
-  await button('测试启用模型').props.onClick()
+  await startBatch(app, button)
   app.render()
   assert.deepEqual(app.writes.map(write => write.body.modelId), ['reasoner', 'coder'])
   assert.match(app.text(app.render()), /已测试 2\/2/)
   const summaries = app.findAll(node => node.props.className?.startsWith('dcad-model-feedback')).map(node => app.text(node))
-  assert.deepEqual(summaries, ['✗ 不可用（0.01s） · MODEL_UNAVAILABLE', '✓ 可用（0.01s）'])
+  assert.match(summaries[0], /^✗ 测试失败（0\.01s） · MODEL_UNAVAILABLE · /)
+  assert.match(summaries[1], /^✓ 可用（0\.01s） · /)
+  assert.match(app.text(app.render()), /成功 1 · 失败 1/)
+  button('仅重试失败模型').props.onClick()
+  app.render()
+  assert.equal(app.writes.length, 2, 'a retry also requires confirmation')
+  app.postResponses.set('/models/test', { ok: true, elapsedMs: 42 })
+  await button('开始测试').props.onClick()
+  app.render()
+  assert.deepEqual(app.writes.map(write => write.body.modelId), ['reasoner', 'coder', 'reasoner'])
+  assert.match(app.text(app.render()), /成功 1 · 失败 0/)
+  assert.doesNotMatch(app.text(app.render()), /仅重试失败模型/)
   assert.equal(app.findAll(node => node.type === 'progress').length, 0, 'batch progress stays a single line')
   assert.equal(button('测试启用模型').props.disabled, false)
 })
@@ -2421,7 +3253,7 @@ test.each(['stop', 'draft', 'selection', 'catalog', 'unmount'])('enabled model t
   const { app, button, change } = await modelContextHarness()
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
-  const running = button('测试启用模型').props.onClick()
+  const running = startBatch(app, button)
   app.render()
   const request = latest(app.posted)
   if (cancel === 'stop') app.findAll(node => node.type === 'button' && app.text(node) === '停止测试')[0].props.onClick()
@@ -2461,12 +3293,13 @@ test.each([
 
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
-  const running = mode === 'batch' ? button('测试启用模型').props.onClick() : testButton().props.onClick()
+  const running = mode === 'batch' ? startBatch(app, button) : testButton().props.onClick()
   app.render()
   const request = latest(app.posted)
   assert.deepEqual(JSON.parse(request.options.body!), {
     modelId: 'reasoner',
     overrides: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 },
+    reviewedModel: { name: 'Reasoner', ratio: '0.7x' },
   }, 'the active request uses the current draft')
 
   tab('account').props.onClick()
@@ -2498,7 +3331,7 @@ test('enabled model tests respect the enabled draft and cannot start with no ena
   app.one(node => node.type === 'input' && node.props['aria-label'] === 'Coder').props.onChange({ target: { checked: false } })
   app.render()
   app.postResponses.set('/models/test', body => ({ ok: true, elapsedMs: 1 }))
-  await button('测试启用模型').props.onClick()
+  await startBatch(app, button)
   app.render()
   assert.deepEqual(app.writes.map(write => write.body.modelId), ['reasoner'])
   app.one(node => node.type === 'input' && node.props['aria-label'] === 'Reasoner').props.onChange({ target: { checked: false } })
@@ -2513,7 +3346,7 @@ test.each([
   const { app, button, testButton } = await modelContextHarness()
   let finish: (value: unknown) => void = () => {}
   app.postResponses.set('/models/test', new Promise(resolve => { finish = resolve }))
-  const running = mode === 'batch' ? button('测试启用模型').props.onClick() : testButton().props.onClick()
+  const running = mode === 'batch' ? startBatch(app, button) : testButton().props.onClick()
   app.render()
   const request = latest(app.posted)
   app.intervals[0]()
@@ -2545,13 +3378,14 @@ test.each([
 })
 
 
-test.each([0, 0.125, null, undefined, -1, '0'])('availability summaries show only status and seconds: %s', async (credit) => {
+test.each([0, 0.125, null, undefined, -1, '0'])('availability summaries show the status, duration and timestamp without inferring credits: %s', async (credit) => {
   const { app, testButton } = await modelContextHarness()
   app.postResponses.set('/models/test', { ok: true, elapsedMs: 2420, credit })
   await testButton().props.onClick()
   app.render()
   const summary = app.one(node => node.props.className?.startsWith('dcad-model-feedback'))
-  assert.equal(app.text(summary), '✓ 可用（2.42s）')
+  assert.equal(app.text(summary), '✓ 可用（2.42s） · ' + new Date(app.controls.now).toLocaleString())
+  assert.equal(app.one(node => node.type === 'time', summary).props.dateTime, new Date(app.controls.now).toISOString())
   assert.equal(app.writes.length, 1)
   const page = app.one(node => node.props.className === 'dcad-page dcad-model-page')
   assert.doesNotMatch(app.text(page), /上游网关/)
@@ -2560,6 +3394,8 @@ test.each([0, 0.125, null, undefined, -1, '0'])('availability summaries show onl
 async function startAccountMutation(app: ReturnType<typeof harness>, action: string, response: unknown) {
   const button = (name: string) => app.one(node => node.type === 'button' && app.text(node) === name)
   if (action === 'add') {
+    button('AK / SK').props.onClick()
+    app.render()
     app.one(node => node.type === 'input' && node.props['aria-label'] === 'Access Key ID').props.onChange({ target: { value: 'OFFLINE_NEW_AK' } })
     app.one(node => node.type === 'input' && node.props['aria-label'] === 'Secret Access Key').props.onChange({ target: { value: 'OFFLINE_NEW_SK' } })
     app.render()
@@ -2626,5 +3462,624 @@ test('a composer account switch notifies other readers once without duplicating 
   await app.fail('/account'); await app.fail('/accounts')
   assert.equal(otherReads, 1, 'another reader is notified even if this composer cannot reload')
   assert.doesNotMatch(app.text(app.one(node => node.props['aria-haspopup'] === 'dialog')), /20/)
+  app.unmount()
+})
+
+test.each([['env', '环境变量凭证'], ['codearts', '本机码道客户端']])('low-credit threshold stays accurate for %s and synchronizes account and composer panels', async (source, sourceLabel) => {
+  const values = new Map<string, string>()
+  const localStorage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  }
+  const responses = {
+    '/status': { ok: true, settings: {}, credential: { configured: true, source } },
+    '/models': initialModels,
+    '/account': { ok: true, source, accountId: source, credit: { remain: 10, expiringTotal: 3 } },
+    '/accounts': { ok: true, accounts: [] },
+  }
+  const app = harness('settings', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) }, { localStorage })
+  app.mountComposer()
+  await flushSettings(app, responses)
+  const alerts = () => app.one(node => node.props.className === 'dcad-credit-alerts')
+  const thresholdInput = () => app.one(node => node.type === 'input' && node.props['aria-label'] === '提醒阈值（积分）', alerts())
+  const setThreshold = (value: string) => {
+    thresholdInput().props.onChange({ target: { value } })
+    app.render()
+  }
+  const saveThreshold = () => {
+    app.one(node => node.type === 'form', alerts()).props.onSubmit({ preventDefault() {} })
+    app.render()
+  }
+  const composerWarnings = () => app.findAll(node => node.props.className === 'dcad-chip-low')
+
+  assert.ok(app.text(alerts()).includes(`${sourceLabel}剩余 10 积分`))
+  assert.match(app.text(alerts()), /共 3 积分即将到期/)
+  assert.doesNotMatch(app.text(alerts()), /余额偏低/)
+  assert.equal(composerWarnings().length, 0)
+
+  setThreshold('10')
+  saveThreshold()
+  assert.equal(values.get('dsh-codearts-dock.lowCreditThreshold'), '10')
+  assert.doesNotMatch(app.text(alerts()), /余额偏低/, 'a balance equal to the threshold is not below it')
+  assert.equal(composerWarnings().length, 0)
+
+  setThreshold('12')
+  assert.match(app.text(alerts()), /阈值有未保存的修改/)
+  app.dispatchStorage('unrelated-setting')
+  assert.match(app.text(alerts()), /低于 10 积分时提醒/, 'unrelated local settings do not change the threshold')
+  values.set('dsh-codearts-dock.lowCreditThreshold', '11')
+  app.dispatchStorage('dsh-codearts-dock.lowCreditThreshold')
+  assert.match(app.text(alerts()), /低于 11 积分时提醒/)
+  assert.match(app.text(alerts()), /阈值有未保存的修改/, 'remote updates keep an in-progress draft explicit')
+  assert.equal(thresholdInput().props.value, '12')
+  assert.match(app.text(alerts()), /1 个账号余额偏低/)
+  assert.equal(composerWarnings().length, 1, 'the composer reflects the same active threshold')
+
+  app.one(node => node.props.className === 'dcad-chip-trigger').props.onClick()
+  app.render()
+  const panel = () => app.one(node => node.props.className === 'dcad-pop')
+  assert.match(app.text(panel()), /余额偏低/)
+  values.clear()
+  app.dispatchStorage(null)
+  assert.match(app.text(alerts()), /设置低余额提醒/, 'clearing browser storage resets the threshold')
+  assert.doesNotMatch(app.text(alerts()), /余额偏低/)
+  assert.equal(composerWarnings().length, 0)
+  assert.doesNotMatch(app.text(panel()), /余额偏低/)
+  saveThreshold()
+  assert.equal(composerWarnings().length, 1, 'saving locally updates the open composer')
+  setThreshold('0')
+  saveThreshold()
+  assert.match(app.text(alerts()), /已关闭低余额提醒/)
+  assert.equal(composerWarnings().length, 0)
+  values.set('dsh-codearts-dock.lowCreditThreshold', '10.01')
+  app.dispatchStorage('dsh-codearts-dock.lowCreditThreshold')
+  assert.equal(thresholdInput().props.value, '10.01', 'untouched inputs follow the stored value')
+  assert.equal(composerWarnings().length, 1)
+  assert.doesNotMatch(app.text(alerts()), /已关闭低余额提醒/)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('low-credit reminders pause when every balance is stale or unreadable', async () => {
+  const values = new Map([['dsh-codearts-dock.lowCreditThreshold', '10']])
+  const app = harness('settings', {}, { localStorage: {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  } })
+  await flushSettings(app, {
+    '/status': { ok: true, settings: {} }, '/models': initialModels, '/account': { ok: true },
+    '/accounts': { ok: true, accounts: [
+      { id: 'stale', label: '过期', credit: { remain: 1, expiring: 5 } },
+      { id: 'unknown', label: '未知', credit: null },
+    ] },
+  })
+  app.intervals[0]()
+  await app.fail('/accounts')
+  const alerts = app.one(node => node.props.className === 'dcad-credit-alerts')
+  assert.match(app.text(alerts), /暂时读不到最新余额，更新后将恢复提醒/)
+  assert.doesNotMatch(app.text(alerts), /余额偏低|积分即将到期/)
+  app.unmount()
+})
+
+test('diagnostic account recovery only offers fresh alternatives and joins and undoes exactly once', async () => {
+  const app = harness()
+  const available = (id: string) => ({ id, label: id, credit: { remain: 25 }, health: { state: 'available' } })
+  const rows = [
+    available('余额读取账号'), { ...available('首选'), credit: { remain: 0 }, health: { state: 'insufficient' } }, available('池内冷却'), available('池外冷却'),
+    { ...available('失效'), health: { state: 'credentials' } }, { ...available('已移除'), stale: true },
+    { ...available('无余额'), credit: { remain: 0 } }, { ...available('未读取'), credit: null },
+    available('旧余额'), available('可用账号'),
+  ]
+  const memberIds = ['首选', '池内冷却']
+  const cooldowns = ['池内冷却', '池外冷却'].map(id => ({ id, until: app.controls.now + 60_000, reason: 'rate_limited' }))
+  const responses = (joined = false) => {
+    const activeId = joined ? '可用账号' : '余额读取账号'
+    const routing = { enabled: true, memberIds: joined ? [...memberIds, activeId] : memberIds, cooldowns }
+    return {
+      '/status': { ok: true, credential: { configured: true, source: 'file' }, catalog: { source: 'gateway' }, settings: {} },
+      '/models': initialModels,
+      '/account': { ok: true, accountId: activeId, source: 'file', credit: { remain: 25 } },
+      '/accounts': { ok: true, activeId, routing, accounts: rows.map(row => ({ ...row, active: row.id === activeId })) },
+    }
+  }
+  await flushSettings(app, responses())
+  // The previous balance is retained for display when the next read fails.
+  rows.find(row => row.id === '旧余额')!.credit = null
+  app.intervals[0]()
+  await flushSettings(app, responses())
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-diagnostics')).props.onClick()
+  app.render()
+  await flushSettings(app, responses())
+  const panel = () => app.one(node => node.props.role === 'tabpanel' && node.props.id.endsWith('-panel-diagnostics'))
+  const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label, panel())
+  assert.match(app.text(panel()), /当前账号积分不足/)
+  assert.match(app.text(panel()), /新请求首选 首选/)
+  const alternatives = app.findAll(node => node.type === 'button' && ['切换', '加入并切换'].includes(app.text(node)), panel())
+  assert.deepEqual(alternatives.map(node => node.props['aria-label']), ['将可用账号加入账号池并设为首选'])
+
+  const joined = responses(true)
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: '可用账号', joined: true, undoToken: 'join-once', routing: joined['/accounts'].routing })
+  const join = button('加入并切换').props.onClick
+  const joining = join()
+  await join()
+  assert.deepEqual(app.writes, [{ path: '/accounts/activate', body: { id: '可用账号', joinPool: true } }])
+  await flushSettings(app, joined)
+  await joining
+  app.render()
+  assert.equal(panel().props.hidden, false)
+  assert.match(app.text(panel()), /「可用账号」已入池并设为首选/)
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: '余额读取账号', undone: true, routing: responses()['/accounts'].routing })
+  const undo = button('撤销切换').props.onClick
+  const undoing = undo()
+  await undo()
+  await flushSettings(app, responses())
+  await undoing
+  app.render()
+  assert.equal(app.writes.length, 2)
+  assert.deepEqual(latest(app.writes), { path: '/accounts/activate', body: { undoToken: 'join-once' } })
+  assert.match(app.text(panel()), /已恢复切换前的选择/)
+  assert.doesNotMatch(app.text(panel()), /撤销切换/)
+  app.unmount()
+})
+
+test('diagnostic account recovery keeps local actions unavailable under an environment override', async () => {
+  const app = harness()
+  const responses = {
+    '/status': { ok: true, settings: {}, credential: { configured: true, source: 'env' }, catalog: { source: 'gateway' } },
+    '/models': initialModels, '/account': { ok: true, source: 'env', credit: { remain: 0 } },
+    '/accounts': { ok: true, routing: { environmentOverride: true }, accounts: [
+      { id: 'local', label: '本机', health: { state: 'available' }, credit: { remain: 120 } },
+    ] },
+  }
+  await flushSettings(app, responses)
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-diagnostics')).props.onClick()
+  app.render()
+  await flushSettings(app, responses)
+  const recovery = app.one(node => node.props.className?.includes('dcad-diagnostic-recovery'))
+  assert.match(app.text(recovery), /环境变量凭证优先，本机切换已暂停/)
+  assert.equal(app.findAll(node => node.type === 'button' && !node.props.disabled, recovery).length, 0)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('diagnostic account recovery isolates key drafts and cancels browser authorization when leaving the tab', async () => {
+  const app = harness()
+  const responses = {
+    '/status': { ok: true, settings: {}, credential: { configured: true, source: 'file' }, catalog: { source: 'gateway' } },
+    '/models': initialModels, '/account': { ok: false, accountId: 'keys', stage: 'credentials' },
+    '/accounts': { ok: true, activeId: 'keys', accounts: [
+      { id: 'keys', active: true, label: '密钥账号', health: { state: 'credentials' } },
+      { id: 'browser', authType: 'browser', label: '浏览器账号', health: { state: 'credentials' } },
+    ] },
+  }
+  await flushSettings(app, responses)
+  const panel = (id: string) => app.one(node => node.props.role === 'tabpanel' && node.props.id.endsWith('-panel-' + id))
+  const go = (id: string) => {
+    app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-' + id)).props.onClick()
+    app.render()
+  }
+  const button = (label: string, id = 'diagnostics') => app.one(node => node.type === 'button' && app.text(node) === label, panel(id))
+  const field = (id: string, label: string) => app.one(node => node.type === 'input' && node.props['aria-label'] === label, panel(id))
+  button('添加账号', 'account').props.onClick()
+  app.render()
+  button('AK / SK', 'account').props.onClick()
+  app.render()
+  field('account', 'Access Key ID').props.onChange({ target: { value: 'TEST_ACCOUNT_DRAFT' } })
+  field('account', 'Secret Access Key').props.onChange({ target: { value: 'TEST_ACCOUNT_SECRET' } })
+  go('diagnostics')
+  await flushSettings(app, responses)
+  button('更新凭证').props.onClick()
+  app.render()
+  assert.match(app.text(panel('diagnostics')), /更新「密钥账号」/)
+  assert.equal(field('diagnostics', 'Access Key ID').props.value, '')
+  assert.equal(field('diagnostics', 'Secret Access Key').props.value, '')
+  field('diagnostics', 'Access Key ID').props.onChange({ target: { value: 'TEST_REPAIR_DRAFT' } })
+  button('取消').props.onClick()
+  app.render()
+  button('重新授权').props.onClick()
+  app.render()
+  assert.match(app.text(panel('diagnostics')), /浏览器账号/)
+  assert.match(app.text(panel('diagnostics')), /请使用原账号登录/)
+  assert.equal(app.findAll(node => node.type === 'input' && node.props['aria-label'] === 'Access Key ID', panel('diagnostics')).length, 0)
+  assert.equal(app.writes.length, 0, 'choosing a recovery method never starts a request')
+  const sessionId = 'diagnostic-browser-session'
+  app.postResponses.set('/auth/browser/start', {
+    ok: true, sessionId, stage: 'waiting_browser', expiresAt: app.controls.now + 60_000,
+    authorizeUrl: 'https://codearts.huaweicloud.com/portal/authorize?ticket_id=TEST',
+  })
+  await button('打开浏览器授权').props.onClick()
+  app.render()
+  const poll = app.pending.find(request => request.path === '/auth/browser/status?sessionId=' + sessionId)
+  assert.ok(poll)
+  go('account')
+  assert.equal(poll.options.signal?.aborted, true)
+  assert.deepEqual(latest(app.writes), { path: '/auth/browser/cancel', body: { sessionId } })
+  await app.settle(poll.path, { ok: true, sessionId, stage: 'complete' })
+  assert.equal(app.pending.length, 0, 'a late authorization cannot trigger an account reload')
+  assert.equal(field('account', 'Access Key ID').props.value, 'TEST_ACCOUNT_DRAFT')
+  assert.equal(field('account', 'Secret Access Key').props.value, 'TEST_ACCOUNT_SECRET')
+  go('diagnostics')
+  await flushSettings(app, responses)
+  assert.doesNotMatch(app.text(panel('diagnostics')), /打开浏览器授权|取消授权/)
+  assert.equal(button('重新授权').props.disabled, false)
+  assert.deepEqual(app.writes.map(write => write.path), ['/auth/browser/start', '/auth/browser/cancel'])
+  app.unmount()
+})
+
+async function openDiagnostics(overrides: Record<string, any> = {}, record?: Record<string, any>) {
+  const app = harness()
+  const responses: Record<string, any> = {
+    '/status': { ok: true, settings: {}, credential: { configured: true, source: 'file' }, catalog: { source: 'gateway', models: 2 } },
+    '/models': initialModels,
+    '/account': { ok: true, source: 'file', accountId: 'current', credit: { remain: 10 } },
+    '/accounts': { ok: true, activeId: 'current', accounts: [{ id: 'current', active: true, label: '主账号', credit: { remain: 10 } }] },
+    ...overrides,
+  }
+  const panel = (id = 'diagnostics') => app.one(node => node.props.role === 'tabpanel' && node.props.id.endsWith('-panel-' + id))
+  const button = (name: string, id?: string) => app.one(node => node.type === 'button' && app.text(node) === name, panel(id))
+  const go = (id: string) => {
+    app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-' + id)).props.onClick()
+    app.render()
+  }
+  const drain = () => flushSettings(app, responses)
+  await drain()
+  if (record) {
+    go('activity')
+    await app.settle('/activities', { ok: true, records: [{ id: 'previous', at: 1234, status: 'warning', ...record }] })
+    button('查看诊断', 'activity').props.onClick()
+    app.render()
+  } else go('diagnostics')
+  await drain()
+  assert.equal(panel().props.hidden, false)
+  return { app, responses, button, go, panel, drain }
+}
+
+test('diagnostics report a failing local chat account even when desktop fallback is healthy', async () => {
+  const { app, panel, button } = await openDiagnostics({
+    '/status': { ok: true, credential: { configured: true, source: 'codearts' }, catalog: { source: 'gateway' },
+      lastFailure: { at: 1234, reason: 'credentials', phase: 'credentials' } },
+    '/account': { ok: true, source: 'codearts', accountId: 'codearts', credit: { remain: 90 }, health: { state: 'available' } },
+    '/accounts': { ok: true, activeId: 'local-id', routing: { enabled: false, environmentOverride: false }, accounts: [
+      { id: 'local-id', label: '本机甲', authType: 'browser', health: { state: 'credentials' }, error: 'PRIVATE_ERROR' },
+    ] },
+  })
+  assert.match(app.text(panel()), /凭证需要检查.*新请求首选 本机甲.*当前连接.*检查登录状态/)
+  assert.doesNotMatch(app.text(panel()), /凭证和目录正常|请在本机码道客户端重新登录/)
+  assert.equal(button('重新授权').props.disabled, false)
+  await button('复制脱敏诊断信息').props.onClick()
+  const report = JSON.parse(latest(app.copied))
+  assert.equal(report.credential.source, 'file')
+  assert.equal(report.account.health, 'credentials')
+  assert.equal(report.account.creditAvailable, false)
+  assert.doesNotMatch(latest(app.copied), /本机甲|local-id|PRIVATE_ERROR/)
+  app.unmount()
+})
+
+test('diagnostics follow pool cooldowns and refresh only the preferred local account', async () => {
+  const until = Date.now() + 60_000
+  const backup = { id: 'backup', label: '备用乙', credit: { remain: 34 }, health: { state: 'available' } }
+  const { app, panel, button, responses, drain } = await openDiagnostics({
+    '/account': { ok: true, source: 'file', accountId: 'default', credit: { remain: 0 }, health: { state: 'insufficient' } },
+    '/accounts': { ok: true, activeId: 'default', routing: { enabled: true, memberIds: ['default', 'backup'],
+      cooldowns: [{ id: 'default', until }, { id: 'backup', until: until - 30_000 }] },
+      accounts: [{ id: 'default', label: '本机甲', credit: { remain: 0 }, health: { state: 'insufficient' } }, backup] },
+  })
+  assert.match(app.text(panel()), /入池账号均在冷却中/)
+  assert.doesNotMatch(app.text(panel()), /凭证和目录正常|刷新积分|当前账号积分不足/)
+  app.controls.now = until - 30_000
+  app.render()
+  assert.match(app.text(panel()), /新请求首选 备用乙.*凭证和目录正常/)
+  assert.doesNotMatch(app.text(panel()), /当前账号积分不足/)
+  app.postResponses.set('/accounts/check', { ok: false, error: 'Offline' })
+  await button('刷新积分').props.onClick()
+  app.render()
+  assert.match(app.text(panel()), /积分暂不可读/)
+  assert.doesNotMatch(app.text(panel()), /凭证和目录正常|已刷新积分/)
+  app.postResponses.set('/accounts/check', { ok: true, account: { ...backup, credit: { remain: 0 }, health: { state: 'insufficient' } } })
+  await button('刷新积分').props.onClick()
+  app.render()
+  assert.deepEqual(app.writes, Array(2).fill({ path: '/accounts/check', body: { id: 'backup' } }))
+  assert.equal(app.pending.length, 0)
+  assert.match(app.text(panel()), /已刷新积分.*当前账号积分不足/)
+  responses['/account'].credit.remain = 25
+  responses['/account'].health.state = 'available'
+  app.controls.now = until
+  const reload = button('刷新状态').props.onClick()
+  await drain()
+  await reload
+  app.render()
+  assert.match(app.text(panel()), /凭证和目录正常/)
+  assert.doesNotMatch(app.text(panel()), /新请求首选 备用乙/)
+  app.unmount()
+})
+
+test.each([
+  ['exhausted', '已达今日上限，请明天再试'],
+  ['skipped', '已停止重试'],
+  ['in_progress', '签到请求仍在处理中'],
+  [null, '签到状态未确认'],
+] as const)('check-in diagnostics explain %s without suggesting a chat or another claim', async (retryState, hint) => {
+  const { app, panel } = await openDiagnostics({
+    '/accounts': { ok: true, accounts: [{ id: 'a', label: '测试账号', checkin: { reason: '读取失败', retryState } }] },
+  }, { category: 'checkin', action: 'checkin.auto', details: { reason: 'rate_limited' } })
+  assert.match(app.text(panel()), /所选活动异常.*被限流.*当前签到状态/)
+  assert.ok(app.text(panel()).includes(hint))
+  assert.doesNotMatch(app.text(panel()), /对话仍在重试|可单独重试|重试此账号|管理模型/)
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test.each(['account.check', 'models.test', 'models.request'])('rate-limit guidance fits the selected %s action', async action => {
+  const { app, panel } = await openDiagnostics({}, {
+    action, category: action.split('.')[0], details: { reason: 'rate_limited' },
+  })
+  assert.match(app.text(panel()), /被限流/)
+  assert.equal(app.text(panel()).includes('对话仍在重试'), action === 'models.request')
+  assert.equal(app.text(panel()).includes('请求过于频繁'), action !== 'models.request')
+  app.unmount()
+})
+
+test('a verified switch keeps the old activity and undo but stops suggesting another switch', async () => {
+  const rows = ['a', 'b', 'c'].map(id => ({ id, label: id, credit: { remain: id === 'a' ? 0 : 25 },
+    health: { state: id === 'a' ? 'insufficient' : 'available' } }))
+  const { app, panel, button, responses, drain } = await openDiagnostics({
+    '/account': { ok: true, source: 'file', accountId: 'a', credit: { remain: 0 } },
+    '/accounts': { ok: true, activeId: 'a', accounts: rows },
+  }, { action: 'models.request', category: 'models', details: { reason: 'insufficient' } })
+  const choices = () => app.findAll(node => node.type === 'button' && app.text(node) === '切换', panel())
+  assert.equal(choices().length, 2)
+  app.postResponses.set('/accounts/activate', { ok: true, activeId: 'b', undoToken: 'undo' })
+  const pending = choices()[0].props.onClick()
+  responses['/account'] = { ok: true, source: 'file', accountId: 'b', credit: { remain: 25 } }
+  responses['/accounts'].activeId = 'b'
+  await drain()
+  await pending
+  app.render()
+  assert.match(app.text(panel()), /凭证和目录正常.*所选活动异常.*余额不足.*已切换到「b」.*撤销切换/)
+  assert.doesNotMatch(app.text(panel()), /选择有足够额度的账号|暂无已确认可用|重新检查账号/)
+  assert.equal(choices().length, 0)
+  responses['/status'].lastFailure = { at: app.controls.now + 1, reason: 'insufficient', phase: 'before_output' }
+  button('显示最近异常').props.onClick()
+  app.render()
+  const reload = button('刷新状态').props.onClick()
+  await drain()
+  await reload
+  app.render()
+  assert.equal(choices().length, 1)
+  app.unmount()
+})
+
+test.each(['zero', 'unavailable', 'offline', 'changed'])('diagnostic credit refresh updates only the matching pool balance (%s)', async outcome => {
+  const first = { id: 'current', label: '主账号', active: true, creditIdentity: 'v1',
+    health: { state: 'available' }, credit: { remain: 10, expiring: 5 }, checkin: { claimedToday: true } }
+  const { app, panel, button, go } = await openDiagnostics({
+    '/account': { ok: true, source: 'file', accountId: first.id, creditIdentity: 'v1', credit: null },
+    '/accounts': { ok: true, activeId: first.id, accounts: [first, { id: 'other', label: '备用', credit: { remain: 70 } }] },
+  })
+  const pending = button('刷新积分').props.onClick()
+  if (outcome === 'offline') await app.fail('/account')
+  else await app.settle('/account', {
+    ok: true, source: 'file', accountId: first.id, creditIdentity: outcome === 'changed' ? 'v2' : 'v1',
+    credit: outcome === 'unavailable' ? null : { remain: 0, expiringTotal: 0 },
+    health: { state: outcome === 'unavailable' ? 'network' : 'insufficient' },
+  })
+  await pending
+  go('account')
+  const row = (id: string) => app.one(node => node.props.key === id && node.props.className?.includes('dcad-pool-row'), panel('account'))
+  const primary = app.text(row(first.id))
+  assert.doesNotMatch(app.text(panel('account')), /5 积分即将到期/)
+  assert.match(app.text(row('other')), /积分70/)
+  if (outcome === 'zero') {
+    assert.match(primary, /余额不足积分0/)
+    assert.doesNotMatch(primary, /上次结果/)
+  } else if (outcome === 'changed') {
+    assert.doesNotMatch(primary, /积分10|积分0/)
+  } else {
+    assert.match(primary, /积分10上次结果/)
+    assert.doesNotMatch(primary, /可用/)
+  }
+  assert.equal(app.pending.length, 0)
+  app.unmount()
+})
+
+test('diagnostics refresh only the current balance and keep both transport failures and zero actionable', async () => {
+  const { app, panel, button, responses, drain } = await openDiagnostics({
+    '/account': { ok: true, source: 'file', accountId: 'current', credit: null, health: { state: 'network' } },
+  })
+  assert.match(app.text(panel()), /请检查网络连接.*积分暂不可读/)
+  const refresh = button('刷新积分').props.onClick
+  const pending = refresh()
+  await refresh()
+  assert.deepEqual(app.pending.map(request => request.path), ['/account'])
+  await app.fail('/account')
+  await pending
+  app.render()
+  assert.match(app.text(panel()), /账号状态读取失败/)
+  assert.doesNotMatch(app.text(panel()), /已刷新积分|凭证和目录正常/)
+  const retry = button('刷新积分').props.onClick()
+  await app.settle('/account', { ok: true, source: 'file', accountId: 'current', credit: { remain: 0 } })
+  await retry
+  app.render()
+  assert.match(app.text(panel()), /已刷新积分.*当前账号积分不足.*暂无已确认可用的其他账号/)
+  app.postResponses.set('/accounts/check-all', { ok: false, error: 'INTERNAL_ERROR' })
+  await button('重新检查账号').props.onClick()
+  app.render()
+  assert.match(app.text(panel()), /账号检查失败，请重试/)
+  assert.doesNotMatch(app.text(panel()), /INTERNAL_ERROR/)
+  const other = { id: 'alt', label: '候选', health: { state: 'available' }, credit: { remain: 3 } }
+  responses['/accounts'].accounts.push(other)
+  responses['/account'] = { ok: true, accountId: 'current', credit: { remain: 0 }, health: { state: 'insufficient' } }
+  app.postResponses.set('/accounts/check-all', responses['/accounts'])
+  const check = button('重新检查账号').props.onClick()
+  await drain()
+  await check
+  app.render()
+  assert.match(app.text(panel()), /检查完成.*候选 · 3 积分/)
+  assert.equal(button('切换').props.disabled, false)
+  assert.deepEqual(app.writes.map(write => write.path), ['/accounts/check-all', '/accounts/check-all'])
+  app.unmount()
+})
+
+test('diagnostics distinguish failed catalog sync, an unavailable snapshot and a verified recovery', async () => {
+  const { app, panel, button, responses, drain } = await openDiagnostics({
+    '/status': { ok: true, settings: {}, credential: { configured: true, source: 'file' },
+      catalog: { source: 'cache', error: 'PRIVATE_GATEWAY', models: 2 } },
+  })
+  assert.match(app.text(panel()), /正在使用缓存目录/)
+  for (const stale of [false, true]) {
+    const sync = button('重新同步目录').props.onClick()
+    await app.settle('/refresh', { ok: false, stale })
+    await drain()
+    await sync
+    app.render()
+    assert.match(app.text(panel()), stale ? /这次状态已过期/ : /刷新失败/)
+    assert.doesNotMatch(app.text(panel()), /模型目录已同步|凭证和目录正常/)
+  }
+  responses['/status'].catalog = { source: 'gateway', models: 2 }
+  const sync = button('重新同步目录').props.onClick()
+  await app.settle('/refresh', { ok: true, source: 'gateway' })
+  await app.fail('/status')
+  await drain()
+  await sync
+  app.render()
+  assert.match(app.text(panel()), /部分状态未能更新.*无法确认当前连接和目录状态/)
+  assert.doesNotMatch(app.text(panel()), /凭证和目录正常|模型目录已同步/)
+  await button('复制脱敏诊断信息').props.onClick()
+  assert.equal(JSON.parse(latest(app.copied)).statusStale, true)
+  assert.doesNotMatch(latest(app.copied), /PRIVATE_GATEWAY|Offline refresh failure/)
+  const reload = button('刷新状态').props.onClick()
+  app.render()
+  assert.match(app.text(panel()), /无法确认当前连接和目录状态/)
+  await drain()
+  await reload
+  app.render()
+  assert.match(app.text(panel()), /模型目录已同步.*凭证和目录正常/)
+  assert.doesNotMatch(app.text(panel()), /无法确认当前连接|重新同步目录/)
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test('activity diagnostics keep the selected interruption separate from the latest request in a redacted report', async () => {
+  const lastFailure = { at: 5555, reason: 'rate_limited', phase: 'before_output' }
+  const { app, button, panel } = await openDiagnostics({
+    '/status': { ok: true, settings: { gateway: 'PRIVATE_URL' }, credential: { configured: true }, catalog: { source: 'gateway' }, lastFailure },
+  }, { action: 'models.request', category: 'models', details: { reason: 'network', phase: 'partial', raw: 'PRIVATE_PROMPT' } })
+  assert.match(app.text(panel()), /凭证和目录正常.*所选活动异常.*网络异常.*已收到部分输出，插件未自动重发/)
+  assert.doesNotMatch(app.text(panel()), /尚未收到回复|被限流/)
+  await button('复制脱敏诊断信息').props.onClick()
+  const report = JSON.parse(latest(app.copied))
+  assert.deepEqual(report.selectedActivity, { action: 'models.request', reason: 'network', at: 1234, phase: 'partial' })
+  assert.deepEqual(report.lastFailure, lastFailure)
+  assert.doesNotMatch(latest(app.copied), /PRIVATE_|主账号|current/)
+  button('显示最近异常').props.onClick()
+  app.render()
+  assert.match(app.text(panel()), /最近一次模型调用异常.*被限流.*尚未收到回复/)
+  assert.doesNotMatch(app.text(panel()), /所选活动异常|已收到部分输出/)
+  await button('复制脱敏诊断信息').props.onClick()
+  assert.equal('selectedActivity' in JSON.parse(latest(app.copied)), false)
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test('a check-in activity offers current retries in place and shares one submission across panels', async () => {
+  const done = { id: 'done', label: '已完成的账号', checkin: { claimedToday: true, claimable: false } }
+  const retry = { id: 'retry', label: '待重试账号', checkin: {
+    reason: '福利列表读取失败', retryState: 'ready', attemptCount: 1, campaigns: [],
+  } }
+  const { app, panel, button, responses, drain, go } = await openDiagnostics({
+    '/accounts': { ok: true, accounts: [done, retry] },
+  }, { category: 'checkin', action: 'checkin.manual', details: { reason: 'gateway' } })
+  assert.match(app.text(panel()), /所选活动异常.*手动签到.*待重试账号/)
+  assert.match(app.text(panel()), /已尝试 1\/3 次/)
+  const retryRows = app.findAll(node => node.props.className?.includes('dcad-checkin-row'), panel())
+  assert.equal(retryRows.length, 1)
+  assert.match(app.text(retryRows[0]), /待重试账号/)
+  assert.doesNotMatch(app.text(retryRows[0]), /已完成的账号/)
+  assert.doesNotMatch(app.text(panel()), /模型配置|管理模型/)
+  assert.deepEqual(app.writes, [])
+  let complete: (reply: unknown) => void = () => {}
+  app.postResponses.set('/checkin/claim', new Promise(resolve => { complete = resolve }))
+  const retryAction = button('重试此账号').props.onClick
+  const pending = retryAction()
+  await retryAction()
+  go('account')
+  assert.equal(button('一键签到', 'account').props.disabled, true)
+  assert.equal(button('签到中…', 'account').props.disabled, true)
+  complete({ ok: true, summary: { claimed: 1, failed: 0, creditAmount: 100 } })
+  responses['/accounts'].accounts[1].checkin = done.checkin
+  await drain()
+  await pending
+  app.render()
+  assert.deepEqual(app.writes, [{ path: '/checkin/claim', body: { id: 'retry' } }])
+  assert.doesNotMatch(app.text(panel('account')), /重试此账号|签到中…/)
+  go('diagnostics')
+  await drain()
+  assert.doesNotMatch(app.text(panel()), /待重试账号 · 已领取|所选活动异常/)
+  app.unmount()
+})
+
+test('a retry from diagnostics reports the affected account and removes its action during the next cooldown', async () => {
+  const { app, panel, button, responses, drain } = await openDiagnostics({
+    '/accounts': { ok: true, accounts: [{ id: 'retry', label: '测试账号', checkin: { retryState: 'ready', reason: '网络异常' } }] },
+  }, { category: 'checkin', action: 'checkin.auto', details: { reason: 'network' } })
+  const nextRetryAt = app.controls.now + 300000
+  app.postResponses.set('/checkin/claim', { ok: false, reason: '临时网络故障', summary: { claimed: 0, failed: 1, nextRetryAt } })
+  const pending = button('重试此账号').props.onClick()
+  responses['/accounts'].accounts[0].checkin = { reason: '临时网络故障', retryState: 'cooling', attemptCount: 2, nextRetryAt }
+  await drain()
+  await pending
+  app.render()
+  assert.equal(panel().props.hidden, false)
+  assert.match(app.text(panel()), /测试账号 · 签到失败 · 临时网络故障 · 下次可重试/)
+  assert.match(app.text(panel()), /已尝试 2\/3 次/)
+  assert.doesNotMatch(app.text(panel()), /重试此账号/)
+  assert.deepEqual(app.writes, [{ path: '/checkin/claim', body: { id: 'retry' } }])
+  app.unmount()
+})
+
+test.each([
+  { scenario: 'another account was updated', savedId: 'other' },
+  { scenario: 'the account list failed to refresh after saving', savedId: 'current' },
+])('diagnostic key repair warns when $scenario', async ({ savedId }) => {
+  const { app, panel, button, drain, responses } = await openDiagnostics({
+    '/account': { ok: false, accountId: 'current', stage: 'credentials' },
+    '/accounts': { ok: true, activeId: 'current', accounts: [
+      { id: 'current', label: '主账号', active: true, health: { state: 'credentials' } },
+      { id: 'other', label: '其他账号', health: { state: 'available' } },
+    ] },
+  })
+  button('更新凭证').props.onClick()
+  app.render()
+  const field = (label: string) => app.one(node => node.type === 'input' && node.props['aria-label'] === label, panel())
+  const body = { ak: 'TEST_REPAIR_AK', sk: 'TEST_REPAIR_SK' }
+  field('Access Key ID').props.onChange({ target: { value: body.ak } })
+  field('Secret Access Key').props.onChange({ target: { value: body.sk } })
+  app.render()
+  app.postResponses.set('/accounts/add', { ok: true, added: false, id: savedId })
+  app.one(node => node.type === 'form', panel()).props.onSubmit({ preventDefault() {} })
+  await new Promise(setImmediate)
+  if (savedId === 'current') await app.fail('/accounts')
+  await drain()
+  assert.equal(panel().props.hidden, false)
+  const warning = app.one(node => node.props.role === 'status' && node.props.className === 'dcad-msg dcad-msg-warn', panel())
+  assert.doesNotMatch(app.text(panel()), /已更新该账号的密钥|TEST_REPAIR_/)
+  if (savedId === 'other') {
+    assert.match(app.text(warning), /更新了其他账号.*「主账号」仍需检查.*使用原账号重试/)
+    assert.equal(field('Access Key ID').props.value, '')
+    assert.equal(field('Secret Access Key').props.value, '')
+    assert.equal(button('取消').props.disabled, false)
+  } else {
+    assert.match(app.text(warning), /账号已保存，暂时无法确认连接状态。请刷新状态/)
+    assert.equal(app.findAll(node => node.type === 'form', panel()).length, 0)
+    responses['/account'] = { ok: true, accountId: 'current', source: 'file', credit: { remain: 10 } }
+    responses['/accounts'].accounts[0].health.state = 'available'
+    const reload = button('刷新状态').props.onClick()
+    await drain()
+    await reload
+    app.render()
+    assert.match(app.text(panel()), /凭证和目录正常/)
+    assert.doesNotMatch(app.text(panel()), /暂时无法确认连接状态/)
+  }
+  assert.deepEqual(app.writes, [{ path: '/accounts/add', body }])
   app.unmount()
 })

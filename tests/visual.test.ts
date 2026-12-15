@@ -27,6 +27,7 @@ const readSource = (rel) => {
 }
 
 const source = readSource('../src/client.js')
+const prototype = readSource('../docs/prototypes/plugin-settings.html')
 
 check('Dock client styles and DOM identifiers do not share the legacy namespace', () => {
   assert.ok(!/\bdca-/.test(source), 'coinstalled legacy styles cannot target Dock markup or identifiers')
@@ -58,7 +59,10 @@ check('cards sit on bg-layer-3 with a border-l2 frame at radius 12', () => {
 })
 
 check('the section switcher is a sticky underlined tab strip, not cards', () => {
-  has('padding:7px 11px;margin-bottom:-1px', 'tab geometry')
+  for (const styles of [source, prototype]) {
+    assert.match(styles, /\.dcad?-tab\{[^}]*padding:7px 11px;margin:0;/, 'keep tab buttons within the strip')
+    assert.match(styles, /\.dcad?-tabs\{[^}]*overflow-x:auto;overflow-y:hidden;scrollbar-width:none;/, 'allow narrow tabs to scroll horizontally without a scrollbar')
+  }
   has('border-bottom:2px solid transparent', 'tab underline is the state carrier')
   assert.ok(source.includes('position:sticky'), 'the strip must pin above scrolling content')
   assert.ok(
@@ -68,7 +72,7 @@ check('the section switcher is a sticky underlined tab strip, not cards', () => 
 })
 
 check('account rows match the reference two-line layout without a column header', () => {
-  has('grid-template-columns:minmax(0,1fr) minmax(0,auto) 160px;', 'three reference tracks')
+  has('grid-template-columns:minmax(100px,1fr) minmax(0,auto) minmax(160px,min-content);', 'longer actions can widen the last column without squeezing out health')
   has('"account account credits"\n    "probe   checkin actions"', 'identity and credits precede health, check-in and actions')
   assert.ok(!source.includes('dcad-pool-row-head'), 'self-describing values replace the column header')
   has('.dcad-pool-credit-label{font-size:12px', 'credits carry a readable label')
@@ -154,7 +158,11 @@ check('account actions and check-in status stay clear on narrow and touch layout
   has('.dcad-checkin-error{color:var(--dsw-alias-state-error-primary,#e5534b)', 'failed reads stand apart from completed states')
   assert.ok(!source.includes('dcad-account-menu'), 'account rows do not have an edit menu')
   assert.ok(source.includes("'pool.checkAll': ['检查全部账号'"), 'all accounts can be checked from the pool toolbar')
-  assert.ok(source.includes("}, t('pool.remove'))"), 'remove is directly available on the row')
+  has('.dcad-pool-actions{display:flex;flex-wrap:nowrap;', 'the frequent account action remains compact')
+  assert.ok(!source.includes('dcad-pool-row-menu'), 'account removal is directly available beside switching')
+  assert.ok(!source.includes("t('pool.moreActions')"), 'removal is not hidden behind a more-actions disclosure')
+  assert.ok(source.includes("onClick: () => void onRemove(account)"), 'the direct removal button keeps the existing confirmation flow')
+  has('.dcad-pool-row{display:flex;flex-wrap:wrap}', 'on narrow panels the pair can move below check-in together')
   assert.ok(!source.includes("t('health.recheck'))"), 'single-account recheck is absent from the row menu')
 })
 
@@ -178,6 +186,13 @@ check('settings header matches the branded reference and adapts to narrow panels
 check('selection controls retain native checkbox styling', () => {
   has('.dcad-model-controls input[type="checkbox"]', 'a real model checkbox input')
   has('accent-color:var(--dsw-alias-brand-primary,#5686fe)', 'sized and drawn by the engine')
+})
+
+check('model capability labels stay transparent in the client and prototype', () => {
+  for (const styles of [source, prototype]) {
+    assert.match(styles, /\.dcad?-model-flag\{[^}]*background:transparent;/)
+    assert.doesNotMatch(styles, /\.dcad?-model-flag-on\{[^}]*background(?:-color)?:/)
+  }
 })
 
 check('model rows indent their second line to the name', () => {
@@ -239,13 +254,13 @@ check('the settings nav glyph is registered under the section\'s own id', () => 
 check('account rows expose manual switch buttons', () => {
   assert.ok(!source.includes("'pool.enabled':"), 'the retired automatic-selection switch is removed')
   assert.ok(!source.includes("'pool.chooseAccount':"), 'the account dropdown is removed')
-  assert.ok(source.includes("}, t('pool.activate'))"), 'manual switching is available on each row')
+  assert.ok(source.includes("t(account.needsJoin ? 'pool.joinActivate' : 'pool.activate')"), 'manual switching is available on each row')
   assert.ok(source.includes("postRoute('/checkin/claim-all'"), 'manual check-in remains')
 })
 
-check('automatic check-in retains the compact tinted settings bar', () => {
-  has('.dcad-pool-modebar{display:flex;flex-direction:column;padding:12px 14px;gap:8px;', 'one compact settings block')
-  has('border:1px solid rgba(86,134,254,.36);border-radius:12px;background:linear-gradient(180deg,rgba(86,134,254,.10),rgba(86,134,254,.02))', 'reference border and brand tint')
+check('automatic check-in uses a compact settings bar with expandable details', () => {
+  has('.dcad-pool-modebar{display:flex;flex-wrap:wrap;align-items:center;', 'the compact settings block can wrap on narrow screens')
+  has('.dcad-pool-modebar details[open]{flex:1 1 100%}', 'expanded guidance uses the available width')
   has('width:38px;height:22px', 'reference switch geometry')
   has('top:3px;left:3px;width:16px;height:16px', 'reference thumb geometry')
   has('.dcad-switch-on::after{transform:translateX(16px);', 'thumb travel matches the compact track')
@@ -282,7 +297,11 @@ check('an unticked model leaves the picker, a reset restores everything', () => 
   // would empty the picker with no way back.
   const host = readSource('../src/index.js')
   assert.ok(host.includes("route('/models/select'"), 'a save route exists')
-  assert.ok(host.includes('validateSelection({ enabledModelIds: body.enabledIds'), 'the save route uses shared selection validation')
+  const features = readSource('../src/features.js')
+  assert.ok(host.includes('enabledModelIds: body.enabledIds') && host.includes('applyPreferences({ ...deps, isCurrent, userSave: true }, selection)'),
+    'the save route submits the selected ids for shared user-save validation')
+  assert.ok(features.includes('validatePreferences(patch)') && features.includes('model.context >= MIN_CONTEXT_WINDOW'),
+    'the shared save path checks model compatibility')
   const preferences = readSource('../src/preferences.js')
   assert.ok(preferences.includes('ids !== null') && preferences.includes('!ids.length'), 'null is distinguished from an empty list')
   assert.ok(host.includes("emit('llm/models-updated'"), 'the picker is told to reload, without a restart')
@@ -304,7 +323,7 @@ check('account names open a native modal and replace imported cloud names when c
   assert.ok(source.includes('account.renameable\n                      ? h(\'span\', null, account.akMasked)'), 'a custom name hides the original cloud name')
   assert.ok(!source.includes("'pool.addLabel'"), 'the add form has no name field')
   assert.ok(source.includes("postRoute('/accounts/add', { ak, sk })"), 'new accounts submit only their credentials')
-  assert.ok(source.includes("}, t('pool.activate'))"), 'manual switching remains available in each account row')
+  assert.ok(source.includes("t(account.needsJoin ? 'pool.joinActivate' : 'pool.activate')"), 'manual switching remains available in each account row')
 })
 
 check('save and discard live in a persistent action bar', () => {
@@ -362,7 +381,7 @@ check('the add-account fields are one row, named by their placeholders', () => {
   assert.ok(source.includes("className: 'dcad-fields'"), 'the fields share a row')
   assert.ok(source.includes("className: 'dcad-form-field'"), 'visible labels remain after typing')
   assert.ok(source.includes("placeholder: t('account.placeholderAk')"), 'the AK field has a useful hint')
-  assert.ok(source.includes("htmlFor: 'dcad-ak2'"), 'the visible label remains after typing')
+  assert.ok(source.includes("htmlFor: prefix + 'ak2'") && source.includes("id: prefix + 'ak2'"), 'each account editor links its own visible label and field')
   assert.ok(source.includes("type: showSecret ? 'text' : 'password'"), 'the secret can be revealed on demand')
   assert.ok(source.includes("placeholder: t('account.placeholderSk')"), 'so does the SK field')
 })
@@ -461,7 +480,8 @@ check('the model catalog has search, active filter, and useful sorting', () => {
   assert.ok(source.includes("type: 'search', className: 'dcad-input dcad-search'"), 'searches name and id')
   assert.ok(source.includes("'aria-pressed': filter === value"), 'filter state is accessible')
   assert.ok(source.includes("['ratio', 'models.sortRatio']"), 'can compare models by multiplier')
-  assert.ok(source.includes('visibleModels.map'), 'only filtered models render')
+  assert.ok(source.includes('visibleModels.slice(0, pageSize).map'), 'render filtered models in batches for large catalogs')
+  assert.ok(source.includes('dcad-model-preview'), 'batch tests preview the scope before execution')
 })
 
 check('diagnostics lead with health and offer redacted copy', () => {
@@ -479,7 +499,8 @@ check('settings tab panels stay mounted and have matching controls', () => {
 check('settings routes populate independently and can be retried', () => {
   assert.ok(source.includes('getRoute(path, { signal: controller.signal })'), 'the four reads are cancellable')
   assert.ok(source.includes('if (controller.signal.aborted) return false'), 'a superseded response cannot replace fresh data')
-  assert.ok(source.includes('setData((current) => ({ ...current, [path]: mergeCredits(path, current[path], value) }))'), 'fast status does not wait for account probes')
+  assert.ok(source.includes('mergeCredits(path, current[path], value)') && source.includes('publish(value)'),
+    'each route publishes its result without waiting for other account probes')
   assert.ok(source.includes('onSaved: loadModels'), 'model saves reload only the model catalog')
   assert.ok(source.includes("t('common.retry')"), 'a failed read can be retried in place')
 })

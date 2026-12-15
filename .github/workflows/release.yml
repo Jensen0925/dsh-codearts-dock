@@ -61,12 +61,12 @@ jobs:
           fi
           echo "publishing $pkg"
 
-      - name: Check release commit version
-        if: github.event_name == 'push' || inputs.dry_run == false
-        run: node scripts/check-version-bump.mjs --range "HEAD^..HEAD" --release
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Check release commit version
+        if: github.event_name == 'push' || inputs.dry_run == false
+        run: node --import tsx/esm scripts/check-version-bump.ts --range "HEAD^..HEAD" --release
 
       - name: Typecheck
         run: pnpm run typecheck
@@ -88,7 +88,7 @@ jobs:
           pack_dir="$RUNNER_TEMP/dsh-codearts-pack"
           mkdir -p "$pack_dir"
           pnpm pack --pack-destination "$pack_dir"
-          node scripts/verify-package.mjs "$pack_dir"/*.tgz
+          node --import tsx/esm scripts/verify-package.ts "$pack_dir"/*.tgz
           tar -tzf "$pack_dir"/*.tgz
 
       - name: Refuse to republish an existing version
