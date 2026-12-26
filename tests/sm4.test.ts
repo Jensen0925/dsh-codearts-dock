@@ -124,6 +124,9 @@ test('both implementations reject a changed tag, key, IV, AAD, or ciphertext bef
   assert.throws(() => sm4GcmEncrypt(Buffer.alloc(15), iv, plaintext), /key must be 16/);
   assert.throws(() => sm4GcmEncrypt(key, Buffer.alloc(13), plaintext), /IV must be 12/);
   assert.throws(() => sm4GcmDecrypt(key, iv, encrypted.ciphertext, Buffer.alloc(15)), /tag must be 16/);
+  assert.throws(() => decryptFallback(key, iv, encrypted.ciphertext, Buffer.alloc(15), aad), /tag must be 16/);
+  assert.throws(() => decryptFallback(Buffer.alloc(15), iv, encrypted.ciphertext, encrypted.tag, aad), /key must be 16/);
+  assert.throws(() => decryptFallback(key, Buffer.alloc(13), encrypted.ciphertext, encrypted.tag, aad), /IV must be 12/);
 });
 
 test('rejects payloads that would wrap the GCM counter', () => {

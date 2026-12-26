@@ -21,6 +21,13 @@
 - 凭证字段名（`accessKey`、`secretKey`、`securityToken`、`expiresAt`、`originData.account.label`）与候选文件路径。
 - 跳过剩余有效期不足五分钟的临时令牌。
 
+## OfficeAce 接口参考（MIT）
+
+驿站自行实现果办授权、模型调用和积分操作。开发时参考了以下项目公开的请求格式、响应字段及服务兼容性说明。内置登录不加载这两个插件。
+
+- [iJetLi/dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub/blob/master/docs/agent-notes/providers-officeace.md) · [上游许可证](https://github.com/iJetLi/dsh-providers-hub/blob/master/LICENSE) · `Copyright (c) 2026 Jet`。
+- [Enjoyl72/dsh-officeace](https://github.com/Enjoyl72/dsh-officeace) · [上游许可证](https://github.com/Enjoyl72/dsh-officeace/blob/master/LICENSE) · `Copyright (c) 2026 Enjoy`。
+
 ## 运行时依赖
 
 当前构建通过 TypeScript 编译输出，不把运行时依赖合并进 `dist/`。以下依赖由包管理器或宿主提供，许可文本随各自安装包保留：
@@ -36,13 +43,15 @@
 
 ## 上述复用部分的 MIT 许可原文
 
-以下许可文本适用于前述 `dsh-connect-workbuddy` 与 `dsh-connect-madao` 的复用部分，保留两位上游版权人的声明。
+以下许可文本适用于前述采用 MIT 许可的复用及参考项目，保留各上游版权人的声明。
 
 ```
 MIT License
 
 Copyright (c) 2026 LaoDing
 Copyright (c) 2026 XLNC-L
+Copyright (c) 2026 Jet
+Copyright (c) 2026 Enjoy
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

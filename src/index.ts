@@ -1,14 +1,14 @@
 // @ts-nocheck
 /**
- * Host half of the 码道 (CodeArts) connector.
+ * Host entry for CodeArts Dock and its optional OfficeAce provider.
  *
  * Responsibilities, in order of importance:
  *
  *   1. Register a native LLM adapter for the `codearts-dock` provider route, so
  *      the 码道 models appear in the model selector and answer real traffic.
  *   2. Refresh the model catalog from the gateway, on a timer and on demand.
- *   3. Serve the small read-only HTTP surface the settings page and the
- *      composer chip call: credentials, catalog, credit, and diagnostics.
+ *   3. Serve local settings and composer routes for accounts and models.
+ *   4. Register officeace-dock on demand with its own accounts and catalog.
  *
  * There is no local bridge process: the adapter speaks the gateway's
  * encrypted protocol in-process, so a model selection takes effect without a
@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { isIP } from 'node:net'
 import { CredentialProvider, CredentialError } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
+import { installModelSettings } from './model-settings.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
 import { MadaoClient, GatewayError, CHAT_PATH, DEFAULT_GATEWAY } from './gateway.js'
 import { verifyModelCatalog } from './models.js'
@@ -28,6 +29,9 @@ import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.
 import { resolveBrowserAccount } from './browser-credentials.js'
 import { prepareAccountEntries, resolveExistingAccountIdentities } from './account-identity.js'
 import { createCodeArtsAdapter, PROVIDER_ID, PROVIDER_NAME } from './adapter.js'
+import { installOfficeAce, OFFICE_MUTATIONS } from './officeace/service.js'
+import { OfficeLoginError } from './officeace/auth.js'
+import { OFFICEACE } from './officeace/store.js'
 import { chatLifetime } from './chat-lifecycle.js'
 import { normalizeEffort, reasoningLevels } from './reasoning.js'
 import {
@@ -97,21 +101,15 @@ export const name = 'dsh-codearts-dock'
 /** Services this plugin needs before it can activate. */
 import z from '@deepseek-ai/schemastery'
 
-/**
- * The plugin's Config schema.
- *
- * REQUIRED, and not only for typing. Settings → Models builds one row per
- * configurable provider and resolves that row's form by looking its
- * `settingsNs` up in the Host's settings service — which only holds namespaces
- * for plugins that declare a Config schema. No schema means no namespace, and
- * the page then skips the row with `return null`: the provider is routable and
- * its models are selectable, yet the card where a user manages it never appears,
- * with no error anywhere. Declaring this is what makes the row render at all.
- *
- * `volatile()` is deliberately NOT used: this plugin's fields are simple scalars,
- * and the volatile path exists for plugins that must rebuild a running stack on
- * change. Values here are read live at each use, so a plain schema suffices.
- */
+const modelOverridesSchema = z.dict(z.object({
+  images: z.boolean(),
+  allowOff: z.boolean(),
+  defaultStrength: z.string(),
+  context: z.natural(),
+}))
+
+// The Host exposes volatile fields as editable settings without remounting
+// the adapter. Arrays replace atomically on update, including removed overrides.
 export const Config = z.object({
   enabled: z.boolean().default(true).description('关掉即禁用这个 provider，无需卸载插件'),
   gateway: z.string().description('网关地址，留空用内置地址'),
@@ -122,11 +120,12 @@ export const Config = z.object({
   accountPoolIds: z.array(z.string()).description('参与自动切换的本地账号 id；新增账号默认不入池'),
   registerProvider: z.boolean().default(true).description('是否注册码道这个 provider 路由'),
   enabledModelIds: z.array(z.string()).description('启用的模型；留空表示全部'),
-  modelOverrides: z.dict(z.object({
-    images: z.boolean(),
-    allowOff: z.boolean(),
-    defaultStrength: z.string(),
-  })).description('按模型覆盖能力开关与默认推理强度'),
+  modelOverrides: modelOverridesSchema.description('按模型覆盖能力开关、上下文与默认推理强度'),
+  modelSelections: z.array(z.object({
+    scope: z.string().required(),
+    enabledModelIds: z.array(z.string()),
+    modelOverrides: modelOverridesSchema,
+  })).description('按网关和账号保存的模型选择与参数覆盖').volatile(),
 })
 
 export const inject = ['llm']
@@ -136,18 +135,10 @@ const ROUTE_PREFIX = '/plugins/dsh-codearts-dock'
 
 /** Default refresh period for the catalog and the credit reading. */
 const DEFAULT_REFRESH_MS = 5 * 60 * 1000
+/** Bound profile activation, not the background discovery request. */
+const CATALOG_STARTUP_MS = 5_000
 
-/**
- * Default configuration.
- *
- * Deliberately a plain object rather than a Schemastery schema: this bundle is
- * installed as a LINKED directory outside the profile, so a package it
- * imported would have to resolve from its real path — where the profile's own
- * dependency tree is not visible. Adding a schema dependency would make the
- * plugin fail to import on exactly the setup it is shipped in. The row's
- * `config` block is read field-by-field at activation instead, and the real
- * configuration surface is this plugin's own settings page.
- */
+/** Defaults also used by direct mounts without a Loader schema. */
 export const DEFAULTS = {
   ...FEATURE_DEFAULTS,
   /** Turn the provider off without uninstalling the bundle. */
@@ -236,23 +227,29 @@ export function apply(ctx, config = {}) {
   const ownedFetch = (input, init = {}) => fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, lifecycle.signal]) : lifecycle.signal })
 
   const logger = createLogger()
-  const activityStore = createActivityStore()
   // Global to this plugin instance. Never attach an identifier to conversation
   // content or persist account names in the activity history.
   let lastRequest = null
   let lastFailure = null
   const pendingActivity = new Set()
   let activityDisposed = false
-  const activity = {
-    ...activityStore,
-    record(...args) {
+  function managedHistory(path) {
+    const store = createActivityStore({ path })
+    const track = (operation) => {
       if (activityDisposed || lifecycle.signal.aborted) return Promise.resolve(false)
-      const write = Promise.resolve().then(() => !activityDisposed && !lifecycle.signal.aborted && activityStore.record(...args)).catch(() => false)
+      const write = Promise.resolve().then(() => !activityDisposed && !lifecycle.signal.aborted && operation()).catch(() => false)
       pendingActivity.add(write)
       void write.finally(() => pendingActivity.delete(write))
       return write
-    },
+    }
+    return {
+      read: store.read,
+      record: (...args) => track(() => store.record(...args)),
+      clear: () => track(store.clear),
+    }
   }
+  const activity = managedHistory()
+  const officeActivity = managedHistory(join(CONFIG_DIR, 'officeace-activity.json'))
   ctx.effect(() => async () => {
     activityDisposed = true
     await Promise.allSettled([...pendingActivity])
@@ -260,7 +257,12 @@ export function apply(ctx, config = {}) {
   const credentials = new CredentialProvider()
   const catalog = new Catalog({ log: logger })
   ctx.effect(() => () => catalog.dispose(), 'codearts-dock: catalog lifecycle')
-  catalog.configure({ enabledIds: null, overrides: {} })
+  const profileModels = installModelSettings({ ctx, config, settingsNs, settings, catalog, signal: lifecycle.signal, logger })
+  catalog.deferFallback = true
+  // Only unscoped defaults are safe before the current identity is known.
+  if (!Object.keys(settings.modelSelectionScopes).length) {
+    catalog.configure({ enabledIds: settings.enabledModelIds, overrides: settings.modelOverrides })
+  }
   const CATALOG_CACHE = join(CONFIG_DIR, 'catalog.json')
   // Restore only after resolving the current gateway/principal scope.
 
@@ -296,6 +298,7 @@ export function apply(ctx, config = {}) {
     onSwitch: (change) => recordActivity({ activity }, 'account.autoswitch', 'success', { reason: change.reason }),
   })
 
+  const office = installOfficeAce(ctx, settingsNs, lifecycle.signal, settings.registerProvider !== false, officeActivity)
   // ── the LLM adapter ──────────────────────────────────────────────────────
   if (settings.registerProvider !== false) {
     const recordChatFailure = (reason, phase) => {
@@ -343,7 +346,8 @@ export function apply(ctx, config = {}) {
     // provider edited there can interrogate this plugin's catalog.
     ctx.effect(
       () =>
-        ctx.llm.registerModelDiscovery(settingsNs, async () => {
+        ctx.llm.registerModelDiscovery(settingsNs, async (request) => {
+          if (request?.provider === OFFICEACE.id) return office.discover()
           if (catalog.source !== 'gateway') return []
           return catalog.models().filter(model => model.context >= MIN_CONTEXT_WINDOW).map((model) => ({
             id: model.id,
@@ -358,6 +362,13 @@ export function apply(ctx, config = {}) {
   }
 
   // ── catalog refresh ──────────────────────────────────────────────────────
+  let finishStartup: (() => void) | undefined
+  const publishCatalog = (changed: boolean) => {
+    const firstPublication = catalog.deferFallback
+    catalog.deferFallback = false
+    finishStartup?.()
+    if (changed || firstPublication) ctx.emit('llm/models-updated', PROVIDER_ID)
+  }
   let refreshing = null
   let refreshInput = null
   let refreshGeneration = 0
@@ -402,6 +413,7 @@ export function apply(ctx, config = {}) {
     const input = inputSignature()
     if (refreshing && refreshInput === input) return refreshing
     if (refreshInput !== null && refreshInput !== input) {
+      catalog.deferFallback = true
       catalog.activateScope(null)
       ctx.emit('llm/models-updated', PROVIDER_ID)
     }
@@ -418,31 +430,33 @@ export function apply(ctx, config = {}) {
         if (!isCurrent()) return staleResult()
         const scope = scopeOf(resolved)
         const changedScope = catalog.scope !== scope
-        const scopeDeps = { settings, catalog, ctx, signal: lifecycle.signal }
+        if (changedScope) catalog.deferFallback = true
+        const scopeDeps = { settings, catalog, ctx, profileModels, signal: lifecycle.signal }
         if (!await activateCatalogScope(scopeDeps, scope, isCurrent)) return staleResult()
-        if (changedScope && catalog.loadPersisted(CATALOG_CACHE, scope)) {
-          // The host may already have read the fallback while account resolution was pending.
-          ctx.emit('llm/models-updated', PROVIDER_ID)
-        }
+        profileModels.migrate()
+        // A matching cache is sufficient for a one-shot host. Revalidate in the background.
+        if (changedScope && catalog.loadPersisted(CATALOG_CACHE, scope)) publishCatalog(true)
         const priorIds = catalog.models().map(model => model.id)
         const hadLiveBaseline = catalog.source === 'gateway' || catalog.source === 'cache'
         const result = await catalog.refresh(gateway, { scope, revision: healthSignature(resolved.key, settings.gateway), signal: lifecycle.signal, isCurrent })
         if (!isCurrent() || result.stale) return staleResult()
         if (result.changes?.added?.length && hadLiveBaseline && priorIds.length > 0 && settings.enabledModelIds === null) {
-          // Preserve the previous checked set; a new upstream model needs explicit consent.
-          await applyPreferences({ settings, catalog, ctx, signal: lifecycle.signal, isCurrent }, current => isCurrent() && catalog.scope === scope && current.enabledModelIds === null
+          // Keep new models out of the picker even while the profile write is pending.
+          catalog.configure({ enabledIds: priorIds, overrides: settings.modelOverrides })
+          await applyPreferences({ ...scopeDeps, isCurrent }, current => isCurrent() && catalog.scope === scope && current.enabledModelIds === null
             ? { enabledModelIds: priorIds }
             : {})
         }
         if (!isCurrent()) return staleResult()
         // A successful revalidation advances the cache timestamp even on an identical roster.
-        if (result.source === 'gateway' && !result.error) catalog.persist(CATALOG_CACHE)
-        if (result.changed) ctx.emit('llm/models-updated', PROVIDER_ID)
+        if (result.source === 'gateway' && !result.error && profileModels.canCacheCatalog) catalog.persist(CATALOG_CACHE)
+        publishCatalog(result.changed)
         await catalogActivity(result)
         return result
       } catch (error) {
         if (!isCurrent()) return staleResult()
         logger(`刷新失败：${error?.message ?? error}`)
+        publishCatalog(false)
         await catalogActivity({ source: catalog.source }, error)
         return { changed: false, source: catalog.source, error: String(error?.message ?? error) }
       } finally {
@@ -453,9 +467,24 @@ export function apply(ctx, config = {}) {
     return pending
   }
 
-  // A first refresh that fails must not prevent activation: the plugin still
-  // serves its settings page, which is where the user fixes the credential.
-  void refresh()
+  // Registration is synchronous. Await only a usable cache, the first discovery
+  // outcome or a bounded wait, so slow credentials cannot block the profile.
+  const startup = settings.registerProvider === false ? undefined : new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      lifecycle.signal.removeEventListener('abort', done)
+      finishStartup = undefined
+      resolve()
+    }
+    const timer = setTimeout(done, CATALOG_STARTUP_MS)
+    lifecycle.signal.addEventListener('abort', done, { once: true })
+    finishStartup = done
+  })
+  void refresh().catch(error => {
+    if (lifecycle.signal.aborted) return
+    logger(`启动模型刷新失败：${error?.message ?? error}`)
+    finishStartup?.()
+  })
 
   ctx.effect(() => {
     let timer
@@ -589,7 +618,7 @@ export function apply(ctx, config = {}) {
     }
 
     const deps = {
-      credentials, accountPool, catalog, scopeOf, client, refresh, logger, settings, ctx, settingsNs,
+      credentials, accountPool, catalog, scopeOf, client, refresh, logger, settings, ctx, settingsNs, profileModels,
       get lastRequest() { return lastRequest },
       get lastFailure() {
         if (lastFailure) return lastFailure
@@ -696,15 +725,33 @@ export function apply(ctx, config = {}) {
     })
 
     registerFeatureRoutes(route, deps, req => readJsonBody(req, { modelPreferences: true }))
-
-    route('/activities', () => ({ ok: true, records: activity.read(), limit: ACTIVITY_LIMIT }))
-    route('/activities/clear', async (req) => {
-      await readJsonBody(req)
-      const clearing = lastFailure
-      if (!await activity.clear()) throw new HttpError(500, '无法清空活动记录，请重试')
-      if (lastFailure === clearing) lastFailure = null
-      return { ok: true }
+    route('/officeace/status', () => {
+      // History is channel-wide. It survives successful requests, account
+      // changes and restarts, unlike the active connection's lastError.
+      const issue = officeActivity.read().find(row => row.status !== 'success')
+      return {
+        ...office.status(),
+        lastFailure: issue && {
+          action: issue.action, at: issue.at, reason: issue.details.reason, phase: issue.details.phase,
+        },
+      }
     })
+    for (const path of OFFICE_MUTATIONS) {
+      route(path, async req => office.mutate(path, await readJsonBody(req, {
+        modelPreferences: path === '/officeace/models/select',
+      }), req.codeartsSignal))
+    }
+
+    for (const [path, history] of [['/activities', activity], ['/officeace/activities', officeActivity]]) {
+      route(path, () => ({ ok: true, records: history.read(), limit: ACTIVITY_LIMIT }))
+      route(path + '/clear', async (req) => {
+        await readJsonBody(req)
+        const clearing = lastFailure
+        if (!await history.clear()) throw new HttpError(500, '无法清空活动记录，请重试')
+        if (history === activity && lastFailure === clearing) lastFailure = null
+        return { ok: true }
+      })
+    }
 
     route('/status', () => buildStatus(deps))
     route('/models', () => buildModels(deps))
@@ -757,6 +804,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => () => credentials.dispose(), 'codearts-dock: credential renewal')
 
   logger(`已注册 provider "${PROVIDER_ID}"；目录来源：${catalog.source}`)
+  return startup
 }
 
 // ── route handlers ─────────────────────────────────────────────────────────
@@ -878,6 +926,7 @@ async function buildModels(deps) {
     ok: true,
     scope: deps.catalog.scope,
     loading: deps.catalogLoading,
+    selectionNeedsAccount: deps.profileModels.managed && deps.catalog.scope === null,
     selectionIncomplete: deps.selectionIncomplete,
     providerEnabled: deps.settings.registerProvider !== false,
     testSource: deps.credentials.source ?? null,
@@ -1918,7 +1967,8 @@ async function handleRoute(req, res, handler, signal) {
     return json(res, 405, { ok: false, error: 'method not allowed' })
   } catch (error) {
     const status = error instanceof HttpError ? error.status : error instanceof InputError ? error.status ?? 400 : 500
-    return json(res, status, { ok: false, error: message(error) })
+    const code = error instanceof OfficeLoginError ? error.code : undefined
+    return json(res, status, { ok: false, error: message(error), code })
   } finally {
     res.removeListener?.('close', closed)
     req.removeListener?.('aborted', closed)
@@ -1927,8 +1977,9 @@ async function handleRoute(req, res, handler, signal) {
 
 /** Routes that change state and therefore accept POST only. */
 const MUTATING_PATHS = new Set([
+  ...OFFICE_MUTATIONS,
   '/auth/browser/start', '/auth/browser/cancel',
-  '/activities/clear',
+  '/activities/clear', '/officeace/activities/clear',
   '/preferences/save', '/accounts/check', '/accounts/check-all',
   '/models/select',
   '/models/test',

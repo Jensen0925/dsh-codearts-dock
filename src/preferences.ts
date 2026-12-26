@@ -6,16 +6,28 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { CONFIG_DIR, configCandidates } from './paths.js'
 import { isSupportedContext, MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
+import { normalizeEffort } from './reasoning.js'
 
 export class InputError extends Error {}
 export class StateConflictError extends InputError { readonly status = 409 }
+// Serialize local saves, profile changes, migrations and account switches together.
+const preferenceMutations = new WeakMap()
+export function serializePreferences(settings, operation) {
+  const result = (preferenceMutations.get(settings) ?? Promise.resolve()).then(operation)
+  preferenceMutations.set(settings, result.catch(() => {}))
+  return result
+}
 export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] })
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (message) => { throw new InputError(message) }
 const safeId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && id === id.trim() && !['__proto__', 'constructor', 'prototype'].includes(id)
 // Enterprise discovery supports 100 pages of 100 routes, plus builtin models.
 const MAX_MODEL_SELECTIONS = 10_500
-export function validateSelection(value) {
+export type ModelSelection = {
+  enabledModelIds: string[] | null
+  modelOverrides: Record<string, { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }>
+}
+export function validateSelection(value): ModelSelection {
   if (!plain(value)) fail('模型配置格式不正确')
   const ids = value.enabledModelIds
   if (ids !== null && (!Array.isArray(ids) || !ids.length)) fail('至少启用一个模型；全部启用请使用 null')
@@ -33,8 +45,9 @@ export function validateSelection(value) {
       }
     }
     if ('defaultStrength' in patch) {
-      if (typeof patch.defaultStrength !== 'string' || (!patch.defaultStrength.trim() || patch.defaultStrength.length > 64)) fail('推理强度不正确')
-      entry.defaultStrength = patch.defaultStrength
+      const defaultStrength = normalizeEffort(patch.defaultStrength)
+      if (defaultStrength === undefined) fail('推理强度不正确')
+      entry.defaultStrength = defaultStrength
     }
     if ('context' in patch && patch.context !== null) {
       if (!isSupportedContext(patch.context)) fail(`上下文长度必须为 ${MIN_CONTEXT_WINDOW} 到 ${MAX_CONTEXT_WINDOW} 之间的整数（宿主默认压缩至少需要 128K）`)
@@ -152,6 +165,6 @@ export function portablePreferences(settings) {
     accountAutoSwitchEnabled: settings.accountAutoSwitchEnabled === true,
     accountPoolIds: settings.accountPoolIds ?? [],
     enabledModelIds: settings.enabledModelIds ?? null, modelOverrides: normalizeSavedModelOverrides(settings.modelOverrides ?? {}),
-    refreshIntervalMs: Math.max(60000, Math.min(86400000, Number(settings.refreshIntervalMs) || 300000)),
+    refreshIntervalMs: normalizeRefreshInterval(settings.refreshIntervalMs),
   })
 }

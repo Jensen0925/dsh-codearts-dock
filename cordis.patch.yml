@@ -1,7 +1,6 @@
-# Register the 码道 provider as a bundle row. The provider route itself is
-# registered by the plugin at activation, so no profile-level model list is
-# written here: the catalog is whatever the gateway advertised at the last
-# refresh, and a model selection therefore never needs a restart.
+# Register Dock only. The gateway supplies the catalog at runtime. Harness
+# Settings writes modelSelections to the user's profile patch when needed.
+# Leave the field absent here so existing preferences can migrate.
 - insert:
     - id: dsh-codearts-dock
       name: dsh-codearts-dock

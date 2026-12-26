@@ -78,7 +78,7 @@ function activate(config = {}, host = {}) {
     registerConfigurableProviders() {},
     registerModelDiscovery() {},
   }
-  apply({ ...host, effect, llm, get() {}, emit(...args) { events.push(args) }, inject: (_deps, callback) => callback({ effect, webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } } }) }, { registerProvider: false, ...config })
+  apply({ get() {}, ...host, effect, llm, emit(...args) { events.push(args) }, inject: (_deps, callback) => callback({ effect, webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } } }) }, { registerProvider: false, ...config })
   const request = (path: string, body?: unknown) => new Promise<{ status: number; body: any }>(resolve => {
     const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
       method: body === undefined ? 'GET' : 'POST', url: `/plugins/dsh-codearts-dock${path}`, headers: {}, socket: { remoteAddress: '127.0.0.1' },
@@ -101,6 +101,195 @@ afterEach(async () => {
   rmSync(join(scratch, 'dsh-codearts-dock'), { recursive: true, force: true })
 })
 afterAll(() => { vi.restoreAllMocks(); delete process.env.CODEARTS_DOCK_AK; delete process.env.CODEARTS_DOCK_SK; rmSync(scratch, { recursive: true, force: true }) })
+
+/** Simulate a renamed Loader entry, including the synchronous event during a write. */
+function profile(initial?: any[], ready = Promise.resolve()) {
+  const ns = 'dock-renamed'
+  let revision = 0
+  let selections = initial ?? []
+  let notify: (paths: string[][]) => void
+  const replace = (rows: any[]) => {
+    selections = rows
+    revision++
+    notify([['modelSelections']])
+  }
+  const service = {
+    configure: vi.fn(() => () => {}),
+    describe: () => [{ ns, revision, value: { modelSelections: selections } }],
+    update: vi.fn(async (id, patch, expected) => {
+      assert.equal(id, ns)
+      assert.equal(expected, revision)
+      assert.deepEqual(Object.keys(patch), ['modelSelections'])
+      replace(patch.modelSelections)
+    }),
+  }
+  const app = activate({ modelSelections: { get: () => selections } }, {
+    fiber: { entry: { options: { id: ns, config: initial && { modelSelections: initial } } }, await: () => ready },
+    get: key => key === 'settings' ? service : undefined,
+    on(name, fn) { if (name === 'loader/volatile-update') notify = fn },
+  })
+  return { ...app, replace, service, rows: () => selections }
+}
+
+test('migration waits for activation, keeps the legacy snapshot and stores only scoped model fields', async () => {
+  const { persistPreferences } = await import('../src/preferences.ts')
+  const modelOverrides = { 'model-A': { context: 131072, images: false, allowOff: true, defaultStrength: 'high' } }
+  await persistPreferences({ composerChip: false, enabledModelIds: ['model-A'], modelOverrides })
+  const original = readPreferences()
+  const waiting = gate()
+  const app = profile(undefined, waiting.wait())
+  roster = ['model-A', 'model-B']
+  await app.request('/refresh')
+  const { scope, enabledIds } = (await app.request('/models')).body
+  assert.deepEqual(enabledIds, ['model-A'])
+  assert.equal(app.service.update.mock.calls.length, 0)
+  waiting.release()
+  await vi.waitFor(() => assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides }]))
+  assert.equal(app.service.update.mock.calls.length, 1)
+  assert.doesNotMatch(JSON.stringify(app.rows()), /FAKE|gateway|composerChip|accountId/)
+  const saved = await app.request('/models/select', { scope, enabledIds: ['model-B'], overrides: {} })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-B'], modelOverrides: {} }])
+  assert.deepEqual(readPreferences(), original)
+  await app.dispose()
+  const next = profile(app.rows())
+  await next.request('/refresh')
+  assert.deepEqual((await next.request('/models')).body.enabledIds, ['model-B'])
+  assert.equal(next.service.update.mock.calls.length, 0)
+  await next.dispose()
+  const reset = profile([])
+  await reset.request('/refresh')
+  assert.equal((await reset.request('/models')).body.enabledIds, null, 'an explicit reset must not reimport legacy choices')
+  assert.equal(reset.service.update.mock.calls.length, 0)
+})
+
+test('profile selections follow the active scope, external edits and resets without a write loop', async () => {
+  roster = ['model-A', 'model-B']
+  const app = profile()
+  await app.request('/refresh')
+  const { scope: a } = (await app.request('/models')).body
+  assert.equal(app.service.update.mock.calls.length, 0, 'untouched defaults need no profile edit')
+  const before = app.events.length
+  assert.equal((await app.request('/models/select', { scope: a, enabledIds: ['model-A'] })).status, 200)
+  assert.equal(app.events.length, before + 1)
+  select('B')
+  await app.request('/refresh')
+  const { scope: b, enabledIds } = (await app.request('/models')).body
+  assert.notEqual(a, b)
+  assert.equal(enabledIds, null)
+  const patch = { scope: b, enabledModelIds: ['model-B'], composerChip: false }
+  assert.equal((await app.request('/preferences/save', patch)).status, 200)
+  assert.deepEqual(readPreferences(), { composerChip: false })
+  assert.deepEqual(app.rows().map(row => [row.scope, row.enabledModelIds]), [[a, ['model-A']], [b, ['model-B']]])
+  select('A')
+  await app.request('/refresh')
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+  app.replace([{ scope: a, enabledModelIds: ['model-B'], modelOverrides: {} }])
+  await vi.waitFor(async () => assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-B']))
+  app.replace([])
+  await vi.waitFor(async () => assert.equal((await app.request('/models')).body.enabledIds, null))
+  assert.equal(app.service.update.mock.calls.length, 2)
+})
+
+test('profile conflicts and failed writes do not fall back to another store or change the picker', async () => {
+  const app = profile()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  const before = readPreferences()
+  const events = app.events.length
+  for (const [code, status] of [['SETTINGS_CONFLICT', 409], ['EACCES', 500]]) {
+    app.service.update.mockRejectedValueOnce(Object.assign(new Error('PRIVATE_PATH'), { code }))
+    const response = await app.request('/models/select', { scope, enabledIds: ['model-A'] })
+    assert.equal(response.status, status)
+    assert.doesNotMatch(response.body.error, /PRIVATE_PATH/)
+    assert.equal((await app.request('/models')).body.enabledIds, null)
+    assert.deepEqual(readPreferences(), before)
+    assert.equal(app.events.length, events)
+  }
+})
+
+test('a mixed save reflects the committed model choices when local preferences fail', async () => {
+  const app = profile()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  const events = app.events.length
+  preferenceGate = async () => { throw new Error('PRIVATE_PATH') }
+  const response = await app.request('/preferences/save', { scope, enabledModelIds: ['model-A'], composerChip: false })
+  assert.equal(response.status, 500)
+  assert.match(response.body.error, /模型配置已保存，其他偏好未能写入本机/)
+  assert.doesNotMatch(response.body.error, /PRIVATE_PATH/)
+  assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }])
+  const { preferences } = (await app.request('/preferences')).body
+  assert.deepEqual(preferences.enabledModelIds, ['model-A'])
+  assert.equal(preferences.composerChip, true)
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+  assert.equal(app.events.length, events + 1)
+})
+
+test('new models stay unselected through a temporary profile write failure and retry', async () => {
+  const app = profile()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  app.service.update.mockRejectedValueOnce(new Error('read-only profile'))
+  roster.push('model-new')
+  await app.request('/refresh')
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+  assert.deepEqual(app.rows(), [])
+  await app.request('/refresh')
+  await vi.waitFor(() => assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }]))
+  assert.equal(app.service.update.mock.calls.length, 2)
+})
+
+test('a slow automatic write never publishes new IDs and an external selection takes priority', async () => {
+  const app = profile()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  const writing = gate()
+  app.service.update.mockImplementationOnce(async () => {
+    await writing.wait()
+    throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
+  })
+  roster.push('model-new')
+  const refreshing = app.request('/refresh')
+  try {
+    await writing.entered
+    assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+    app.replace([{ scope, enabledModelIds: ['model-new'], modelOverrides: {} }])
+  } finally {
+    writing.release()
+  }
+  await refreshing
+  await app.request('/refresh')
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-new'])
+  assert.equal(app.service.update.mock.calls.length, 1)
+})
+
+test('a revision conflict keeps the previous catalog baseline across a restart', async () => {
+  const app = profile()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  app.service.update.mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' }))
+  roster.push('model-new')
+  await app.request('/refresh')
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+  assert.deepEqual(app.rows(), [])
+  await app.dispose()
+  const next = profile()
+  await next.request('/refresh')
+  assert.deepEqual((await next.request('/models')).body.enabledIds, ['model-A'])
+  await vi.waitFor(() => assert.deepEqual(next.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }]))
+})
+
+test('a profile cannot bind choices to an unidentified account', async () => {
+  credentialFailure = true
+  const app = profile()
+  await app.request('/refresh')
+  const { scope, selectionNeedsAccount } = (await app.request('/models')).body
+  assert.equal(scope, null)
+  assert.equal(selectionNeedsAccount, true)
+  assert.equal((await app.request('/models/select', { scope, enabledIds: null })).status, 409)
+  assert.equal(app.service.update.mock.calls.length, 0)
+})
 
 test('switching A to B starts B discovery and prevents late A from freezing or persisting its roster', async () => {
   const app = activate()

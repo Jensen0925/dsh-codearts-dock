@@ -255,3 +255,42 @@ test.each(['caller', 'disable', 'missing replacement'])('an old stream still sto
     if (cause === 'caller') current!.close(false)
   } finally { vi.useRealTimers() }
 })
+
+test('HMR keeps account-pool failover usable for a dispatched stream before its first output', async () => {
+  const entry = {}
+  const old = generation(entry)
+  const reached = gate(), resume = gate()
+  const attempts: string[] = []
+  let switches = 0
+  const failure = Object.assign(new Error('账号余额不足'), { status: 402 })
+  const adapter = createCodeArtsAdapter({
+    ...old,
+    catalog: { find: () => undefined },
+    credentials: { resolve: async () => ({ key: { ak: 'primary' } }) },
+    accountPool: {
+      bind: () => ({
+        resolve: async () => ({ key: { ak: 'primary' }, accountId: 'a' }),
+        next: async () => { switches += 1; return { key: { ak: 'backup' }, accountId: 'b' } },
+        recordFailure() {},
+      }),
+    },
+    createClient: (key: any) => ({
+      heartbeat: async () => true,
+      streamChat: async function* () {
+        attempts.push(key.ak)
+        if (key.ak === 'primary') { reached.release(); await resume.wait; throw failure }
+        yield { text: 'backup', finish: 'stop' }
+      },
+    }),
+  })
+  const pending = consume(adapter.stream({ provider: PROVIDER_ID, model: 'offline', messages: [] }))
+  await reached.wait
+  old.close(true)
+  const current = generation(entry)
+  try {
+    resume.release()
+    assert.deepEqual(await pending, { reason: { kind: 'stop' }, text: 'backup' })
+    assert.equal(switches, 1)
+    assert.deepEqual(attempts, ['primary', 'backup'])
+  } finally { resume.release(); current.close(false) }
+})

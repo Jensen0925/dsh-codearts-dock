@@ -1,0 +1,359 @@
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import { GatewayError } from '../gateway.js'
+import { readResponseText, ResponseSizeError } from '../http-response.js'
+import { accountSwitchReason } from '../pool.js'
+import { parseStreamEvent, SseDecoder } from '../protocol/sse.js'
+import {
+  CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerRetryCode, readProviderFailure,
+  type ProviderFailure,
+} from '../provider-errors.js'
+
+const MAX_CATALOG_BYTES = 8 * 1024 * 1024
+const MAX_CHAT_BYTES = 32 * 1024 * 1024
+const MAX_STREAM_BYTES = 64 * 1024 * 1024
+
+// Older hosts and standalone probes may lack the optional LLM package.
+// Resolve the helper once but let the host read its launcher suffix per call.
+let attributionHeaders: (() => Record<string, string>) | undefined
+try {
+  ;({ attributionHeaders } = await import('@deepseek-ai/dsh-llm'))
+} catch { /* Standalone fetch retains its own default user agent. */ }
+
+// Only errors constructed here may cross the transport boundary. Even a Fetch
+// implementation's error text can include a URL, credentials or request body.
+class OfficeAceError extends GatewayError {
+  switchAccount = false
+}
+
+// A redacted 402 or 429 alone cannot distinguish account limits from model limits.
+export function canSwitchAccount(error: unknown) {
+  return error instanceof OfficeAceError && error.switchAccount
+}
+
+function invalidResponse(message: string) {
+  return new OfficeAceError(message, { code: 'INVALID_RESPONSE' })
+}
+
+/** The entered API root includes its version prefix, if one is required. */
+export function normalizeOfficeAceBaseUrl(input: string): string {
+  const value = typeof input === 'string' ? input.trim() : ''
+  const url = value.length <= 2048 ? URL.parse(value) : null
+  if (!url || !/^https?:\/\/[^/@]+(?:\/|$)/i.test(value) ||
+    /[\\?#\s\u0000-\u001f\u007f]/.test(value) || url.username || url.password ||
+    (url.protocol === 'http:' && !/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname))) {
+    throw new OfficeAceError('请填写不含用户名、密码、查询参数或片段的 HTTPS API 根地址，只有本机回环地址可使用 HTTP', { code: 'INVALID_REQUEST' })
+  }
+  return url.href.replace(/\/+$/, '')
+}
+
+export function validateOfficeAceApiKey(input: string): string {
+  const key = typeof input === 'string' ? input.trim() : ''
+  if (!/^[\x21-\x7e]{1,8192}$/.test(key)) {
+    throw new OfficeAceError('请填写有效的果办 API Key，无需附加 Bearer 前缀', { code: 'INVALID_REQUEST' })
+  }
+  return key
+}
+
+// The subscription service assigns a gateway per account. Native credentials
+// must never be usable on the user-configurable OpenAI endpoint.
+export function nativeModelRoot(value: unknown) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (!/^(?:https:\/\/)?(?:(?:modelgw-[a-z0-9-]+\.)?officeace\.cn-southwest-2\.huaweicloud-agentarts\.com|api\.modelarts-maas\.com)(?:\/v2)?\/?$/i.test(raw)) {
+    throw new OfficeAceError('果办返回的模型服务地址不受支持，未发送模型授权信息', { code: 'INVALID_RESPONSE' })
+  }
+  return 'https://' + raw.toLowerCase().replace(/^https:\/\//, '').split('/')[0] + '/v2'
+}
+
+type ClientOptions = {
+  baseUrl: string
+  fetch?: typeof fetch
+  requestTimeoutMs?: number
+  streamTimeoutMs?: number
+  streamIdleTimeoutMs?: number
+  streamFinishTimeoutMs?: number
+} & ({ apiKey: string } | { appKey: string; appSecret: string })
+
+type ChatRequest = {
+  model: string
+  messages: readonly object[]
+  maxTokens?: number
+  temperature?: number
+  stop?: string | string[]
+  tools?: readonly object[]
+  reasoningEffort?: string
+  signal?: AbortSignal
+}
+
+type ChatEvent = {
+  text?: string
+  reasoning?: string
+  toolCalls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
+  usage?: TokenUsage
+  finish?: string
+  stepFinish?: string
+  done?: boolean
+  error?: string
+  errorCode?: string
+  errorType?: string
+}
+
+/** Classify the original facts locally, then return only fixed diagnostics. */
+function providerError(failure: ProviderFailure, status?: number) {
+  const http = status ? `（HTTP ${status}）` : ''
+  const error = (message: string, code: string, retryable = false) =>
+    new OfficeAceError(message + http, { status, code, retryable })
+  const facts = [failure.code, failure.type].map(value => value?.trim().toLowerCase())
+  if (status === 401 || status === 403 || facts.some(value => value && /^(authentication_error|unauthorized|invalid_api_key|permission_denied|forbidden)$/.test(value))) {
+    return error('果办授权无效或权限不足，请检查 API Key 和服务权限', 'INVALID_API_KEY')
+  }
+  if (providerFailureCode(failure) === CONTEXT_WINDOW_EXCEEDED_CODE) {
+    return error('果办模型的上下文长度超出限制', CONTEXT_WINDOW_EXCEEDED_CODE)
+  }
+  const quota = facts.some(value => value && /^(insufficient_quota|payment_required|billing_hard_limit_reached)$/.test(value))
+  const reason = accountSwitchReason({ ...failure, status, providerType: failure.type, providerCode: quota ? 'INSUFFICIENT_BALANCE' : undefined })
+  if (reason === 'insufficient' || reason === 'rate_limited') {
+    const denied = reason === 'insufficient' ? error('果办账号额度不足', 'INSUFFICIENT_QUOTA')
+      : error('果办账号请求频率过高', 'RATE_LIMITED', true)
+    denied.switchAccount = true
+    return denied
+  }
+  const transient = providerRetryCode(failure)
+  if (status === 429 || transient === 'RATE_LIMITED') return error('果办网关限流，请稍后重试', 'RATE_LIMITED', true)
+  if (status === 404) return error('果办接口或模型不存在，请检查 API 根地址和模型名称', 'INVALID_REQUEST')
+  if ((status ?? 0) >= 500 || transient === 'PROVIDER_ERROR') return error('果办服务暂时不可用', 'PROVIDER_ERROR', true)
+  return error('果办网关拒绝请求，请检查模型与参数', 'INVALID_REQUEST')
+}
+
+/** Bound both the entire operation and each pending read, including injected
+ * transports which do not implement AbortSignal or settle cancel(). */
+function operation(caller: AbortSignal | undefined, timeout: number) {
+  const controller = new AbortController()
+  const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
+  const timer = setTimeout(() => controller.abort(), timeout)
+  return {
+    signal,
+    async wait<T>(work: Promise<T>, idle?: number): Promise<T> {
+      let abort!: () => void
+      const stopped = new Promise<never>((_resolve, reject) => {
+        abort = () => reject(signal.reason)
+        if (signal.aborted) abort()
+        else signal.addEventListener('abort', abort, { once: true })
+      })
+      const limit = idle === undefined ? undefined : setTimeout(() => controller.abort(), idle)
+      try {
+        const value = await Promise.race([work, stopped])
+        signal.throwIfAborted()
+        return value
+      } finally {
+        clearTimeout(limit)
+        signal.removeEventListener('abort', abort)
+      }
+    },
+    failure(error: unknown) {
+      if (caller?.aborted) return new DOMException('已取消', 'AbortError')
+      if (controller.signal.aborted) return new OfficeAceError('等待果办网关响应超时', { code: 'REQUEST_FAILED', retryable: true })
+      if (error instanceof OfficeAceError) return error
+      if (error instanceof ResponseSizeError) return invalidResponse('果办网关响应超过大小限制')
+      return new OfficeAceError('无法连接果办网关或连接意外中断', { code: 'REQUEST_FAILED', retryable: true })
+    },
+    close() { clearTimeout(timer); controller.abort() },
+  }
+}
+
+function parseFrame(block: string): ChatEvent {
+  const lines = block.split(/\r\n|[\r\n]/)
+  const payload = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
+  const isError = lines.some(line => /^event:\s*error\s*$/.test(line))
+  if (!payload && !isError && lines.every(line => /^(?::|event:|id:|retry:|data:|$)/.test(line))) return {}
+  try {
+    return parseStreamEvent(payload || block.trim(), isError ? 'error' : '') as ChatEvent
+  } catch {
+    throw invalidResponse('果办对话流包含无效的数据帧')
+  }
+}
+
+function encodeChat(request: ChatRequest) {
+  let body: string
+  try {
+    body = JSON.stringify({
+      model: request.model, messages: request.messages, stream: true,
+      stream_options: { include_usage: true },
+      max_tokens: request.maxTokens, temperature: request.temperature, stop: request.stop,
+      tools: request.tools?.length ? request.tools : undefined,
+      reasoning_effort: request.reasoningEffort === 'off' ? 'none' : request.reasoningEffort,
+    })
+  } catch {
+    throw new OfficeAceError('果办对话请求无法转换为 JSON', { code: 'INVALID_REQUEST', status: 400 })
+  }
+  if (Buffer.byteLength(body) > MAX_CHAT_BYTES) throw new OfficeAceError('果办对话请求超过大小限制', { code: 'INVALID_REQUEST', status: 413 })
+  return body
+}
+
+/** User-supplied bearer gateway or an account-bound OfficeAce model service. */
+export class OfficeAceClient {
+  readonly #baseUrl: string
+  readonly #authorization: string
+  readonly #native: boolean
+  readonly #fetch: typeof fetch
+  readonly #requestTimeoutMs: number
+  readonly #streamTimeoutMs: number
+  readonly #streamIdleTimeoutMs: number
+  readonly #streamFinishTimeoutMs: number
+
+  constructor(options: ClientOptions) {
+    if ('apiKey' in options) {
+      this.#native = false
+      this.#baseUrl = normalizeOfficeAceBaseUrl(options.baseUrl)
+      this.#authorization = 'Bearer ' + validateOfficeAceApiKey(options.apiKey)
+    } else {
+      this.#native = true
+      this.#baseUrl = nativeModelRoot(options.baseUrl)
+      if (![options.appKey, options.appSecret].every(v => typeof v === 'string' && /^[\x21-\x7e]{1,8192}$/.test(v)) || options.appKey.includes(':')) {
+        throw invalidResponse('果办模型授权信息无效，请重新登录')
+      }
+      this.#authorization = 'Basic ' + Buffer.from(options.appKey + ':' + options.appSecret).toString('base64')
+    }
+    this.#fetch = options.fetch ?? globalThis.fetch
+    this.#requestTimeoutMs = options.requestTimeoutMs ?? 30_000
+    this.#streamTimeoutMs = options.streamTimeoutMs ?? 900_000
+    this.#streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? 300_000
+    this.#streamFinishTimeoutMs = options.streamFinishTimeoutMs ?? 1000
+  }
+
+  async #request(op: ReturnType<typeof operation>, body?: string) {
+    const chat = body !== undefined
+    const idle = chat ? this.#streamIdleTimeoutMs : undefined
+    // Huawei Cloud MaaS publishes the catalog outside its OpenAI chat prefix.
+    // Keep every custom endpoint on the exact API root the user authorized.
+    const root = !chat && this.#baseUrl === 'https://api.modelarts-maas.com/openai/v1'
+      ? 'https://api.modelarts-maas.com/v1' : this.#baseUrl
+    op.signal.throwIfAborted()
+    let attribution
+    try { attribution = attributionHeaders?.() } catch {
+      throw new OfficeAceError('Harness 的请求标识无效，请检查 DSH_USER_AGENT_SUFFIX', { code: 'INVALID_REQUEST' })
+    }
+    const response = await op.wait(this.#fetch(root + (chat ? '/chat/completions' : '/models'), {
+      method: chat ? 'POST' : 'GET',
+      headers: {
+        ...attribution,
+        Authorization: this.#authorization,
+        Accept: chat ? 'text/event-stream' : 'application/json',
+        ...(chat ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body, signal: op.signal, redirect: 'error', credentials: 'omit',
+    }).then(response => {
+      if (op.signal.aborted || response.redirected || response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => {})
+        throw invalidResponse('果办网关不允许重定向，请直接填写目标 API 根地址')
+      }
+      return response
+    }), idle)
+    if (!response.ok) {
+      if (this.#native && [401, 403].includes(response.status)) {
+        void response.body?.cancel().catch(() => {})
+        throw new OfficeAceError('果办模型授权无效或权限不足，请重新登录并检查订阅', { status: response.status, code: 'INVALID_API_KEY' })
+      }
+      let text = ''
+      try { text = await op.wait(readResponseText(response, 64 * 1024, op.signal), idle) }
+      catch { op.signal.throwIfAborted() }
+      throw providerError(readProviderFailure(text), response.status)
+    }
+    return response
+  }
+
+  async listModels(signal?: AbortSignal): Promise<Record<string, unknown>[]> {
+    const op = operation(signal, this.#requestTimeoutMs)
+    try {
+      const response = await this.#request(op)
+      const text = await readResponseText(response, MAX_CATALOG_BYTES, op.signal)
+      let catalog
+      try { catalog = JSON.parse(text) } catch { throw invalidResponse('果办模型目录不是有效的 JSON') }
+      const code = catalog?.error_code ?? catalog?.code
+      if (catalog?.error || catalog?.ok === false || catalog?.success === false ||
+        (code != null && !['0', '200', '', 'SUCCESS'].includes(String(code).toUpperCase()))) {
+        throw providerError(readProviderFailure(catalog))
+      }
+      const rows = catalog?.data ?? (this.#native ? catalog?.models : undefined)
+      if (!Array.isArray(rows) || !rows.every(model => model && typeof model === 'object' && !Array.isArray(model))) {
+        throw invalidResponse('果办网关未返回有效的模型目录')
+      }
+      return rows
+    } catch (error) {
+      throw op.failure(error)
+    } finally {
+      op.close()
+    }
+  }
+
+  async *streamChat(request: ChatRequest): AsyncGenerator<ChatEvent> {
+    const op = operation(request.signal, this.#streamTimeoutMs)
+    try {
+      op.signal.throwIfAborted()
+      const response = await this.#request(op, encodeChat(request))
+      if (!response.body) throw invalidResponse('果办网关未返回对话流')
+      yield* this.#readStream(op, response.body.getReader(), request.signal)
+    } catch (error) {
+      throw op.failure(error)
+    } finally {
+      op.close()
+    }
+    // Release the reader and all deadlines before the consumer stops pulling.
+    yield { done: true }
+  }
+
+  async *#readStream(op: ReturnType<typeof operation>, reader: ReadableStreamDefaultReader<Uint8Array>, caller?: AbortSignal): AsyncGenerator<ChatEvent> {
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    const frames = new SseDecoder()
+    let bytes = 0
+    let hasOutput = false
+    let finished = false
+    let drainUntil = Infinity
+    let eof = false
+    try {
+      while (!eof) {
+        op.signal.throwIfAborted()
+        const remaining = drainUntil - performance.now()
+        if (remaining <= 0) break
+        let item
+        try { item = await op.wait(reader.read(), Math.min(remaining, this.#streamIdleTimeoutMs)) }
+        catch (error) {
+          // Once finish_reason arrived a missing usage footer cannot justify a retry.
+          if (finished && !caller?.aborted) break
+          throw error
+        }
+        eof = item.done
+        bytes += item.value?.byteLength ?? 0
+        if (bytes > MAX_STREAM_BYTES) throw invalidResponse('果办对话流超过大小限制')
+        let blocks: string[]
+        try { blocks = frames.push(eof ? decoder.decode() : decoder.decode(item.value, { stream: true })) }
+        catch { throw invalidResponse('果办对话流编码无效或单帧过大') }
+        if (eof) {
+          const tail = frames.finish().trim()
+          if (tail) blocks.push(tail)
+        }
+        for (const block of blocks) {
+          op.signal.throwIfAborted()
+          const event = parseFrame(block)
+          if (event.error) throw providerError({ message: event.error, code: event.errorCode, type: event.errorType })
+          if (event.finish === 'error' || event.stepFinish === 'error') throw invalidResponse('果办网关报告对话失败')
+          if (event.text?.trim() || event.toolCalls?.some(call => typeof call?.function?.name === 'string' && call.function.name.trim())) hasOutput = true
+          if ((event.done || event.finish) && !hasOutput) throw invalidResponse('果办回复未包含正文或工具调用')
+          if (event.done) return
+          if (finished && (event.text || event.reasoning || event.toolCalls || event.finish || event.stepFinish)) {
+            throw invalidResponse('果办对话流完成后仍返回内容')
+          }
+          if (Object.keys(event).length) yield event
+          if (event.finish) {
+            finished = true
+            drainUntil = performance.now() + this.#streamFinishTimeoutMs
+          }
+        }
+      }
+      caller?.throwIfAborted()
+      if (!finished) throw new OfficeAceError('果办对话流意外结束，未收到完成信号', { code: 'REQUEST_FAILED', retryable: true })
+    } finally {
+      if (!eof) void reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  }
+}

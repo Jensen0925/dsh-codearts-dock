@@ -133,10 +133,13 @@ export function parseIdentity(securityToken) {
     const parsed = JSON.parse(raw.slice(start, end + 1))
     const user = parsed?.user ?? {}
     const domain = user.domain ?? {}
+    const accountName = domain.name ?? user.name
     return {
-      accountName: domain.name ?? user.name,
-      domainId: domain.id,
-      userId: user.id,
+      // A security token is untrusted input: a malformed JSON value must not
+      // leak a non-string into preferences or the persisted account store.
+      accountName: typeof accountName === 'string' ? accountName : undefined,
+      domainId: typeof domain.id === 'string' ? domain.id : undefined,
+      userId: typeof user.id === 'string' ? user.id : undefined,
       userType: typeof user.user_type === 'number' ? user.user_type : undefined,
     }
   } catch {

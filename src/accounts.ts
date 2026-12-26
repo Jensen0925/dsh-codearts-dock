@@ -229,7 +229,7 @@ function accountFrom(raw): StoredAccount | null {
     ...(identityKey ? { identityKey } : {}),
     ...(label ? { label } : {}),
     ...(accountName ? { accountName } : {}),
-    ...(typeof raw.addedAt === 'number' ? { addedAt: raw.addedAt } : {}),
+    ...(typeof raw.addedAt === 'number' && Number.isFinite(raw.addedAt) ? { addedAt: raw.addedAt } : {}),
   }
 }
 
@@ -592,7 +592,8 @@ async function renameAccountUnlocked(id, label) {
  */
 async function rememberAccountNameUnlocked(id, accountName, expected?: AccountCredentialSnapshot, owner: AccountTaskOwner = {}) {
   owner.signal?.throwIfAborted()
-  if (!accountName || owner.shouldContinue && !owner.shouldContinue()) return false
+  if (typeof accountName !== 'string' || !accountName.trim() || owner.shouldContinue && !owner.shouldContinue()) return false
+  accountName = accountName.trim()
   const store = readStore()
   const account = store.accounts.find((entry) => entry.id === id)
   if (!account || !matchesCredentialSnapshot(account, expected)) return false

@@ -263,8 +263,12 @@ export async function discoverModels(client, options: { signal?: AbortSignal } =
         const defaultStrength = normalizeEffort(variant?.default_strength)
         // An absent entry or an explicit [] can withdraw levels. A malformed
         // entry cannot, but valid entries for other models still take effect.
+        // A partially invalid array is malformed too: dropping only its bad
+        // entries would silently withdraw the valid levels it happened to keep.
+        const invalidStrength = Array.isArray(variant?.strengths)
+          && variant.strengths.some((level) => normalizeEffort(level) === undefined)
         if (Object.hasOwn(variants, model.model_id)
-          && (!Array.isArray(variant?.strengths) || (variant.strengths.length && !strengths.length))) {
+          && (!Array.isArray(variant?.strengths) || invalidStrength)) {
           invalidVariants.add(model.model_id)
         }
         // A matching service ID does not establish an enterprise deployment's
@@ -325,7 +329,7 @@ export type CatalogDiffModel = {
   id: string
   name?: string
   ratio?: string
-  context?: number
+  context?: number | null
   maxOutput?: number
   supportsImages?: boolean
   strengths?: readonly string[]
@@ -344,7 +348,7 @@ export type CatalogChanges = {
 function comparableModel(model: CatalogDiffModel): Record<string, CatalogDiffValue> {
   const ratio = typeof model.ratio === 'string' ? model.ratio.trim() : ''
   const match = /^(\d+(?:\.\d+)?)\s*[x×]$/i.exec(ratio)
-  const positive = (value: number | undefined) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+  const positive = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
   return {
     name: model.name || model.id,
     ratio: match ? `${Number(match[1])}x` : ratio || null,

@@ -1,6 +1,6 @@
 // @ts-nocheck
 /**
- * The 码道 LLM adapter.
+ * Shared LLM adapter for CodeArts and OpenAI-compatible OfficeAce gateways.
  *
  * This is a native `LlmAdapter`, not a local HTTP bridge. The Host registers
  * it against a provider route and calls `stream()` directly, which removes a
@@ -39,7 +39,7 @@ function withOwner(signal, owner) {
 }
 
 /** The combined signal retains the first reason even if both sources have since aborted. */
-function interruption(signal, owner) {
+function interruption(signal, owner, channel) {
   if (!signal?.aborted) return
   if (owner?.aborted && signal.reason === owner.reason) {
     return { kind: 'error', failure: { message: '码道驿站已卸载或重载，请确认插件启用后继续', code: 'PLUGIN_UNLOADED' } }
@@ -48,7 +48,7 @@ function interruption(signal, owner) {
   const reason = signal.reason
   if (reason?.name === 'TimeoutError' ||
       (reason?.name === 'TimeoutReason' && typeof reason.code === 'string' && Number.isFinite(reason.timeoutMs))) {
-    return { kind: 'error', failure: { message: '宿主等待码道回复超时', code: 'TIMEOUT' } }
+    return { kind: 'error', failure: { message: `宿主等待${channel}回复超时`, code: 'TIMEOUT' } }
   }
   return { kind: 'aborted', failure: { message: '已取消', code: 'ABORTED' } }
 }
@@ -71,7 +71,7 @@ function parseToolArguments(value) {
 }
 
 /** Stop this waiter without cancelling shared credential or attachment work. */
-function waitWithSignal(work, signal) {
+export function waitWithSignal(work, signal) {
   if (!signal) return work
   let onAbort
   const cancelled = new Promise((_resolve, reject) => {
@@ -82,7 +82,7 @@ function waitWithSignal(work, signal) {
   return Promise.race([work, cancelled]).finally(() => signal.removeEventListener('abort', onAbort))
 }
 
-async function* cancellableEvents(events, signal) {
+export async function* cancellableEvents(events, signal) {
   const iterator = events[Symbol.asyncIterator]()
   let complete = false
   try {
@@ -180,7 +180,7 @@ const HOST_EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max']
  * @returns {any} an `LlmAdapter`-compatible instance.
  */
 export function createCodeArtsAdapter(deps) {
-  return new CodeArtsAdapter(deps)
+  return new GatewayAdapter(deps)
 }
 
 /** Credential switches can create several clients for the same gateway session. */
@@ -231,7 +231,10 @@ function acquireBusySession(client, ownerSignal, sessions = sessionHeartbeats) {
  * those methods: `this.adapters.get(...)?.adapter.imageRequestPricing is not a
  * function`.
  */
-class CodeArtsAdapter extends LlmAdapter {
+export class GatewayAdapter extends LlmAdapter {
+  providerId: string
+  providerName: string
+  channel: string
   /**
    * @param {AdapterDeps} deps adapter dependencies.
    */
@@ -240,12 +243,15 @@ class CodeArtsAdapter extends LlmAdapter {
     // constructor may not touch `this` before it runs.
     super()
     this.deps = deps
+    this.providerId = deps.identity?.id ?? PROVIDER_ID
+    this.providerName = deps.identity?.name ?? PROVIDER_NAME
+    this.channel = deps.identity?.channel ?? '码道'
     this.clientBinding = null
   }
 
   /** Human-readable route metadata. */
   providerInfo(provider) {
-    return { id: provider, name: PROVIDER_NAME }
+    return { id: provider, name: this.providerName }
   }
 
   /**
@@ -284,7 +290,7 @@ class CodeArtsAdapter extends LlmAdapter {
 
   /** The catalog this route advertises. */
   async listModels(provider) {
-    if (provider !== PROVIDER_ID) return []
+    if (provider !== this.providerId) return []
     // The SELECTION, not the raw roster: a model the user unticked must leave
     // the picker, and one they ticked must appear even if the upstream added it
     // after the last refresh.
@@ -298,8 +304,8 @@ class CodeArtsAdapter extends LlmAdapter {
 
   /** Resolve one model's exact metadata. */
   async resolveModel(provider, modelId) {
-    if (provider !== PROVIDER_ID) {
-      throw new GatewayError(`码道适配器不服务于 provider "${provider}"`)
+    if (provider !== this.providerId) {
+      throw new GatewayError(`${this.channel}适配器不服务于 provider "${provider}"`)
     }
     const canonicalId = this.#canonicalId(modelId)
     const model = this.#effective(this.deps.catalog.find(canonicalId))
@@ -344,20 +350,25 @@ class CodeArtsAdapter extends LlmAdapter {
     const caller = options.signal
     const owner = this.deps.signal
     options = { ...options, signal: withOwner(caller, owner) }
-    const stopped = interruption(options.signal, owner)
+    // After a hot reload the old generation's owner signal is aborted while
+    // its dispatched stream keeps the shared chat lifetime. Route the retry
+    // loop through the same lifetime signal #streamAttempt adopts.
+    const lifetimeOwner = this.deps.chats?.controller.signal ?? owner
+    const liveSignal = this.deps.chats ? withOwner(caller, lifetimeOwner) : options.signal
+    const stopped = interruption(options.signal, owner, this.channel)
     if (stopped) { yield this.#finish(stopped, 'before_output'); return }
-    if (options.provider !== PROVIDER_ID) {
-      throw new GatewayError(`码道驿站适配器不服务于 provider "${options.provider}"`)
+    if (options.provider !== this.providerId) {
+      throw new GatewayError(`${this.channel}适配器不服务于 provider "${options.provider}"`)
     }
     assertHostContext(this.#effective(this.deps.catalog.find(this.#canonicalId(options.model))))
-    const binding = this.deps.accountPool?.bind(options.signal)
+    const binding = this.deps.accountPool?.bind(liveSignal, options.model)
     let resolved
     try {
       options.signal?.throwIfAborted()
       resolved = await waitWithSignal(binding ? binding.resolve() : this.deps.credentials.resolve(), options.signal)
       options.signal?.throwIfAborted()
     } catch (error) {
-      const reason = interruption(options.signal, owner)
+      const reason = interruption(options.signal, owner, this.channel)
       if (reason) { yield this.#finish(reason, 'credentials'); return }
       this.#reportError(error, 'credentials')
       // Credential resolution has always rejected stream acquisition directly.
@@ -387,15 +398,15 @@ class CodeArtsAdapter extends LlmAdapter {
       if (!finishChunk) return
       const phase = hasOutput ? 'partial' : 'before_output'
       if (!failure || finishChunk.reason?.kind !== 'error') { yield this.#finish(finishChunk.reason, phase); return }
-      if (!emitted && !options.signal?.aborted) {
+      if (!emitted && !liveSignal?.aborted) {
         let next
-        try { next = await waitWithSignal(Promise.resolve(binding?.next(failure)), options.signal) } catch {
+        try { next = await waitWithSignal(Promise.resolve(binding?.next(failure)), liveSignal) } catch {
           // A failed backup credential exchange retains the original provider error.
         }
-        const reason = interruption(options.signal, owner)
+        const reason = interruption(liveSignal, lifetimeOwner, this.channel)
         if (reason) { yield this.#finish(reason, 'credentials'); return }
-        if (next) { resolved = next; continue }
-      } else if (!options.signal?.aborted) binding?.recordFailure(failure)
+        if (next) { options = { ...options, signal: liveSignal }; resolved = next; continue }
+      } else if (!liveSignal?.aborted) binding?.recordFailure?.(failure)
       // Keep usage attributed to its account, but usage alone is not reply
       // content and must not block the Host's independent retry policy.
       const detail = finishChunk.reason.failure
@@ -473,7 +484,7 @@ class CodeArtsAdapter extends LlmAdapter {
       if (model && reasoningEffort != null && !reasoning?.efforts.some(effort => effort.id === reasoningEffort)) {
         throw new GatewayError('当前模型不支持所选的推理强度，请重新选择', { status: 422, code: 'INVALID_REQUEST' })
       }
-      const target = this.imageRequestTarget(PROVIDER_ID, modelId, { width: 0, height: 0, bytes: 0 })
+      const target = this.imageRequestTarget(this.providerId, modelId, { width: 0, height: 0, bytes: 0 })
       const legacyImageTarget = Object.hasOwn(target, 'maxBytes')
       const messages = await toGatewayMessages(options, attachments, legacyImageTarget)
       options.signal?.throwIfAborted()
@@ -510,7 +521,7 @@ class CodeArtsAdapter extends LlmAdapter {
 
       // The heartbeat only optimises the gateway's session quota; it must not
       // hold a model request behind a slow or unreachable heartbeat endpoint.
-      releaseSession = acquireBusySession(client, this.deps.chats?.controller.signal ?? owner, this.deps.chats?.heartbeats)
+      if (typeof client.heartbeat === 'function') releaseSession = acquireBusySession(client, this.deps.chats?.controller.signal ?? owner, this.deps.chats?.heartbeats)
 
       // Injected transports have no separate gateway negotiation phase.
       if (!(client instanceof MadaoClient)) request.onDispatch()
@@ -519,7 +530,7 @@ class CodeArtsAdapter extends LlmAdapter {
 
         const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
         completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
-        if (completionBytes > MAX_COMPLETION_BYTES) throw new GatewayError('码道回复超过总大小限制', { code: 'INVALID_RESPONSE' })
+        if (completionBytes > MAX_COMPLETION_BYTES) throw new GatewayError(`${this.channel}回复超过总大小限制`, { code: 'INVALID_RESPONSE' })
 
         for (const type of ['reasoning', 'text']) {
           const text = event[type]
@@ -543,10 +554,10 @@ class CodeArtsAdapter extends LlmAdapter {
             options.signal?.throwIfAborted()
             if (!delta || typeof delta !== 'object' || Array.isArray(delta) ||
               (delta.index !== undefined && (!Number.isSafeInteger(delta.index) || delta.index < 0))) {
-              throw new GatewayError('码道返回了无效的工具调用索引', { code: 'INVALID_RESPONSE' })
+              throw new GatewayError(`${this.channel}返回了无效的工具调用索引`, { code: 'INVALID_RESPONSE' })
             }
             if (delta.id != null && delta.id !== '' && (typeof delta.id !== 'string' || delta.id.trim() === '')) {
-              throw new GatewayError('码道返回了无效的工具调用标识', { code: 'INVALID_RESPONSE' })
+              throw new GatewayError(`${this.channel}返回了无效的工具调用标识`, { code: 'INVALID_RESPONSE' })
             }
             let callIndex = delta.index
             if (callIndex === undefined && delta.id) {
@@ -558,16 +569,16 @@ class CodeArtsAdapter extends LlmAdapter {
             }
             if (callIndex === undefined) {
               if (event.toolCalls.length !== 1 || seenToolCalls.size > 1) {
-                throw new GatewayError('码道工具调用分片缺少可关联的索引或标识', { code: 'INVALID_RESPONSE' })
+                throw new GatewayError(`${this.channel}工具调用分片缺少可关联的索引或标识`, { code: 'INVALID_RESPONSE' })
               }
               callIndex = seenToolCalls.size === 1 ? seenToolCalls.values().next().value : 0
             }
-            if (!seenToolCalls.has(callIndex) && seenToolCalls.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
+            if (!seenToolCalls.has(callIndex) && seenToolCalls.size >= MAX_TOOL_CALLS) throw new GatewayError(`${this.channel}回复的工具调用数量超过限制`, { code: 'INVALID_RESPONSE' })
             seenToolCalls.add(callIndex)
             const previousId = toolIds.get(callIndex)
-            if (delta.id && previousId && previousId !== delta.id) throw new GatewayError('码道工具调用索引对应了多个标识', { code: 'INVALID_RESPONSE' })
+            if (delta.id && previousId && previousId !== delta.id) throw new GatewayError(`${this.channel}工具调用索引对应了多个标识`, { code: 'INVALID_RESPONSE' })
             const id = delta.id || previousId || `tool-${callIndex}`
-            if (toolIndexes.has(id) && toolIndexes.get(id) !== callIndex) throw new GatewayError('码道工具调用标识对应了多个索引', { code: 'INVALID_RESPONSE' })
+            if (toolIndexes.has(id) && toolIndexes.get(id) !== callIndex) throw new GatewayError(`${this.channel}工具调用标识对应了多个索引`, { code: 'INVALID_RESPONSE' })
             if (delta.id) {
               if (!previousId && toolIndexes.get(`tool-${callIndex}`) === callIndex) toolIndexes.delete(`tool-${callIndex}`)
               toolIds.set(callIndex, delta.id)
@@ -576,11 +587,11 @@ class CodeArtsAdapter extends LlmAdapter {
 
             const fn = delta.function
             if (fn !== undefined && (!fn || typeof fn !== 'object' || Array.isArray(fn))) {
-              throw new GatewayError('码道工具调用函数数据无效', { code: 'INVALID_RESPONSE' })
+              throw new GatewayError(`${this.channel}工具调用函数数据无效`, { code: 'INVALID_RESPONSE' })
             }
             if (fn && (Object.hasOwn(fn, 'name') && typeof fn.name !== 'string' ||
               Object.hasOwn(fn, 'arguments') && typeof fn.arguments !== 'string')) {
-              throw new GatewayError('码道工具调用名称或参数增量无效', { code: 'INVALID_RESPONSE' })
+              throw new GatewayError(`${this.channel}工具调用名称或参数增量无效`, { code: 'INVALID_RESPONSE' })
             }
 
             const nameDelta = fn?.name ?? ''
@@ -591,7 +602,7 @@ class CodeArtsAdapter extends LlmAdapter {
             if (!nameDelta && !argumentsDelta) continue
             let blockIndex = toolBlocks.get(callIndex)
             if (blockIndex === undefined) {
-              if (toolBlocks.size >= MAX_TOOL_CALLS) throw new GatewayError('码道回复的工具调用数量超过限制', { code: 'INVALID_RESPONSE' })
+              if (toolBlocks.size >= MAX_TOOL_CALLS) throw new GatewayError(`${this.channel}回复的工具调用数量超过限制`, { code: 'INVALID_RESPONSE' })
               blockIndex = nextIndex++
               toolBlocks.set(callIndex, blockIndex)
               yield* closeContent()
@@ -636,7 +647,7 @@ class CodeArtsAdapter extends LlmAdapter {
         // discard the token counts, so the reason is recorded and the finish
         // chunk is emitted once the stream is actually over.
         if (event.finish) {
-          pendingFinish = mapFinishReason(event.finish, sawToolCall)
+          pendingFinish = mapFinishReason(event.finish, sawToolCall, this.channel)
         }
 
         if (event.done) break
@@ -649,10 +660,10 @@ class CodeArtsAdapter extends LlmAdapter {
           const name = toolNames.get(callIndex)
           const args = toolArgs.get(callIndex)
           if (typeof name !== 'string' || name.trim() === '' || typeof args !== 'string' || args === '') {
-            throw new GatewayError('码道工具调用缺少完整名称或参数', { code: 'INVALID_RESPONSE' })
+            throw new GatewayError(`${this.channel}工具调用缺少完整名称或参数`, { code: 'INVALID_RESPONSE' })
           }
           if (parseToolArguments(args) === undefined) {
-            throw new GatewayError('码道工具调用参数必须是完整的 JSON 对象', { code: 'INVALID_RESPONSE' })
+            throw new GatewayError(`${this.channel}工具调用参数必须是完整的 JSON 对象`, { code: 'INVALID_RESPONSE' })
           }
         }
       }
@@ -665,7 +676,7 @@ class CodeArtsAdapter extends LlmAdapter {
         !sawToolCall &&
         (pendingFinish === undefined || pendingFinish.kind === 'stop')
       ) {
-        throw new GatewayError('码道回复仅包含思考，未收到正文或工具调用', { code: 'INVALID_RESPONSE' })
+        throw new GatewayError(`${this.channel}回复仅包含思考，未收到正文或工具调用`, { code: 'INVALID_RESPONSE' })
       }
 
       // Settle: close open blocks, then finish with whatever reason arrived.
@@ -676,10 +687,10 @@ class CodeArtsAdapter extends LlmAdapter {
         reason: pendingFinish ?? (sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }),
       }
     } catch (error) {
-      const reason = interruption(options.signal, owner)
+      const reason = interruption(options.signal, owner, this.channel)
       if (!reason) onFailure(error)
       yield* closeAll()
-      yield { type: 'finish', reason: reason ?? { kind: 'error', failure: describeFailure(error) } }
+      yield { type: 'finish', reason: reason ?? { kind: 'error', failure: describeFailure(error, this.channel) } }
     } finally {
       detachPreparation?.()
       // Releasing the concurrency slot matters even on failure: the gateway
@@ -707,6 +718,8 @@ class CodeArtsAdapter extends LlmAdapter {
 
   /** Build (or reuse) the gateway client for the current credential. */
   async #client(resolved) {
+    // A provider can bind its own transport directly, without a CodeArts session.
+    if (resolved.client) return resolved.client
     const key = { ...resolved.key }
     const gateway = this.deps.gateway?.()
     const previous = this.clientBinding
@@ -980,15 +993,15 @@ function toGatewayTool(tool) {
  * @param {boolean} sawToolCall whether any tool call was streamed.
  * @returns {any} Host finish reason.
  */
-function mapFinishReason(finish, sawToolCall) {
+function mapFinishReason(finish, sawToolCall, channel) {
   switch (finish) {
     case 'tool_calls':
     case 'tool-calls':
     case 'function_call':
-      if (!sawToolCall) throw new GatewayError('码道声明了工具调用完成，但未返回工具调用', { code: 'INVALID_RESPONSE' })
+      if (!sawToolCall) throw new GatewayError(`${channel}声明了工具调用完成，但未返回工具调用`, { code: 'INVALID_RESPONSE' })
       return { kind: 'tool-calls' }
     case 'error':
-      throw new GatewayError('码道上游报告对话失败', { code: 'INVALID_RESPONSE' })
+      throw new GatewayError(`${channel}上游报告对话失败`, { code: 'INVALID_RESPONSE' })
     case 'length':
     case 'max-tokens':
     case 'max_tokens':
@@ -1009,7 +1022,7 @@ function mapFinishReason(finish, sawToolCall) {
  * @param {any} error the thrown error.
  * @returns {{message: string, code: string, status?: number, providerCode?: string, providerType?: string}} Host failure facts.
  */
-function describeFailure(error) {
+function describeFailure(error, channel) {
   if (error instanceof GatewayError) {
     const dedicated = error.code === CONTEXT_WINDOW_EXCEEDED_CODE || (error.providerCode === undefined &&
       ['INVALID_MODEL_CONTEXT', 'INVALID_RESPONSE', 'ACCOUNT_POOL_EMPTY', 'ACCOUNT_POOL_UNAVAILABLE'].includes(error.code))
@@ -1032,7 +1045,7 @@ function describeFailure(error) {
     }
   }
   if (error?.name === 'AbortError') {
-    return { message: '码道请求意外中断，请重试', code: 'REQUEST_FAILED' }
+    return { message: `${channel}请求意外中断，请重试`, code: 'REQUEST_FAILED' }
   }
   return { message: error?.message ?? String(error), code: 'REQUEST_FAILED' }
 }

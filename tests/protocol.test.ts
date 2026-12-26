@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { createECDH, createHash, createHmac } from 'node:crypto'
-import { canonicalUri, formatSdkDate, signRequest } from '../src/protocol/sign.ts'
+import { canonicalQueryString, canonicalUri, formatSdkDate, signRequest } from '../src/protocol/sign.ts'
 import { deriveSessionKey, deriveRequestEnvelope, openChunk } from '../src/protocol/crypto.ts'
 import { parseStreamEvent, splitSseEvents } from '../src/protocol/sse.ts'
 import { MadaoClient, GatewayError } from '../src/gateway.ts'
@@ -17,7 +17,7 @@ const check = (name: string, fn: () => void | Promise<void>) => test(name, fn)
 type ParsedEvent = {
   text?: string;
   reasoning?: string;
-  toolCalls?: Array<{ id?: string }>;
+  toolCalls?: Array<{ id?: string; index?: number }>;
   finish?: string;
   stepFinish?: string;
   usage?: TokenUsage;
@@ -38,6 +38,19 @@ check('canonical URI adds a trailing slash', () => {
 
 check('canonical URI percent-encodes per segment, not the separators', () => {
   assert.equal(canonicalUri('/a b/c d'), '/a%20b/c%20d/')
+  assert.equal(canonicalUri('/a%20b/c%20d'), '/a%20b/c%20d/', 'already encoded input is not double encoded')
+  assert.equal(canonicalUri("/a'b/c(d)"), '/a%27b/c%28d%29/')
+})
+
+check('canonical query string sorts and URI-encodes names and values', () => {
+  assert.equal(canonicalQueryString('?b=2&a=1'), 'a=1&b=2')
+  assert.equal(canonicalQueryString('?filter=a?b&order=asc'), 'filter=a%3Fb&order=asc')
+  assert.equal(canonicalQueryString('?a=1%202&a=0'), 'a=0&a=1%202')
+  assert.equal(canonicalQueryString("?q=!'()*"), 'q=%21%27%28%29%2A')
+  const credentials = { ak: 'AKID', sk: 'SECRET', securityToken: 'TOKEN' }
+  const first = signRequest({ method: 'GET', url: new URL('https://example.test/p?b=2&a=1'), contentType: null, credentials, sdkDate: '20260101T000000Z' })
+  const second = signRequest({ method: 'GET', url: new URL('https://example.test/p?a=1&b=2'), contentType: null, credentials, sdkDate: '20260101T000000Z' })
+  assert.equal(first.Authorization, second.Authorization)
 })
 
 check('SDK date is UTC second precision', () => {
@@ -307,6 +320,11 @@ check('reasoning and tool calls survive parsing', () => {
   assert.ok(toolCall.toolCalls, 'tool-call deltas are exposed');
   assert.equal(toolCall.toolCalls.length, 1)
   assert.equal(toolCall.toolCalls[0].id, 'c1')
+})
+
+check('complete messages fill only unused tool-call indexes', () => {
+  const parsed = parse('{"choices":[{"message":{"tool_calls":[{"index":1,"id":"one","function":{"name":"f","arguments":"{}"}},{"id":"two","function":{"name":"g","arguments":"{}"}}]}}]}')
+  assert.deepEqual(parsed.toolCalls?.map(call => call.index), [1, 0])
 })
 
 check('[DONE] is recognised as the terminal sentinel', () => {

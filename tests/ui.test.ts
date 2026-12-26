@@ -1,20 +1,21 @@
 /** Offline interactions for the actual client components; no browser, network, or credentials. */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 type TestNode = { type: any; props: Record<string, any> }
+type RequestOptions = { method?: string; body?: string; signal?: AbortSignal; mode?: string; redirect?: string; credentials?: string }
 type PendingRequest = {
   path: string
-  options: { method?: string; body?: string; signal?: AbortSignal }
+  options: RequestOptions
   resolve(body: unknown): void
   reject(reason?: unknown): void
 }
 type Write = { path: string; body: any }
-type PostedRequest = { path: string; options: { method?: string; body?: string; signal?: AbortSignal } }
+type PostedRequest = { path: string; options: RequestOptions }
 type Download = { name: string; blob: Blob | undefined }
 function latest<T>(items: T[]): T {
   const item = items.at(-1)
@@ -29,7 +30,14 @@ const initialModels = {
   ],
 }
 
-function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?: any; localStorage?: Pick<Storage, 'getItem' | 'setItem'> } = {}) {
+function harness(surface = 'settings', rootProps = {}, host: {
+  modelDirectories?: any
+  localStorage?: Pick<Storage, 'getItem' | 'setItem'>
+  get?: (name: string) => any
+  sections?: () => unknown[]
+  panels?: () => unknown[]
+  baseURI?: string
+} = {}) {
   const postResponses = new Map<string, unknown>()
   const confirmations: string[] = []
   const controls = { confirmAnswer: true, now: Date.now(), popupBlocked: false, hostProtocol: 'http:', hostName: 'localhost' }
@@ -110,6 +118,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
       static revokeObjectURL(url) { blobs.delete(url) }
     },
     document: {
+      baseURI: host.baseURI,
       documentElement: { lang: 'zh-CN' }, body: { appendChild() {} },
       addEventListener() {}, removeEventListener() {},
       createElement: (tag: string) => {
@@ -124,7 +133,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
     },
     navigator: { language: 'zh-CN', clipboard: { writeText: async (text) => copied.push(text) } },
     setInterval: (fn, delay) => { intervals.push(fn); intervalDelays.push(delay); return intervals.length }, clearInterval(id) { clearedIntervals.push(id) },
-    fetch: async (url: string, options: { method?: string; body?: string; signal?: AbortSignal } = {}) => {
+    fetch: async (url: string, options: RequestOptions = {}) => {
       const path = url.replace('/plugins/dsh-codearts-dock', '')
       if (options.method === 'POST') {
         const body = JSON.parse(options.body ?? '{}')
@@ -132,6 +141,7 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
         posted.push({ path, options })
         const reply = postResponses.get(path)
         const result = await (typeof reply === 'function' ? reply(body) : reply ?? { ok: true, enabled: 1 })
+        if (result instanceof Response) return result
         return { ok: true, text: async () => JSON.stringify(result) }
       }
       return new Promise((resolve, reject) => {
@@ -160,15 +170,22 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
       exposed.module = module
       const ctx = {
         effect() {},
+        get: host.get,
         modelDirectories: host.modelDirectories,
         inject: (dependencies, callback) => {
           assert.deepEqual(Array.from(dependencies), ['modelDirectories'])
           return callback(ctx)
         },
         slots: {
-          inject: (_, fn) => fn(),
+          entries: name => name === 'settings.section' ? host.sections?.() ?? [] : name === 'main' ? host.panels?.() ?? [] : [],
+          inject: (name, fn) => name === 'settings.models.provider-card' && surface !== 'provider-card' ? undefined : fn(),
           register: (seat, component) => {
             if (seat.name === 'settings.section') SettingsPage = component
+            if (seat.name === 'settings.models.provider-card') {
+              assert.equal(seat.key, 'dsh-codearts-dock')
+              assert.equal(exposed.providerCard, undefined, 'only one card per settings namespace')
+              exposed.providerCard = component
+            }
             if (seat.name === 'conversation.input.right') { ComposerChip = component; composerSeat = seat }
             return () => {}
           },
@@ -199,7 +216,8 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
       const result = { ...element, props: { ...element.props, children: element.props.children.map((child, i) => resolve(child, `${path}/${child?.props?.key ?? i}`)) } }
       return result
     }
-    const component = surface === 'settings' ? SettingsPage : surface === 'model-label' ? exposed.module.__modelPromoLabel : ComposerChip
+    const component = surface === 'settings' ? SettingsPage : surface === 'provider-card' ? exposed.providerCard
+      : surface === 'model-label' ? exposed.module.__modelPromoLabel : ComposerChip
     if (renderComposerAlongsideSettings) {
       const settingsTree = resolve(React.createElement(SettingsPage, rootProps), 'root')
       const composerTree = resolve(React.createElement(ComposerChip, rootProps), 'composer-root')
@@ -238,13 +256,15 @@ function harness(surface = 'settings', rootProps = {}, host: { modelDirectories?
     await new Promise(setImmediate)
     render()
   }
+  exposed.showSettings = () => { surface = 'settings'; return render() }
   render()
   const unmount = () => { for (const instance of instances.values()) instance.hooks.forEach((hook) => hook?.cleanup?.()); instances.clear() }
   const mountComposer = () => { renderComposerAlongsideSettings = true; return render() }
   const dispatchStorage = (key: string | null) => {
     for (const listener of windowListeners.get('storage') ?? []) listener({ key, storageArea: host.localStorage })
   }
-  return { render, mountComposer, dispatchStorage, findAll, one, text, settle, fail, pending, writes, posted, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
+  const focus = () => { for (const listener of windowListeners.get('focus') ?? []) listener({}) }
+  return { render, mountComposer, dispatchStorage, focus, findAll, one, text, settle, fail, pending, writes, posted, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
 }
 
 async function flushSettings(instance, responses) {
@@ -258,6 +278,1217 @@ async function flushSettings(instance, responses) {
   assert.equal(instance.pending.length, 0)
   instance.render()
 }
+
+const officeEmpty = { ok: true, hostAvailable: false, activeId: null, accounts: [], models: [], autoSwitch: false }
+const officeModel = { id: 'reasoner', name: 'Reasoner', context: 131072, compatible: true, enabled: true, supportsImages: false }
+const officeGateway = { id: 'api-1', kind: 'gateway', label: 'A', baseUrl: 'https://gateway.example.test/v1', modelCount: 1, updatedAt: 1 }
+const officeReady = { ...officeEmpty, activeId: officeGateway.id, accounts: [officeGateway], models: [officeModel] }
+
+const officeHost = { ...officeGateway, id: 'officeace', kind: 'host', label: 'Harness · OfficeAce', baseUrl: '' }
+const officeLinked = { ...officeReady, hostAvailable: true, activeId: officeHost.id, accounts: [officeHost] }
+const officeNative = { ...officeGateway, id: 'native-1', kind: 'native', label: '果办 A', baseUrl: '' }
+const officeSignedIn = { ...officeReady, activeId: officeNative.id, accounts: [officeNative] }
+const officeLogin = {
+  ok: true, opened: false, sessionId: 'office-session',
+  loginUrl: 'https://auth.huaweicloud.com/authui/login.html?service=' +
+    encodeURIComponent('https://auth.huaweicloud.com/authui/v1/oauth2/authorize?state=PRIVATE'),
+}
+
+function openOfficeSettings(host: Parameters<typeof harness>[2] = {}) {
+  const app = harness('settings', {}, host)
+  const panel = () => app.one(node => node.props.role === 'tabpanel' && !node.props.hidden)
+  const tab = (id: string) => app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-' + id))
+  const go = (id: string) => {
+    tab(id).props.onClick()
+    app.render()
+    assert.equal(tab(id).props['aria-selected'], true)
+    assert.equal(panel().props.id, tab(id).props['aria-controls'])
+    assert.equal(panel().props['aria-labelledby'], tab(id).props.id)
+  }
+  const button = (text: string) => app.one(node => node.type === 'button' && app.text(node) === text,
+    ['码道 CodeArts', '果办 OfficeAce'].includes(text) || !app.findAll(node => node.props.role === 'tabpanel').length ? undefined : panel())
+  const input = (label: string) => app.one(node => node.type === 'input' && node.props['aria-label'] === label, panel())
+  const click = async (text: string) => {
+    const node = button(text)
+    assert.ok(!node.props.disabled, text)
+    await node.props.onClick()
+    app.render()
+  }
+  const field = (label: string, value: string) => {
+    input(label).props.onChange({ target: { value } })
+    app.render()
+  }
+  const submit = async () => {
+    await app.one(node => node.type === 'form' && node.props.className !== 'dcad-row', panel()).props.onSubmit({ preventDefault() {} })
+    app.render()
+  }
+  assert.equal(app.pending.some(request => request.path.startsWith('/officeace/')), false)
+  button('果办 OfficeAce').props.onClick()
+  app.render()
+  assert.ok(app.pending.filter(request => !request.path.startsWith('/officeace/')).every(request => request.options.signal?.aborted))
+  assert.equal(button('果办 OfficeAce').props['aria-pressed'], true)
+  return { ...app, button, input, click, field, submit, go, tab, panel }
+}
+
+test('OfficeAce and CodeArts keep the same accessible tab selected when switching providers', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeReady)
+  const tabs = app.findAll(node => node.props.role === 'tab')
+  assert.deepEqual(tabs.map(app.text), ['账号1', '模型1', '活动记录', '诊断'])
+  assert.deepEqual(tabs.map(node => node.props.tabIndex), [0, -1, -1, -1])
+  assert.equal(app.findAll(node => node.props.role === 'tabpanel').length, 4)
+  assert.equal(app.panel().props.id, app.tab('account').props['aria-controls'])
+  assert.match(app.text(app.panel()), /编辑账号/)
+  assert.doesNotMatch(app.text(app.panel()), /Reasoner|测试模型/)
+  const preventDefault = vi.fn()
+  app.tab('account').props.onKeyDown({ key: 'ArrowRight', preventDefault })
+  app.render()
+  assert.equal(preventDefault.mock.calls.length, 1)
+  assert.equal(app.tab('models').props.tabIndex, 0)
+  assert.match(app.text(app.panel()), /Reasoner/)
+  assert.doesNotMatch(app.text(app.panel()), /编辑账号|登录果办/)
+  assert.equal(app.pending.some(req => req.path === '/officeace/activities'), false)
+  await app.click('码道 CodeArts')
+  assert.equal(app.tab('models').props['aria-selected'], true)
+  app.go('activity')
+  assert.equal(latest(app.pending).path, '/activities')
+  await app.click('果办 OfficeAce')
+  assert.ok(app.pending.filter(req => !req.path.startsWith('/officeace/')).every(req => req.options.signal?.aborted))
+  await app.settle('/officeace/status', officeReady)
+  assert.equal(app.tab('activity').props['aria-selected'], true)
+  const request = latest(app.pending)
+  assert.equal(request.path, '/officeace/activities')
+  await app.click('码道 CodeArts')
+  assert.equal(request.options.signal?.aborted, true)
+  assert.equal(app.tab('activity').props['aria-selected'], true)
+  await app.settle(request.path, { ok: true, records: [{ id: 'late', action: 'account.add', at: 1, status: 'success', details: {} }] })
+  assert.doesNotMatch(app.text(app.panel()), /添加账号/)
+  app.unmount()
+})
+
+test('OfficeAce empty models lead back to account setup without starting an authorization', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeEmpty)
+  app.go('models')
+  assert.doesNotMatch(app.text(app.panel()), /码道账号|测试模型/)
+  assert.match(app.text(app.panel()), /模型目录.*请先在「账号」页登录果办或添加连接/)
+  assert.equal(app.input('搜索模型名称或 ID').props.disabled, true)
+  for (const name of ['测试启用模型', '重读模型目录', '保存模型配置', '放弃修改']) {
+    assert.equal(app.button(name).props.disabled, true)
+  }
+  await app.click('管理账号')
+  assert.equal(app.tab('account').props['aria-selected'], true)
+  assert.equal(app.button('打开浏览器授权').props.disabled, false)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('OfficeAce and CodeArts share activity filters, diagnostic readings, recovery actions and details', async () => {
+  const office = openOfficeSettings()
+  const code = harness()
+  const codePanel = () => code.one(node => node.props.role === 'tabpanel' && !node.props.hidden)
+  const history = { ok: true, records: [{ id: 'issue', at: 1234, category: 'models', action: 'models.request', status: 'error',
+    details: { reason: 'network', phase: 'partial' } }] }
+  const status = { ok: true, credential: { configured: true, source: 'file' }, catalog: { source: 'cache', models: 1, refreshedAt: 1 } }
+  await flushSettings(code, { '/status': status, '/models': { ...initialModels, models: initialModels.models.slice(0, 1) },
+    '/account': { ok: true, source: 'file', accountId: 'current', credit: { remain: 12 } },
+    '/accounts': { ok: true, activeId: 'current', accounts: [{ id: 'current', active: true, label: officeNative.label }] } })
+  await office.settle('/officeace/status', officeSignedIn)
+  code.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-activity')).props.onClick()
+  code.render()
+  office.go('activity')
+  await code.settle('/activities', history)
+  await office.settle('/officeace/activities', history)
+  const structure = (app, panel) => app.findAll(node => typeof node.type === 'string', panel)
+    .map(node => [node.type, node.props.className, node.props.role, node.props.d, node.props['data-tone'], node.props.disabled,
+      ['button', 'summary'].includes(node.type) ? app.text(node) : null])
+  assert.deepEqual(structure(office, office.panel()), structure(code, codePanel()))
+  assert.equal(office.text(office.panel()), code.text(codePanel()))
+  for (const [app, panel] of [[office, office.panel], [code, codePanel]] as const) {
+    app.findAll(node => node.type === 'select', panel())[1].props.onChange({ target: { value: 'issues' } })
+    app.render()
+    app.controls.confirmAnswer = false
+    await app.one(node => node.type === 'button' && app.text(node) === '清空记录', panel()).props.onClick()
+  }
+  assert.equal(latest(office.confirmations).replace('果办 OfficeAce', '码道 CodeArts'), latest(code.confirmations))
+  assert.equal(office.text(office.panel()), code.text(codePanel()))
+  code.one(node => node.type === 'button' && code.text(node) === '查看诊断', codePanel()).props.onClick()
+  code.render()
+  await office.click('查看诊断')
+  await code.settle('/status', status)
+  await office.settle('/officeace/status', officeSignedIn)
+  assert.equal(office.writes.length, 0)
+  assert.match(office.text(office.panel()), /当前账号积分待查询/)
+  office.postResponses.set('/officeace/credits', { ok: true, credits: 12 })
+  await office.click('刷新积分')
+  assert.doesNotMatch(office.text(office.panel()), /当前账号积分待查询/)
+  for (const selector of ['dcad-diagnostic-summary', 'dcad-diag-history', 'dcad-diag-files']) {
+    const group = (app, panel) => app.one(node => node.props.className?.split(' ').includes(selector), panel)
+    const left = group(office, office.panel())
+    const right = group(code, codePanel())
+    // Only CodeArts returns registration schema metadata.
+    if (selector === 'dcad-diag-files') {
+      const details = (app, node) => app.findAll(child => child.type === 'summary', node).map(app.text)
+      assert.deepEqual(details(office, left), details(code, right))
+      const fields = (app, node) => app.findAll(child => child.props.className === 'dcad-diag-label', node).map(app.text)
+      assert.deepEqual(fields(office, left), fields(code, right).filter(label => !label.startsWith('Config schema')))
+    } else {
+      assert.deepEqual(structure(office, left), structure(code, right))
+      assert.equal(office.text(left), code.text(right))
+    }
+  }
+  assert.deepEqual(office.writes, [{ path: '/officeace/credits', body: { id: officeNative.id } }])
+  assert.deepEqual(code.writes, [])
+  office.unmount()
+  code.unmount()
+})
+
+test('OfficeAce activity opens its own redacted diagnostics and clears only OfficeAce records', async () => {
+  const app = openOfficeSettings()
+  const account = { ...officeGateway, id: 'PRIVATE_ID', label: 'PRIVATE_LABEL' }
+  const status = { ...officeReady, activeId: account.id, accounts: [account], lastError: 'PRIVATE_ERROR',
+    models: [{ ...officeModel, name: 'PRIVATE_MODEL', id: 'PRIVATE_MODEL_ID' }] }
+  const history = { ok: true, records: [{ id: 'PRIVATE_RECORD', at: app.controls.now, category: 'models', action: 'models.request',
+    status: 'error', details: { reason: 'network', phase: 'partial', message: 'PRIVATE_MESSAGE' } }] }
+  await app.settle('/officeace/status', status)
+  app.go('activity')
+  await app.settle('/officeace/activities', history)
+  assert.match(app.text(app.panel()), /模型调用异常.*网络异常.*已收到部分输出/)
+  assert.doesNotMatch(app.text(app.panel()), /PRIVATE/)
+  await app.click('查看诊断')
+  assert.equal(app.tab('diagnostics').props['aria-selected'], true)
+  await app.settle('/officeace/status', status)
+  assert.match(app.text(app.panel()), /所选活动异常.*网络异常/)
+  const details = app.one(node => node.props.className?.includes('dcad-diag-files'), app.panel())
+  assert.doesNotMatch(app.text(details), /PRIVATE|gateway\.example\.test/i)
+  await app.click('复制脱敏诊断信息')
+  const report = latest(app.copied)
+  assert.equal(JSON.parse(report).provider, 'officeace-dock')
+  assert.equal(JSON.parse(report).selectedActivity.reason, 'network')
+  assert.doesNotMatch(report, /PRIVATE|gateway\.example\.test|codearts-dock/i)
+  assert.equal(app.writes.length, 0, 'diagnostics must not send a test message')
+  app.go('activity')
+  await app.settle('/officeace/activities', history)
+  app.controls.confirmAnswer = false
+  await app.click('清空记录')
+  assert.match(latest(app.confirmations), /果办/)
+  assert.equal(app.writes.length, 0)
+  app.controls.confirmAnswer = true
+  await app.click('清空记录')
+  assert.deepEqual(app.writes, [{ path: '/officeace/activities/clear', body: {} }])
+  assert.match(app.text(app.panel()), /暂无活动记录/)
+  assert.ok(app.pending.every(req => req.options.signal?.aborted || req.path.startsWith('/officeace/')))
+  app.unmount()
+})
+
+test('OfficeAce diagnostic actions refresh only the current native account and never call a model', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeSignedIn)
+  app.go('diagnostics')
+  await app.settle('/officeace/status', officeSignedIn)
+  assert.equal(app.writes.length, 0)
+  const rows = () => app.findAll(node => node.props.className === 'dcad-reading', app.panel())
+  assert.equal(rows().length, 3)
+  assert.match(app.text(rows()[1]), /凭证已配置.*果办 A/)
+  assert.equal(app.one(node => node.type === 'button', rows()[0]), app.button('刷新积分'))
+  assert.equal(app.one(node => node.type === 'button', rows()[2]), app.button('重新同步目录'))
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 12.34 })
+  await app.click('刷新积分')
+  assert.deepEqual(app.writes, [{ path: '/officeace/credits', body: { id: officeNative.id } }])
+  assert.match(app.text(app.panel()), /已刷新积分.*12\.34/)
+  await app.click('复制脱敏诊断信息')
+  assert.doesNotMatch(latest(app.copied), /果办 A|native-1|12\.34/)
+  app.postResponses.set('/officeace/credits', { ok: false, error: 'PRIVATE_CREDIT' })
+  await app.click('刷新积分')
+  assert.match(app.text(app.panel()), /积分暂时无法读取/)
+  assert.doesNotMatch(app.text(app.panel()), /PRIVATE_CREDIT|12\.34/)
+  app.postResponses.set('/officeace/refresh', { ok: false, error: 'PRIVATE_SYNC' })
+  await app.click('重新同步目录')
+  assert.match(app.text(app.panel()), /刷新失败/)
+  assert.doesNotMatch(app.text(app.panel()), /PRIVATE_SYNC|模型目录已同步/)
+  const models = [officeModel, { ...officeModel, id: 'second', name: 'Second' }]
+  app.postResponses.set('/officeace/refresh', { ...officeSignedIn, models })
+  await app.click('重新同步目录')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/refresh', body: { id: officeNative.id, updatedAt: officeNative.updatedAt } })
+  assert.match(app.text(app.panel()), /模型目录已同步.*2 个模型.*聊天可选 2 个/)
+  assert.equal(app.text(app.tab('models')), '模型2')
+  assert.ok(app.writes.every(write => ['/officeace/refresh', '/officeace/credits'].includes(write.path)))
+  await app.click('管理账号')
+  assert.equal(app.tab('account').props['aria-selected'], true)
+  app.unmount()
+})
+
+test('OfficeAce diagnostics mark failed status reads as stale and recover without sending a model request', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeReady)
+  app.go('diagnostics')
+  await app.fail('/officeace/status')
+  assert.match(app.text(app.panel()), /无法确认当前连接和目录状态/)
+  assert.doesNotMatch(app.text(app.panel()), /已刷新状态|重新同步目录|刷新积分/)
+  await app.click('复制脱敏诊断信息')
+  assert.equal(JSON.parse(latest(app.copied)).statusStale, true)
+  const reload = app.click('刷新状态')
+  await app.settle('/officeace/status', { ...officeLinked, hostAvailable: false })
+  await reload
+  assert.match(app.text(app.panel()), /已刷新状态.*原 Harness 果办提供方不可用.*聊天可选 0 个/)
+  assert.doesNotMatch(app.text(app.panel()), /重新同步目录|刷新积分/)
+  await app.click('复制脱敏诊断信息')
+  const report = JSON.parse(latest(app.copied))
+  assert.equal(report.statusStale, false)
+  assert.equal(report.account.hostMissing, true)
+  assert.equal(report.catalog.available, 0)
+  await app.click('管理模型')
+  assert.equal(app.tab('models').props['aria-selected'], true)
+  assert.equal(app.button('测试模型').props.disabled, true)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('OfficeAce activity remains accessible without a status snapshot and diagnostics sanitize persisted history', async () => {
+  const app = openOfficeSettings()
+  await app.fail('/officeace/status')
+  app.go('activity')
+  await app.settle('/officeace/activities', { ok: true, records: [] })
+  assert.match(app.text(app.panel()), /暂无活动记录/)
+  app.go('diagnostics')
+  const lastFailure = { action: 'models.test', at: app.controls.now, reason: 'network', phase: 'PRIVATE_PHASE', name: 'PRIVATE_NAME' }
+  await app.settle('/officeace/status', { ...officeReady, lastFailure })
+  assert.match(app.text(app.panel()), /最近一次异常.*网络异常.*测试模型/)
+  await app.click('复制脱敏诊断信息')
+  const report = JSON.parse(latest(app.copied))
+  assert.deepEqual(report.lastFailure, { at: app.controls.now, action: 'models.test', reason: 'network', phase: null })
+  assert.doesNotMatch(latest(app.copied), /PRIVATE/)
+  app.unmount()
+})
+
+test('OfficeAce and CodeArts use the same first-run account card, primary sign-in action and account-switching help', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeEmpty)
+  const entry = () => app.one(node => node.props.id === 'dcad-add-account', app.panel())
+  const layout = () => app.findAll(node => typeof node.type === 'string', entry())
+    .map(node => [node.type, node.props.className, node.props.role, node.props['aria-pressed'], node.props['aria-describedby']])
+  const browser = () => app.one(node => node.props.className === 'dcad-auth-pending', entry())
+  assert.equal(entry().props.open, true)
+  assert.match(app.text(browser()), /单独授权果办.*非官方插件.*打开浏览器授权.*添加其他账号.*打开华为云登录页/)
+  const signIn = app.one(node => node.type === 'a', browser())
+  assert.equal(signIn.props.target, '_blank')
+  assert.equal(signIn.props.rel, 'noopener noreferrer')
+  assert.equal(app.button('打开浏览器授权').props['aria-describedby'], 'dcad-auth-switch-hint')
+  const office = layout()
+  await app.click('码道 CodeArts')
+  await flushSettings(app, { '/status': { ok: true }, '/accounts': { ok: true, accounts: [] },
+    '/account': { ok: false }, '/models': { source: 'gateway', models: [] } })
+  assert.equal(entry().props.open, true)
+  assert.deepEqual(layout(), office)
+  assert.equal(app.one(node => node.type === 'a', browser()).props.href, signIn.props.href)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('OfficeAce shares the account pool, five-column rows, toolbar and collapsible sign-in controls with CodeArts', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', { ...officeSignedIn, accounts: [officeGateway, officeNative] })
+  const pool = app.one(node => node.props.className === 'dcad-pool', app.panel())
+  assert.deepEqual(pool.props.children.filter(Boolean).map(node => node.props.id ?? node.props.className), [
+    'dcad-pool-card-head', 'dcad-pool-routing-hint', 'dcad-pool-modebar', 'dcad-credit-alerts', 'dcad-pool-toolbar', 'dcad-pool-table',
+  ])
+  assert.match(app.text(pool), /新请求首选 果办 A.*仅当前账号/)
+  assert.doesNotMatch(app.text(pool), /每天自动签到|北京时间 09:00/)
+  const toolbar = app.one(node => node.props.className === 'dcad-pool-toolbar', pool)
+  assert.deepEqual(app.findAll(node => node.type === 'button', toolbar).map(node => app.text(node)), ['查询积分', '手动签到', '测试连接'])
+  const rows = app.findAll(node => node.props.className?.startsWith('dcad-pool-row'), pool)
+  assert.deepEqual(rows.map(row => row.props.key), [officeNative.id, officeGateway.id])
+  assert.deepEqual(rows[0].props.children.filter(Boolean).map(node => node.props.className), [
+    'dcad-pool-col-account', 'dcad-pool-probe', 'dcad-pool-credits-row', 'dcad-pool-probe-cell', 'dcad-pool-col-actions',
+  ])
+  const actions = row => app.one(node => node.props.className === 'dcad-pool-col-actions', row)
+  assert.deepEqual(rows.map(row => app.findAll(node => node.type === 'button', actions(row)).map(node => app.text(node))), [
+    ['重新授权', '切换', '移除'], ['编辑账号', '切换', '移除'],
+  ])
+  assert.deepEqual(rows.map(row => app.one(node => node.type === 'button' && app.text(node) === '切换', row).props.disabled), [true, false])
+  const add = () => app.one(node => node.props.id === 'dcad-add-account', app.panel())
+  assert.equal(add().props.open, false)
+  await app.click('添加账号')
+  assert.equal(add().props.open, true)
+  assert.equal(app.button('浏览器授权').props['aria-pressed'], true)
+  await app.click('添加兼容网关')
+  assert.equal(app.button('添加兼容网关').props['aria-pressed'], true)
+  await app.click('浏览器授权')
+  assert.equal(app.findAll(node => node.type === 'form' && node.props.className === 'dcad-form', app.panel()).length, 0)
+  await app.click('添加账号')
+  assert.equal(add().props.open, false)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('OfficeAce tests only the current connection and never replaces the catalog or sends a model request', async () => {
+  for (const status of [officeSignedIn, officeReady, officeLinked]) {
+    const app = openOfficeSettings()
+    await app.settle('/officeace/status', status)
+    const { id, updatedAt } = status.accounts[0]
+    app.postResponses.set('/officeace/test', { ok: true, id, updatedAt, modelCount: 5, compatibleCount: 4 })
+    const testConnection = app.click('测试连接')
+    app.render()
+    assert.equal(app.button('测试中…').props.disabled, true)
+    await testConnection
+    assert.match(app.text(app.panel()), /连接成功，已读取 5 个模型，其中 4 个兼容/)
+    assert.equal(app.text(app.tab('models')), '模型1')
+    assert.deepEqual(app.writes, [{ path: '/officeace/test', body: { id, updatedAt } }])
+    app.postResponses.set('/officeace/test', { ok: true, id: 'another', updatedAt, modelCount: 1, compatibleCount: 1 })
+    await app.click('测试连接')
+    assert.doesNotMatch(app.text(app.panel()), /连接成功/)
+    app.unmount()
+  }
+})
+
+test('OfficeAce keeps switching progress, failure and confirmation on the selected row, and blocks disconnected hosts', async () => {
+  const app = openOfficeSettings()
+  const second = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, accounts: [officeNative, officeHost, second],
+    lastRequest: { source: 'native', accountId: second.id, at: app.controls.now } }
+  await app.settle('/officeace/status', status)
+  const row = account => app.one(node => node.props.key === account.id && node.props.className?.startsWith('dcad-pool-row'), app.panel())
+  const toggle = account => app.one(node => node.type === 'button' && app.text(node) === '切换', row(account))
+  assert.match(app.text(app.panel()), /新请求首选 果办 A.*全局最近请求 · 果办 B/)
+  assert.equal(toggle(officeHost).props.disabled, true)
+  assert.equal(app.button('断开连接').props.disabled, false)
+  const path = '/officeace/accounts/activate'
+  let finish: (body: any) => void
+  app.postResponses.set(path, () => new Promise(resolve => { finish = resolve }))
+  const switching = toggle(second).props.onClick()
+  app.render()
+  assert.equal(toggle(second).props['aria-busy'], true)
+  assert.match(app.text(row(second)), /正在切换/)
+  assert.doesNotMatch(app.text(row(officeNative)), /正在切换/)
+  assert.equal(app.button('查询积分').props.disabled, true)
+  finish!({ ok: false, error: '账号不可用' })
+  await switching
+  app.render()
+  assert.match(app.text(row(second)), /切换到「果办 B」失败：账号不可用/)
+  assert.equal(toggle(officeNative).props.disabled, true)
+  assert.equal(toggle(second).props.disabled, false)
+  app.postResponses.set(path, { ...status, activeId: second.id })
+  await toggle(second).props.onClick()
+  app.render()
+  assert.match(app.text(row(second)), /已切换到「果办 B」/)
+  assert.equal(toggle(second).props.disabled, true)
+  assert.equal(toggle(officeNative).props.disabled, false)
+  assert.doesNotMatch(app.text(row(officeNative)), /已切换到|账号不可用/)
+  assert.deepEqual(app.writes, Array(2).fill({ path, body: { id: second.id } }))
+  app.unmount()
+})
+
+test('OfficeAce shows low-credit alerts only for checked balances and keeps its threshold independent of CodeArts', async () => {
+  const settings = new Map([['dsh-codearts-dock.lowCreditThreshold', '100']])
+  const app = openOfficeSettings({ localStorage: {
+    getItem: key => settings.get(key) ?? null, setItem: (key, value) => settings.set(key, value),
+  } })
+  await app.settle('/officeace/status', officeSignedIn)
+  const alerts = () => app.one(node => node.props.className === 'dcad-credit-alerts', app.panel())
+  assert.equal(app.input('提醒阈值（积分）').props.value, '0')
+  app.field('提醒阈值（积分）', '50')
+  app.one(node => node.type === 'form', alerts()).props.onSubmit({ preventDefault() {} })
+  app.render()
+  assert.equal(settings.get('dsh-codearts-dock.lowCreditThreshold'), '100')
+  assert.equal(settings.get('dsh-codearts-dock.officeace.lowCreditThreshold'), '50')
+  assert.doesNotMatch(app.text(alerts()), /账号余额偏低/)
+  assert.deepEqual(app.writes, [])
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 41 })
+  await app.click('查询积分')
+  assert.match(app.text(alerts()), /1 个账号余额偏低/)
+  app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 23 })
+  app.go('models')
+  await app.click('测试模型')
+  app.go('account')
+  assert.doesNotMatch(app.text(alerts()), /账号余额偏低/)
+  assert.doesNotMatch(app.text(app.panel()), /当前账号剩余 41 积分/)
+  assert.equal(app.text(app.one(node => node.props.className === 'dcad-account-credits', app.panel())), '待查询')
+  app.unmount()
+})
+
+test('OfficeAce native and gateway accounts share the name dialog, keep the draft on failure and save without credentials', async () => {
+  for (const status of [officeSignedIn, officeReady]) {
+    const app = openOfficeSettings()
+    await app.settle('/officeace/status', status)
+    await app.click('修改名称')
+    assert.equal(app.input('账号名称').props.value, status.accounts[0].label)
+    app.field('账号名称', ' 新名称 ')
+    const path = '/officeace/accounts/rename'
+    app.postResponses.set(path, { ok: false, error: '名称不可用' })
+    await app.submit()
+    const dialog = app.one(node => node.type === 'dialog', app.panel())
+    assert.match(app.text(dialog), /名称不可用/)
+    assert.equal(app.findAll(node => node.props.role === 'alert', app.panel()).length, 1)
+    assert.equal(app.input('账号名称').props.value, ' 新名称 ')
+    app.postResponses.set(path, { ...status, accounts: [{ ...status.accounts[0], label: '新名称' }] })
+    await app.submit()
+    assert.deepEqual(latest(app.writes), { path, body: { id: status.activeId, label: '新名称' } })
+    assert.equal(app.findAll(node => node.type === 'dialog').length, 0)
+    assert.match(app.text(app.panel()), /新请求首选 新名称.*账号名称已更新/)
+    assert.equal(app.text(app.one(node => node.props.className === 'dcad-pool-feedback', app.panel())), '账号名称已更新')
+    app.unmount()
+  }
+})
+
+test('OfficeAce links only an available Harness provider and disconnects without editing its credentials', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeEmpty)
+  assert.doesNotMatch(app.text(app.render()), /连接 Harness 已授权的果办/)
+  assert.equal(app.button('打开浏览器授权').props.disabled, false)
+  assert.match(app.text(app.render()), /非官方插件.*有权使用.*明文保存在宿主本机/)
+  assert.doesNotMatch(app.text(app.render()), /插件管理|dsh-officeace|安装说明|没有加载果办登录服务/)
+  const refreshed = app.click('刷新')
+  await app.settle('/officeace/status', { ...officeEmpty, hostAvailable: true })
+  await refreshed
+  assert.doesNotMatch(app.text(app.render()), /Harness 果办积分/)
+  const host = { ...officeGateway, id: 'host', kind: 'host', label: 'Harness · OfficeAce', baseUrl: '' }
+  const linked = { ...officeReady, hostAvailable: true, activeId: host.id, accounts: [host] }
+  app.postResponses.set('/officeace/accounts/connect', linked)
+  await app.click('连接 Harness 已授权的果办')
+  assert.deepEqual(app.writes, [{ path: '/officeace/accounts/connect', body: {} }])
+  assert.match(app.text(app.render()), /授权、积分、签到和账号切换由原提供方管理/)
+  assert.equal(app.findAll(node => node.props.role === 'switch' || node.type === 'form').length, 0)
+  assert.doesNotMatch(app.text(app.render()), /修改名称|编辑账号|连接 Harness 已授权的果办/)
+  app.go('models')
+  assert.equal(app.input(officeModel.name).props.checked, true)
+  app.postResponses.set('/officeace/refresh', linked)
+  await app.click('重读模型目录')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/refresh', body: { id: host.id, updatedAt: host.updatedAt } })
+  app.go('account')
+  app.controls.confirmAnswer = false
+  await app.click('断开连接')
+  assert.match(latest(app.confirmations), /原提供方的账号和授权会保留/)
+  assert.equal(app.writes.length, 2)
+  app.controls.confirmAnswer = true
+  app.postResponses.set('/officeace/accounts/remove', { ...officeEmpty, hostAvailable: true })
+  await app.click('断开连接')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: host.id } })
+  assert.equal(app.button('连接 Harness 已授权的果办').props.disabled, false)
+  app.unmount()
+})
+
+test('OfficeAce signs in without any other provider, polls once at a time, and loads the new account automatically', async () => {
+  const app = openOfficeSettings()
+  app.controls.hostProtocol = 'dsh-app:'
+  await app.settle('/officeace/status', officeEmpty)
+  assert.equal(app.writes.length, 0)
+  app.postResponses.set('/officeace/auth/start', officeLogin)
+  const start = app.button('打开浏览器授权').props.onClick
+  await Promise.all([start(), start()])
+  app.render()
+  assert.deepEqual(app.writes, [{ path: '/officeace/auth/start', body: {} }])
+  assert.deepEqual(app.externalUrls, [officeLogin.loginUrl])
+  assert.equal(app.browserOpens[0].features, 'noopener,noreferrer')
+  const link = app.one(node => node.type === 'a' && app.text(node) === '重新打开授权页')
+  assert.equal(link.props.href, officeLogin.loginUrl)
+  assert.equal(link.props.rel, 'noopener noreferrer')
+  assert.deepEqual(app.findAll(node => node.type === 'button', app.one(node => node.props.className === 'dcad-auth-pending', app.panel())).map(node => app.text(node)), ['取消授权'])
+  assert.equal(app.button('添加兼容网关').props.disabled, true)
+  assert.equal(latest(app.intervalDelays), 2000)
+  const poll = latest(app.intervals)
+  let finish: (body: any) => void
+  app.postResponses.set('/officeace/auth/poll', new Promise(resolve => { finish = resolve }))
+  const waiting = poll()
+  await poll()
+  assert.equal(app.writes.length, 2)
+  assert.deepEqual(latest(app.writes), { path: '/officeace/auth/poll', body: { sessionId: officeLogin.sessionId } })
+  finish!({ ok: true, stage: 'pending' })
+  await waiting
+  app.postResponses.set('/officeace/auth/poll', { ok: true, stage: 'complete' })
+  await poll()
+  await app.settle('/officeace/status', officeSignedIn)
+  assert.match(app.text(app.panel()), /果办授权成功.*目录共 1 个模型.*1 个可在对话中选择.*果办 A/)
+  assert.match(app.text(app.panel()), /回到对话，从模型选择器的「果办 OfficeAce」分组选择模型/)
+  assert.equal(app.one(node => node.props.id === 'dcad-add-account', app.panel()).props.open, false)
+  await app.click('管理模型')
+  assert.equal(app.tab('models').props['aria-selected'], true)
+  assert.match(app.text(app.panel()), /Reasoner/)
+  assert.doesNotMatch(app.text(app.render()), /重新打开授权页|取消授权|PRIVATE|编辑账号|添加账号的 API Key/)
+  assert.equal(app.findAll(node => node.props.role === 'switch').length, 0)
+  assert.ok(app.clearedIntervals.includes(app.intervals.length))
+  await poll()
+  app.unmount()
+  assert.deepEqual(app.writes.map(write => write.path), ['/officeace/auth/start', '/officeace/auth/poll', '/officeace/auth/poll'])
+})
+
+test('OfficeAce login always uses Dock and refuses unknown sign-in or nested authorization targets', async () => {
+  const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
+  app.controls.hostProtocol = 'dsh-app:'
+  await app.settle('/officeace/status', officeLinked)
+  await app.click('添加账号')
+  for (const loginUrl of [
+    officeLogin.loginUrl.replace('https:', 'http:'),
+    officeLogin.loginUrl.replace('auth.huaweicloud.com', 'auth.huaweicloud.com.example.org'),
+    officeLogin.loginUrl.replace('authui/login.html', 'authui/not-login.html'),
+    officeLogin.loginUrl.replace('https%3A', 'http%3A'),
+    officeLogin.loginUrl.replace('oauth2%2Fauthorize', 'unauthorized'),
+    officeLogin.loginUrl + '&service=https%3A%2F%2Fexample.org',
+    'https://auth.huaweicloud.com/authui/login.html?service=https://example.org/authui/v1/oauth2/authorize',
+  ]) {
+    app.postResponses.set('/officeace/auth/start', { ...officeLogin, loginUrl })
+    await app.click('打开浏览器授权')
+    assert.match(app.text(app.render()), /浏览器授权失败/)
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE|重新打开授权页/)
+    assert.deepEqual(latest(app.writes), { path: '/officeace/auth/cancel', body: { sessionId: officeLogin.sessionId } })
+  }
+  assert.equal(app.browserOpens.length, 0)
+  assert.ok(app.writes.every(write => write.path.startsWith('/officeace/auth/')))
+  app.unmount()
+})
+
+test('OfficeAce reauthorization, cancellation, timeout and removal affect only the requested native account', async () => {
+  const app = openOfficeSettings()
+  app.controls.popupBlocked = true
+  await app.settle('/officeace/status', officeSignedIn)
+  app.postResponses.set('/officeace/auth/start', officeLogin)
+  await app.click('重新授权')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/auth/start', body: { id: officeNative.id } })
+  assert.match(app.text(app.render()), /浏览器未自动打开.*重新打开授权页/)
+  await app.click('取消授权')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/auth/cancel', body: { sessionId: officeLogin.sessionId } })
+  assert.match(app.text(app.render()), /已取消本次授权/)
+  assert.doesNotMatch(app.text(app.render()), /重新打开授权页/)
+  const cancelledPoll = latest(app.intervals)
+  await app.click('重新授权')
+  await cancelledPoll()
+  assert.equal(latest(app.writes).path, '/officeace/auth/start')
+  app.controls.now += 600001
+  await latest(app.intervals)()
+  assert.match(app.text(app.render()), /授权已超时/)
+  assert.equal(latest(app.writes).path, '/officeace/auth/cancel')
+  app.postResponses.set('/officeace/accounts/remove', officeEmpty)
+  await app.click('移除')
+  assert.match(latest(app.confirmations), /「果办 A」.*删除本机保存的果办授权信息/)
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: officeNative.id } })
+  app.unmount()
+})
+
+test('OfficeAce switching channels cleans up late starts and pending polls without reopening login', async () => {
+  for (const pending of ['start', 'poll']) {
+    const app = openOfficeSettings()
+    app.controls.hostProtocol = 'dsh-app:'
+    await app.settle('/officeace/status', officeEmpty)
+    let resolve: (body: any) => void
+    app.postResponses.set('/officeace/auth/start', { ...officeLogin, opened: true })
+    app.postResponses.set('/officeace/auth/' + pending, new Promise(done => { resolve = done }))
+    const start = app.click('打开浏览器授权')
+    if (pending === 'poll') await start
+    const work = pending === 'poll' ? latest(app.intervals)() : start
+    const signal = latest(app.posted).options.signal
+    await app.click('码道 CodeArts')
+    if (pending === 'poll') assert.equal(signal?.aborted, true)
+    resolve!(pending === 'start' ? officeLogin : { ok: true, stage: 'complete' })
+    await work
+    assert.equal(app.browserOpens.length, 0)
+    assert.equal(app.writes.filter(write => write.path === '/officeace/auth/cancel').length, 1)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    app.unmount()
+  }
+})
+
+test('OfficeAce login discards private failure details and refresh failures do not restart authorization', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeEmpty)
+  app.postResponses.set('/officeace/auth/start', officeLogin)
+  app.postResponses.set('/officeace/auth/poll', { ok: false, error: 'PRIVATE ' + officeLogin.loginUrl })
+  await app.click('打开浏览器授权')
+  assert.equal(latest(app.popups).location.href, officeLogin.loginUrl)
+  assert.equal(latest(app.popups).opener, null)
+  await latest(app.intervals)()
+  assert.match(app.text(app.render()), /浏览器授权失败/)
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE|重新打开授权页/)
+  await app.click('打开浏览器授权')
+  app.postResponses.set('/officeace/auth/poll', { ok: true, stage: 'complete' })
+  await latest(app.intervals)()
+  await app.fail('/officeace/status')
+  assert.match(app.text(app.render()), /果办授权成功，账号列表刷新失败/)
+  assert.equal(app.writes.filter(write => write.path === '/officeace/auth/cancel').length, 1)
+  app.unmount()
+})
+
+test('OfficeAce reports only known login errors across JSON and HTTP failure responses', async () => {
+  const app = openOfficeSettings()
+  app.controls.hostProtocol = 'dsh-app:'
+  await app.settle('/officeace/status', officeSignedIn)
+  for (const [code, expected] of [
+    ['no_subscription', /尚未获得果办模型权限/],
+    ['different_account', /与原果办账号不一致/],
+    ['unsupported_gateway', /暂不支持.*模型网关/],
+    ['timeout', /授权已超时/],
+    ['auth_failed', /浏览器授权失败/],
+    ['PRIVATE', /浏览器授权失败/],
+  ] as const) {
+    const result = { ok: false, code, error: 'PRIVATE ' + officeLogin.loginUrl }
+    app.postResponses.set('/officeace/auth/start', officeLogin)
+    app.postResponses.set('/officeace/auth/poll', Response.json(result, { status: code === 'different_account' ? 409 : 400 }))
+    await app.click('重新授权')
+    await latest(app.intervals)()
+    assert.match(app.text(app.render()), expected)
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE|重新打开授权页/)
+    app.postResponses.set('/officeace/auth/start', result)
+    await app.click('重新授权')
+    assert.match(app.text(app.render()), expected)
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE|重新打开授权页/)
+  }
+  app.unmount()
+})
+
+test('OfficeAce native credits and check-in target only the current account, even with a linked provider', async () => {
+  const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
+  await app.settle('/officeace/status', { ...officeSignedIn, hostAvailable: true, accounts: [officeNative, officeHost] })
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 10.25, account: 'PRIVATE' })
+  await app.click('查询积分')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/credits', body: { id: officeNative.id } })
+  assert.match(app.text(app.render()), /当前账号剩余 10.25 积分/)
+  const balances = () => app.findAll(node => node.props.className === 'dcad-account-credits', app.panel()).map(node => app.text(node))
+  assert.deepEqual(balances(), ['10.25', '—'])
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE|Harness 果办积分/)
+  app.controls.confirmAnswer = false
+  await app.click('手动签到')
+  assert.match(latest(app.confirmations), /当前果办账号「果办 A」/)
+  assert.equal(app.writes.length, 1)
+  app.controls.confirmAnswer = true
+  app.postResponses.set('/officeace/claim', { ok: true, already: false, claimed: 16 })
+  app.controls.now = Date.parse('2026-01-02T15:59:59Z')
+  await app.click('手动签到')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/claim', body: { id: officeNative.id } })
+  assert.match(app.text(app.render()), /签到成功，已领取 16 积分/)
+  assert.deepEqual(balances(), ['待查询', '—'])
+  assert.equal(app.findAll(node => node.props.className === 'dcad-checkin-badge dcad-checkin-done', app.panel()).length, 1)
+  app.controls.now += 1000
+  app.render()
+  assert.equal(app.findAll(node => node.props.className === 'dcad-checkin-badge dcad-checkin-done', app.panel()).length, 0)
+  assert.equal(app.writes.length, 2)
+  app.postResponses.set('/officeace/claim', { ok: true, already: true, claimed: 0 })
+  await app.click('手动签到')
+  assert.match(app.text(app.render()), /今日已签到/)
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 'PRIVATE' })
+  await app.click('查询积分')
+  assert.match(app.text(app.render()), /未能获取果办积分结果/)
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE/)
+  app.unmount()
+})
+
+test('OfficeAce linked credits require a live active provider and its own settings entry', async () => {
+  for (const [status, sections] of [
+    [{ ...officeLinked, hostAvailable: false }, () => [{ options: { id: 'officeace' } }]],
+    [officeLinked, () => [{ options: { id: 'other', label: 'officeace' } }]],
+    [officeLinked, () => { throw new Error('unavailable slots') }],
+    [{ ...officeReady, hostAvailable: true }, () => [{ options: { id: 'officeace' } }]],
+  ] as const) {
+    const app = openOfficeSettings({ sections })
+    await app.settle('/officeace/status', status)
+    assert.doesNotMatch(app.text(app.render()), /Harness 果办积分|查询积分|手动签到/)
+    await app.click('添加账号')
+    assert.equal(app.button('打开浏览器授权').props.disabled, false)
+    assert.equal(app.writes.length, 0)
+    app.unmount()
+  }
+})
+
+test('OfficeAce credit summary counts only valid readings and never exposes upstream account data', async () => {
+  const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
+  await app.settle('/officeace/status', officeLinked)
+  const read = async accounts => {
+    const pending = app.click('查询积分')
+    const { path, options } = latest(app.pending)
+    assert.equal(path, '/api/officeace/credits')
+    assert.equal(options.method, 'GET')
+    assert.equal(options.mode, 'same-origin')
+    assert.equal(options.redirect, 'error')
+    await app.settle(path, { total: 0, accounts })
+    await pending
+    return app.text(app.render())
+  }
+  const partial = await read([
+    { ok: true, nickname: 'PRIVATE', total: 6.25 },
+    { ok: true, total: 0 },
+    { ok: false, total: 120, error: 'PRIVATE' },
+    { ok: true, total: 'PRIVATE' },
+  ])
+  assert.match(partial, /已查询 2 个账号，合计 6.25 积分，失败 2 个/)
+  assert.doesNotMatch(partial, /PRIVATE/)
+  const missing = await read([{ ok: false, total: 0 }])
+  assert.match(missing, /积分查询失败，共 1 个账号，余额未知/)
+  assert.doesNotMatch(missing, /合计 0 积分/)
+  assert.match(await read([]), /果办提供方暂无账号/)
+  app.unmount()
+})
+
+test('OfficeAce provider check-in requires confirmation for disabled accounts, prevents duplicates and hides raw failures', async () => {
+  const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
+  await app.settle('/officeace/status', officeLinked)
+  app.controls.confirmAnswer = false
+  await app.click('手动签到')
+  assert.equal(app.writes.length, 0)
+  assert.match(latest(app.confirmations), /全部账号.*包括已停用账号/)
+  app.controls.confirmAnswer = true
+  const path = '/api/officeace/claim'
+  let finish: (body: any) => void
+  app.postResponses.set(path, () => new Promise(resolve => { finish = resolve }))
+  const submit = app.button('手动签到').props.onClick
+  const work = submit()
+  await submit()
+  app.render()
+  assert.equal(app.button('签到中…').props.disabled, true)
+  assert.deepEqual(app.writes, [{ path, body: {} }])
+  assert.equal(app.confirmations.length, 2)
+  finish!({ claimed: 25, accounts: [
+    { kind: 'claimed', credit: 25 }, { kind: 'already', credit: 0 }, { kind: 'failed', message: 'PRIVATE', credit: 0 },
+  ] })
+  await work
+  assert.match(app.text(app.render()), /1 个账号共领取 25 积分，1 个已领或暂无奖励，1 个失败/)
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE/)
+  app.postResponses.set(path, () => { throw new Error('PRIVATE') })
+  await app.click('手动签到')
+  assert.match(app.text(app.render()), /果办提供方未返回有效结果/)
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE/)
+  app.unmount()
+})
+
+test('OfficeAce gateway saves require a fresh key, never repopulate the saved key and do not expose it in errors', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeEmpty)
+  await app.click('添加兼容网关')
+  assert.match(app.text(app.render()), /明文保存在宿主本机/)
+  app.field('账号名称', ' A ')
+  app.field('API 根地址', officeGateway.baseUrl)
+  assert.equal(app.input('API Key').props.type, 'password')
+  assert.equal(app.button('验证并保存').props.disabled, true)
+  app.field('API Key', 'offline-example-key')
+  app.postResponses.set('/officeace/accounts/save', { ok: false, error: 'rejected offline-example-key' })
+  await app.submit()
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/save', body: {
+    label: 'A', baseUrl: officeGateway.baseUrl, apiKey: 'offline-example-key',
+  } })
+  assert.doesNotMatch(app.text(app.render()), /offline-example-key/)
+  assert.equal(app.input('API Key').props.value, '')
+  assert.match(app.text(app.one(node => node.props.role === 'alert')), /操作失败/)
+  app.field('API Key', 'another-example')
+  app.postResponses.set('/officeace/accounts/save', officeReady)
+  await app.submit()
+  assert.equal(app.findAll(node => node.type === 'form').length, 0)
+  await app.click('编辑账号')
+  assert.equal(app.input('API 根地址').props.value, officeGateway.baseUrl)
+  assert.equal(app.input('API Key').props.value, '')
+  assert.equal(app.button('验证并保存').props.disabled, true)
+  app.field('API Key', 'replacement')
+  app.go('models')
+  assert.match(app.text(app.panel()), /保存或取消网关编辑/)
+  assert.doesNotMatch(app.text(app.panel()), /Reasoner|replacement/)
+  await app.click('管理账号')
+  assert.equal(app.input('API Key').props.value, 'replacement')
+  await app.submit()
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/save', body: {
+    id: officeGateway.id, label: 'A', baseUrl: officeGateway.baseUrl, apiKey: 'replacement',
+  } })
+  app.postResponses.set('/officeace/accounts/remove', officeEmpty)
+  await app.click('移除')
+  assert.match(latest(app.confirmations), /「A」.*API Key/)
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: officeGateway.id } })
+  app.unmount()
+})
+
+const officeReasoner = {
+  ...officeModel, context: 524288, maxOutput: 8192, defaults: { context: 524288 },
+  supportsImages: true, declaredImages: true, strengths: ['off', 'high', 'max'], declaredStrengths: ['off', 'high', 'max'],
+  allowOff: true, declaredAllowOff: true, defaultStrength: 'high', declaredDefaultStrength: 'high',
+}
+
+test('OfficeAce uses the CodeArts model cards, test controls and persistent save bar, with independent drafts', async () => {
+  const app = openOfficeSettings()
+  const status = { ...officeSignedIn, models: [officeReasoner] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const section = (name: string) => app.one(node => node.props.className?.split(' ').includes(name), app.panel())
+  const structure = () => app.findAll(node => typeof node.type === 'string', section('dcad-model-page')).map(node =>
+    [node.type, node.props.className, node.props.role, node.props['aria-label'], !!node.props.disabled,
+      ['button', 'option', 'summary', 'label'].includes(node.type) ? app.text(node) : null])
+  const original = structure()
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
+  context().props.onChange({ target: { value: '262144' } })
+  app.render()
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+  await app.click('码道 CodeArts')
+  await flushSettings(app, { '/status': { ok: true }, '/accounts': { ok: true, accounts: [] }, '/account': { ok: true },
+    '/models': { ...initialModels, source: 'gateway', scope: officeNative.id, models: [officeReasoner] } })
+  app.go('models')
+  assert.deepEqual(structure(), original)
+  assert.equal(context().props.value, '')
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+  await app.click('果办 OfficeAce')
+  await app.settle('/officeace/status', status)
+  assert.equal(context().props.value, 262144)
+  await app.click('码道 CodeArts')
+  await app.click('果办 OfficeAce')
+  await app.settle('/officeace/status', { ...status, accounts: [{ ...officeNative, updatedAt: 2 }] })
+  assert.equal(context().props.value, '', 'a revised account must not inherit an earlier draft')
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test('OfficeAce previews and retries batch tests with unsaved capabilities and saves only on request', async () => {
+  const app = openOfficeSettings()
+  const status = { ...officeSignedIn, models: [officeReasoner], enabledIds: ['reasoner'], selectionIsDefault: true }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const control = (label: string) => app.one(node => node.props['aria-label'] === label + ' — Reasoner', app.panel())
+  const flags = () => app.findAll(node => node.type === 'input', app.one(node => node.props.className === 'dcad-model-controls', app.panel()))
+  control('上下文长度').props.onChange({ target: { value: '262144' } })
+  control('默认推理强度').props.onChange({ target: { value: 'max' } })
+  flags()[0].props.onChange({ target: { checked: false } })
+  flags()[1].props.onChange({ target: { checked: false } })
+  app.render()
+  const overrides = { context: 262144, defaultStrength: 'max', images: false, allowOff: false }
+  const target = { id: officeNative.id, updatedAt: officeNative.updatedAt, modelId: 'reasoner', overrides }
+  await app.click('测试启用模型')
+  assert.match(app.text(app.one(node => node.type === 'dialog')), /果办 A.*Reasoner.*未保存.*1 次文本请求/)
+  assert.deepEqual(app.writes, [])
+  app.postResponses.set('/officeace/models/test', { ok: false, error: '模拟错误' })
+  await app.click('开始测试')
+  assert.deepEqual(app.writes, [{ path: '/officeace/models/test', body: target }])
+  await app.click('仅重试失败模型')
+  assert.equal(app.writes.length, 1)
+  app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 321 })
+  await app.click('开始测试')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/test', body: target })
+  assert.match(app.text(app.panel()), /可用（0.32s）/)
+  app.postResponses.set('/officeace/models/select', { ...status, accounts: [{ ...officeNative, updatedAt: 2 }],
+    models: [{ ...officeReasoner, ...overrides, supportsImages: false, strengths: ['high', 'max'], overrides }] })
+  await app.click('保存模型配置')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/select',
+    body: { id: officeNative.id, updatedAt: officeNative.updatedAt, enabledIds: null, overrides: { reasoner: overrides } } })
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+  assert.equal(control('上下文长度').props.value, 262144)
+  assert.equal(control('默认推理强度').props.value, 'max')
+  assert.deepEqual(flags().map(node => node.props.checked), [false, false])
+  await app.click('测试模型')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/test', body: { ...target, updatedAt: 2 } })
+  app.unmount()
+})
+
+test('OfficeAce linked accounts share the model panel but leave capability controls to the upstream provider', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', { ...officeLinked, models: [officeReasoner] })
+  app.go('models')
+  const row = app.one(node => node.props.className === 'dcad-model', app.panel())
+  assert.equal(app.input('Reasoner').props.disabled, false)
+  assert.equal(app.button('测试模型').props.disabled, false)
+  const settings = app.findAll(node => node.type === 'select' || node.type === 'input' && !node.props.className, row)
+  assert.equal(settings.length, 4)
+  assert.ok(settings.every(node => node.props.disabled))
+  assert.match(app.text(app.panel()), /模型参数由原 Harness 提供方管理/)
+  app.unmount()
+})
+
+test('OfficeAce switches accounts and keeps model tests, filters and selection scoped to the active account', async () => {
+  const app = openOfficeSettings()
+  const other = { ...officeGateway, label: 'B', id: 'api-2', modelCount: 3 }
+  const pool = { ...officeReady, accounts: [officeGateway, other] }
+  await app.settle('/officeace/status', pool)
+  app.postResponses.set('/officeace/preferences', { ...pool, autoSwitch: true })
+  await app.one(node => node.props.role === 'switch').props.onClick()
+  app.render()
+  assert.deepEqual(latest(app.writes), { path: '/officeace/preferences', body: { autoSwitch: true } })
+  assert.equal(app.one(node => node.props.role === 'switch').props['aria-checked'], true)
+  const second = { ...pool, activeId: other.id, autoSwitch: true, models: [
+    officeModel,
+    { ...officeModel, id: 'short', name: 'Short', compatible: false, enabled: false, context: 32768 },
+    { ...officeModel, id: 'coder', name: 'Coder', enabled: false, context: null },
+  ] }
+  app.postResponses.set('/officeace/accounts/activate', second)
+  await app.one(node => node.type === 'button' && app.text(node) === '切换' && !node.props.disabled, app.panel()).props.onClick()
+  app.render()
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/activate', body: { id: other.id } })
+  app.go('models')
+  assert.equal(app.text(app.tab('models')), '模型3')
+  assert.equal(app.input('Short').props.disabled, true)
+  assert.match(app.text(app.panel()), /每个模型发送一次简短文本请求，可能消耗积分或产生费用/)
+  app.field('搜索模型名称或 ID', 'CODER')
+  assert.doesNotMatch(app.text(app.render()), /Reasoner/)
+  const selected = { ...second, models: second.models.map(model => model.id === 'coder' ? { ...model, enabled: true } : model) }
+  app.postResponses.set('/officeace/models/select', selected)
+  await app.input('Coder').props.onChange({ target: { checked: true } })
+  app.render()
+  assert.equal(latest(app.writes).path, '/officeace/accounts/activate', 'edits stay in a draft until saved')
+  assert.match(app.text(app.panel()), /未保存/)
+  await app.click('保存模型配置')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/select', body: { id: other.id, updatedAt: other.updatedAt, enabledIds: ['reasoner', 'coder'], overrides: {} } })
+  assert.equal(app.input('Coder').props.checked, true)
+  app.postResponses.set('/officeace/models/test', { ...selected, elapsedMs: 400 })
+  await app.click('测试模型')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/test', body: { id: other.id, updatedAt: other.updatedAt, modelId: 'coder' } })
+  assert.match(app.text(app.render()), /可用（0.40s）/)
+  app.postResponses.set('/officeace/models/test', { ok: false, error: '该账号无权使用此模型' })
+  await app.click('测试模型')
+  assert.match(app.text(app.one(node => node.props.role === 'alert')), /该账号无权使用此模型/)
+  assert.equal(app.input('Coder').props.checked, true)
+  await app.click('码道 CodeArts')
+  assert.equal(app.findAll(node => node.props.role === 'tab').length, 4)
+  assert.ok(app.writes.every(write => write.path.startsWith('/officeace/')))
+  app.unmount()
+})
+
+test('OfficeAce status retries after an error and cancels in-flight reads when switching channels', async () => {
+  const app = openOfficeSettings()
+  await app.fail('/officeace/status')
+  const retry = app.click('重试')
+  const request = latest(app.pending)
+  assert.equal(request.path, '/officeace/status')
+  await app.click('码道 CodeArts')
+  assert.equal(request.options.signal?.aborted, true)
+  request.resolve(officeReady)
+  await retry
+  assert.doesNotMatch(app.text(app.render()), /添加兼容网关/)
+  app.unmount()
+})
+
+test('OfficeAce keeps a disconnected host catalog visible without offering unavailable models for chat', async () => {
+  const app = openOfficeSettings()
+  const account = { ...officeGateway, id: 'officeace', label: 'Harness · OfficeAce', kind: 'host', baseUrl: '' }
+  await app.settle('/officeace/status', { ...officeReady, activeId: account.id, accounts: [account] })
+  assert.match(app.text(app.panel()), /原 Harness 果办提供方不可用/)
+  app.go('models')
+  assert.match(app.text(app.panel()), /聊天可选 0 个/)
+  assert.equal(app.input(officeModel.name).props.disabled, true)
+  assert.equal(app.button('测试模型').props.disabled, true)
+  assert.equal(app.button('重读模型目录').props.disabled, true)
+  app.go('account')
+  assert.equal(app.button('断开连接').props.disabled, false)
+  app.unmount()
+})
+
+test('OfficeAce model filters and sorting compose locally without changing the enabled models', async () => {
+  const app = openOfficeSettings()
+  const models = [officeModel, { ...officeModel, id: 'coder', name: 'Coder', enabled: false, supportsImages: true },
+    { ...officeModel, id: 'vision', name: 'Vision', supportsImages: true }]
+  await app.settle('/officeace/status', { ...officeReady, models })
+  app.go('models')
+  const rows = () => app.findAll(node => node.props.className === 'dcad-model-check', app.panel()).map(node => node.props.title)
+  assert.deepEqual(rows(), ['reasoner', 'coder', 'vision'])
+  const sort = app.one(node => node.type === 'select' && node.props['aria-label'] === '模型排序', app.panel())
+  assert.equal(app.one(node => node.props.value === 'ratio', sort).props.disabled, true)
+  sort.props.onChange({ target: { value: 'name' } })
+  app.render()
+  assert.deepEqual(rows(), ['coder', 'reasoner', 'vision'])
+  await app.click('已启用')
+  assert.deepEqual(rows(), ['reasoner', 'vision'])
+  const images = app.one(node => node.type === 'label' && app.text(node) === '支持图片', app.panel())
+  app.one(node => node.type === 'input', images).props.onChange({ target: { checked: true } })
+  app.render()
+  assert.deepEqual(rows(), ['vision'])
+  app.go('account')
+  app.go('models')
+  assert.deepEqual(rows(), ['vision'])
+  await app.click('全部')
+  assert.deepEqual(rows(), ['coder', 'vision'])
+  app.field('搜索模型名称或 ID', 'cod')
+  assert.deepEqual(rows(), ['coder'])
+  assert.equal(app.input('Coder').props.checked, false)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+})
+
+test('OfficeAce reload shows catalog changes, keeps valid edits and only sorts by published multipliers', async () => {
+  const app = openOfficeSettings()
+  const small = { ...officeModel, id: 'small', name: 'Small' }
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, small, coder] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const control = (label: string) => app.one(node => node.props['aria-label'] === label + ' — Reasoner', app.panel())
+  control('上下文长度').props.onChange({ target: { value: '262144' } })
+  control('默认推理强度').props.onChange({ target: { value: 'max' } })
+  app.input('Coder').props.onChange({ target: { checked: false } })
+  app.render()
+  const added = { ...officeModel, id: 'extra', name: 'Extra', enabled: false, ratio: '0.5x' }
+  const updated = { ...status, accounts: [{ ...officeNative, updatedAt: 2 }],
+    models: [{ ...officeReasoner, strengths: ['high'], declaredStrengths: ['high'], ratio: '2x' },
+      { ...small, compatible: false, enabled: false, context: 65536 }, coder, added],
+    changes: { hasChanges: true, at: 2, added: [added], removed: [],
+      changed: [{ ...officeReasoner, fields: [{ field: 'ratio', before: null, after: '2x' }] }] } }
+  app.postResponses.set('/officeace/refresh', updated)
+  await app.click('重读模型目录')
+  assert.match(app.text(app.panel()), /目录变化：新增 1 · 移除 0 · 调整 1.*新增 · Extra.*积分倍率：— → 2x/)
+  assert.equal(control('上下文长度').props.value, 262144)
+  assert.equal(control('默认推理强度').props.value, 'high')
+  assert.equal(app.input('Small').props.disabled, true)
+  for (const name of ['Small', 'Extra', 'Coder']) assert.equal(app.input(name).props.checked, false)
+  const sort = app.one(node => node.props['aria-label'] === '模型排序', app.panel())
+  assert.equal(app.one(node => node.props.value === 'ratio', sort).props.disabled, false)
+  sort.props.onChange({ target: { value: 'ratio' } })
+  app.render()
+  assert.deepEqual(app.findAll(node => node.props.className === 'dcad-model-check', app.panel()).map(node => node.props.title),
+    ['extra', 'reasoner', 'small', 'coder'])
+  app.postResponses.set('/officeace/models/select', { ...updated, accounts: [{ ...officeNative, updatedAt: 3 }] })
+  await app.click('保存模型配置')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/select',
+    body: { id: officeNative.id, updatedAt: 2, enabledIds: ['reasoner'], overrides: { reasoner: { context: 262144 } } } })
+  app.unmount()
+})
+
+test('OfficeAce reloads the local status on a conflicting edit without replaying stale requests', async () => {
+  for (const [path, action] of [['/officeace/models/select', '保存模型配置'], ['/officeace/refresh', '重读模型目录']]) {
+    const app = openOfficeSettings()
+    const status = { ...officeSignedIn, models: [officeReasoner] }
+    await app.settle('/officeace/status', status)
+    app.go('models')
+    const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
+    context().props.onChange({ target: { value: '262144' } })
+    app.render()
+    app.postResponses.set(path, Response.json({ ok: false, error: 'conflict' }, { status: 409 }))
+    const pending = app.click(action)
+    await new Promise(setImmediate)
+    const latestStatus = { ...status, accounts: [{ ...officeNative, updatedAt: 4 }] }
+    await app.settle('/officeace/status', latestStatus)
+    await pending
+    assert.match(app.text(app.panel()), /账号或目录已变更.*请核对后再操作/)
+    assert.equal(app.writes.length, 1)
+    assert.equal(context().props.value, '')
+    assert.equal(app.button('保存模型配置').props.disabled, true)
+    context().props.onChange({ target: { value: '131072' } })
+    app.render()
+    app.postResponses.set('/officeace/models/select', latestStatus)
+    await app.click('保存模型配置')
+    assert.equal(latest(app.writes).body.updatedAt, 4)
+    app.unmount()
+  }
+})
+
+test('OfficeAce keeps a conflict warning visible when a different account replaces the open catalog', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', { ...officeSignedIn, models: [officeReasoner] })
+  app.go('models')
+  app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel()).props.onChange({ target: { value: '262144' } })
+  app.render()
+  app.postResponses.set('/officeace/models/select', Response.json({ ok: false }, { status: 409 }))
+  const save = app.click('保存模型配置')
+  await new Promise(setImmediate)
+  await app.settle('/officeace/status', officeReady)
+  await save
+  assert.match(app.text(app.panel()), /测试账号 · A.*账号或目录已变更/)
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+  assert.equal(app.writes.length, 1)
+  app.unmount()
+})
+
+test('OfficeAce pages long catalogs, keeps a rejected draft for correction and can restore the saved selection', async () => {
+  const app = openOfficeSettings()
+  const models = Array.from({ length: 55 }, (_, i) => ({ ...officeModel, id: 'model-' + i, name: 'model-' + i }))
+  await app.settle('/officeace/status', { ...officeReady, models })
+  app.go('models')
+  const checks = () => app.findAll(node => node.props.className === 'dcad-model-check', app.panel())
+  assert.equal(checks().length, 50)
+  await app.click('显示更多模型')
+  assert.equal(checks().length, 55)
+  app.postResponses.set('/officeace/models/select', { ok: false, error: '目录已变化，请刷新' })
+  await app.input('model-54').props.onChange({ target: { checked: false } })
+  app.render()
+  assert.equal(app.writes.length, 0)
+  await app.click('保存模型配置')
+  assert.match(app.text(app.one(node => node.props.role === 'alert', app.panel())), /目录已变化/)
+  assert.equal(app.input('model-54').props.checked, false)
+  await app.click('放弃修改')
+  assert.equal(app.input('model-54').props.checked, true)
+  app.unmount()
+})
+
+test('the OfficeAce Models card opens the OfficeAce channel once without requesting CodeArts data', async () => {
+  const openSection = vi.fn()
+  let update: (id: string) => void
+  const app = harness('provider-card', { provider: { provider: 'officeace-dock', active: true } }, {
+    get(name) {
+      if (name === 'slots') return { entries: () => [{ store: { create: () => ({ actions: { openSection } }) } }] }
+      if (name === 'remote') return { $on: (_, handler) => { update = handler } }
+    },
+  })
+  assert.deepEqual(app.pending.map(request => request.path), ['/officeace/status'])
+  await app.settle('/officeace/status', officeReady)
+  assert.match(app.text(app.render()), /已启用 1 \/ 1 个模型/)
+  update!('codearts-dock')
+  assert.equal(app.pending.length, 0)
+  update!('officeace-dock')
+  await app.settle('/officeace/status', { ...officeLinked, hostAvailable: false })
+  assert.match(app.text(app.render()), /暂时无法读取模型目录/)
+  app.one(node => node.type === 'button' && app.text(node) === '管理模型').props.onClick()
+  assert.deepEqual(openSection.mock.calls, [['dsh-codearts-dock']])
+  app.exposed.showSettings()
+  assert.deepEqual(app.pending.map(request => request.path), ['/officeace/status'])
+  await app.settle('/officeace/status', officeReady)
+  const selected = app.one(node => node.props.role === 'tab' && node.props['aria-selected'])
+  assert.equal(app.text(selected), '模型1')
+  const panel = app.one(node => node.props.role === 'tabpanel' && !node.props.hidden)
+  assert.equal(panel.props.id, selected.props['aria-controls'])
+  assert.match(app.text(panel), /Reasoner/)
+  assert.doesNotMatch(app.text(panel), /打开浏览器授权/)
+  app.unmount()
+  app.exposed.showSettings()
+  assert.equal(app.one(node => node.type === 'button' && app.text(node) === '码道 CodeArts').props['aria-pressed'], true)
+  app.unmount()
+})
+
+test('native Models card follows Dock updates and opens its model tab once', async () => {
+  const openSection = vi.fn()
+  const unsubscribe = vi.fn()
+  let update: (provider: string) => void
+  const app = harness('provider-card', { provider: { provider: 'codearts-dock', active: true } }, {
+    get(name) {
+      if (name === 'slots') return { entries: slot => slot === 'sidebar.settings'
+        ? [{ store: { create: () => ({ actions: { openSection } }) } }] : [] }
+      if (name === 'remote') return { $on(event, listener) {
+        assert.equal(event, 'llm/models-updated')
+        update = listener
+        return unsubscribe
+      } }
+    },
+  })
+  assert.deepEqual(app.pending.map(request => request.path), ['/models'])
+  await app.settle('/models', { ...initialModels, enabledIds: ['reasoner'] })
+  assert.match(app.text(app.render()), /已启用 1 \/ 2 个模型 · 本地缓存/)
+  update!('codearts')
+  assert.equal(app.pending.length, 0)
+  update!('codearts-dock')
+  update!('codearts-dock')
+  assert.equal(app.pending[0].options.signal?.aborted, true)
+  await app.settle('/models', initialModels)
+  assert.match(app.text(app.render()), /正在同步模型目录/)
+  await app.settle('/models', { ...initialModels, source: 'gateway', enabledIds: [] })
+  assert.match(app.text(app.render()), /已启用 0 \/ 2 个模型/)
+  assert.doesNotMatch(app.text(app.render()), /本地缓存/)
+  update!('codearts-dock')
+  await app.settle('/models', { ...initialModels, source: 'gateway', error: 'PRIVATE', models: [
+    { id: 'short', context: 32768 }, { id: 'long', context: 262144 },
+  ] })
+  assert.match(app.text(app.render()), /已启用 2 \/ 2 个模型 · 聊天可选 1 个 · 刷新失败/)
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE|本地缓存/)
+  assert.equal(app.writes.length, 0)
+  app.one(node => node.type === 'button' && app.text(node) === '管理模型').props.onClick()
+  assert.deepEqual(openSection.mock.calls, [['dsh-codearts-dock']])
+  app.exposed.showSettings()
+  assert.equal(unsubscribe.mock.calls.length, 1)
+  const selectedTab = () => app.text(app.one(node => node.props.role === 'tab' && node.props['aria-selected']))
+  assert.match(selectedTab(), /^模型/)
+  app.unmount()
+  app.exposed.showSettings()
+  assert.match(selectedTab(), /^账号/)
+  app.unmount()
+})
+
+test('native Models card isolates unrelated providers and stays usable offline', async () => {
+  for (const provider of [{ provider: 'codearts' }, { provider: 'codearts-dock', active: false }, { provider: 'officeace' }, { provider: 'officeace-dock', active: false }]) {
+    const other = harness('provider-card', { provider })
+    assert.equal(other.render(), null)
+    assert.equal(other.pending.length, 0)
+    other.unmount()
+  }
+  const app = harness('provider-card', { provider: { provider: 'codearts-dock' } }, {
+    get() { throw new Error('unavailable service') },
+  })
+  await app.fail('/models')
+  assert.match(app.text(app.render()), /暂时无法读取模型目录/)
+  app.one(node => node.type === 'button' && app.text(node) === '管理模型').props.onClick()
+  app.unmount()
+})
 
 test.each([
   { name: 'a CodeArts draft', projection: { next: { provider: 'codearts-dock' } }, visible: true },
@@ -325,6 +1556,30 @@ test('Dock promotions stay with their provider when both plugins expose the same
   assert.equal(original.pending.length, 0)
   assert.equal(original.intervals.length, 0)
   original.unmount()
+})
+
+test('a model switch hides the previous model promotion before the new lookup settles', async () => {
+  const props = {
+    provider: { id: 'codearts-dock', name: '码道驿站 CodeArts Dock' },
+    model: { id: 'reasoner', name: 'Reasoner' },
+    placement: 'option',
+    selected: true,
+  }
+  const app = harness('model-label', props)
+  await app.settle('/models', {
+    models: [
+      { id: 'reasoner', promo: { shortLabel: 'Reasoner offer', label: 'Reasoner offer' } },
+      { id: 'coder', promo: { shortLabel: 'Coder offer', label: 'Coder offer' } },
+    ],
+  })
+  assert.match(app.text(app.render()), /Reasoner offer/)
+  props.model = { id: 'coder', name: 'Coder' }
+  assert.doesNotMatch(app.text(app.render(false)), /Reasoner offer/, 'the previous model promotion is gated by model id')
+  await new Promise(setImmediate)
+  app.render()
+  await new Promise(setImmediate)
+  assert.match(app.text(app.render()), /Coder offer/)
+  app.unmount()
 })
 
 function modelDirectoryStore(current: { provider: string; model: string; reasoningEffort?: string } | null) {
@@ -608,6 +1863,66 @@ test('composer cannot revive a previous balance when an account record is marked
   app.unmount()
 })
 
+test('the header follows only confirmed compatible updates from the installed plugin manager', () => {
+  const openBundle = vi.fn()
+  const close = vi.fn()
+  const unsubscribe = vi.fn()
+  let notify!: () => void
+  const stable = { version: '99.0.0', bundle: true, prerelease: false }
+  const list = { status: 'listed', installed: packageVersion, versions: [stable] }
+  const check = { phase: 'checking', list }
+  const pluginManager = {
+    getSnapshot: () => ({ versions: { 'dsh-codearts-dock': check } }),
+    subscribe(listener) { notify = listener; return unsubscribe },
+  }
+  const app = harness('settings', { close }, {
+    get: name => name === 'pluginNavigation' ? { openBundle } : undefined,
+    panels: () => [{
+      module: '@deepseek-ai/dsh-client-ui-plugin-manager', options: { key: 'plugins' },
+      inject: () => ({ hooks: { pluginManager } }),
+    }],
+  })
+  const notice = () => {
+    notify()
+    app.render()
+    return app.findAll(node => node.props.className === 'dcad-brand-update', app.one(node => node.type === 'header' && node.props.className === 'dcad-brand'))
+  }
+  assert.equal(notice().length, 0)
+  check.phase = 'done'
+  list.installed = '0.0.1'
+  assert.equal(notice().length, 0)
+  list.installed = packageVersion
+  const excluded = [
+    { ...stable, prerelease: true }, { ...stable, deprecated: 'removed' }, { ...stable, incompatible: {} },
+    { ...stable, bundle: false }, { ...stable, version: packageVersion }, { ...stable, version: '0.0.1' },
+  ]
+  list.versions = excluded
+  assert.equal(notice().length, 0)
+  list.versions = [...excluded, stable]
+  const [button] = notice()
+  assert.equal(app.text(button), '有新版本')
+  assert.equal(button.props.title, 'v99.0.0')
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+  assert.equal(app.writes.length, 0)
+  button.props.onClick()
+  assert.deepEqual(openBundle.mock.calls, [['dsh-codearts-dock']])
+  assert.equal(close.mock.calls.length, 1)
+  list.versions = []
+  assert.equal(notice().length, 0)
+  app.unmount()
+  assert.equal(unsubscribe.mock.calls.length, 1)
+})
+
+test('diagnostics can identify the running plugin even when the first status request fails', async () => {
+  const app = harness()
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-diagnostics')).props.onClick()
+  app.render()
+  await app.fail('/status')
+  const panel = app.one(node => node.props.role === 'tabpanel' && !node.props.hidden)
+  assert.ok(app.text(panel).includes(`插件版本 v${packageVersion}`))
+  app.unmount()
+})
+
 test('client components preserve settings and composer interactions', async () => {
 const app = harness()
 assert.deepEqual(app.pending.map((request) => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
@@ -661,6 +1976,8 @@ await app.settle('/status', status)
 await app.settle('/account', { ok: true, account: 'SECRET_ACCOUNT', userId: 'SECRET_USER', roles: ['SECRET_ROLE'], credit: { total: 1000, remain: 99 } })
 await button('复制脱敏诊断信息').props.onClick()
 const report = JSON.parse(app.copied[0])
+assert.ok(app.text(panel('diagnostics')).includes(`插件版本 v${packageVersion}`))
+assert.equal(report.pluginVersion, packageVersion)
 assert.equal(report.catalog.hasError, true)
 assert.equal(report.credential.savedAkSet, true)
 assert.equal(report.credential.savedSkSet, true)
@@ -730,15 +2047,18 @@ await drain()
 
 assert.equal(features.findAll((node) => node.props.role === 'tab').length, 4)
 const brand = features.one((node) => node.props.className === 'dcad-brand')
-assert.match(features.text(brand), /码道驿站.*华为云码道模型.*账号与积分管理/)
+assert.match(features.text(brand), /码道驿站.*华为云码道与果办.*账号、积分与模型管理/)
 const brandActions = features.one((node) => node.props.className === 'dcad-brand-actions', brand)
 const starLink = features.one((node) => node.props.className === 'dcad-brand-encourage')
 assert.equal(starLink.type, 'a')
 assert.equal(starLink.props.href, 'https://github.com/Jensen0925/dsh-codearts-dock')
-assert.match(features.text(starLink), /点个 Star\s*★/)
-assert.equal(brandActions.props.children[0], starLink)
-assert.equal(brandActions.props.children[1].props.className, 'dcad-brand-version')
-assert.equal(features.text(brandActions.props.children[1]), `v${packageVersion}`)
+assert.equal(features.text(starLink), '点个 Star')
+const starIcons = features.findAll(node => node.type === 'svg', starLink)
+assert.equal(starIcons.length, 2)
+assert.ok(starIcons.every(icon => icon.props['aria-hidden'] === true))
+assert.equal(starIcons[1].props.className, 'dcad-brand-star')
+assert.equal(features.text(brandActions), features.text(starLink))
+assert.ok(!features.text(brand).includes(packageVersion))
 assert.deepEqual(
   features.findAll((node) => node.props.role === 'tab').map((node) => features.text(node)),
   ['账号1', '模型4', '活动记录', '诊断'],
@@ -1648,6 +2968,7 @@ test('activity loads on demand, filters, retries without losing history, and con
   assert.equal(app.findAll((node) => node.type === 'li', panel()).length, 1, 'refresh failures retain the last history')
   app.controls.confirmAnswer = false
   await button('清空记录').props.onClick(); app.render()
+  assert.match(latest(app.confirmations), /全部 2 条/, 'clearing affects all local records even when filtered')
   assert.equal(app.writes.length, 0, 'cancelling does not clear records')
   app.controls.confirmAnswer = true
   app.postResponses.set('/activities/clear', { ok: false })
@@ -1666,6 +2987,59 @@ test('activity loads on demand, filters, retries without losing history, and con
   assert.match(app.text(panel()), /活动记录已清空/)
   assert.match(app.text(panel()), /暂无活动记录/)
   assert.equal(button('清空记录').props.disabled, true)
+  assert.equal(app.findAll(node => node.type === 'select', panel()).length, 0)
+  const reload = button('刷新记录').props.onClick()
+  await app.settle('/activities', { ok: true, records }); await reload
+  assert.equal(filter('活动类型').props.value, 'all')
+  assert.equal(filter('活动结果').props.value, 'all')
+  app.unmount()
+})
+
+test('activity folds only consecutive events on the same local day and counts events before folding', async () => {
+  const app = harness()
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-activity')).props.onClick()
+  app.render()
+  const at = new Date(2026, 11, 2, 0, 4).getTime()
+  const failure = (minutes: number) => ({
+    id: String(minutes), at: at - minutes * 60_000, action: 'models.request', category: 'models',
+    status: 'error', details: { reason: 'network', phase: 'partial' },
+  })
+  const records = [
+    failure(0), failure(1),
+    { id: 'saved', at: at - 120_000, action: 'settings.save', category: 'system', status: 'success', details: {} },
+    failure(3), failure(5),
+    { id: 'checkin', at: at - 420_000, action: 'checkin.auto', category: 'checkin', status: 'warning', details: { failed: 1, skipped: 0 } },
+  ]
+  await app.settle('/activities', { ok: true, records })
+  const panel = () => app.one(node => node.props.id?.endsWith('-panel-activity'))
+  const select = (index: number, value: string) => {
+    app.findAll(node => node.type === 'select', panel())[index].props.onChange({ target: { value } })
+    app.render()
+  }
+  assert.match(app.text(panel()), /共 6 条/)
+  assert.equal(app.one(node => node.props.role === 'region', panel()).props.tabIndex, 0)
+  select(1, 'issues')
+  assert.match(app.text(panel()), /显示 5 \/ 6 条/)
+  const days = app.findAll(node => node.type === 'ol', panel())
+  assert.equal(days.length, 2)
+  assert.deepEqual(days.map(day => app.findAll(node => node.type === 'li', day).length), [2, 2])
+  assert.match(app.text(days[0]), /共 2 次.*网络异常.*已收到部分输出/)
+  assert.match(app.text(days[1]), /模型调用异常.*部分异常.*1 项失败/)
+  assert.doesNotMatch(app.text(days[1]), /跳过 0/)
+  const repeated = app.one(node => node.type === 'details', panel())
+  assert.deepEqual(app.findAll(node => node.type === 'time', repeated).map(node => node.props.dateTime),
+    records.slice(0, 2).map(record => new Date(record.at).toISOString()))
+  select(0, 'models')
+  assert.match(app.text(panel()), /显示 4 \/ 6 条/)
+  assert.equal(app.findAll(node => node.type === 'li', panel()).length, 3)
+  select(0, 'account')
+  assert.match(app.text(panel()), /没有符合筛选条件/)
+  app.one(node => node.type === 'button' && app.text(node) === '重置筛选', panel()).props.onClick()
+  app.render()
+  assert.match(app.text(panel()), /共 6 条.*保存偏好设置/)
+  assert.equal(app.findAll(node => node.type === 'li', panel()).length, 5)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
 })
 
 const modelContextFixture = (context?: number, contextLimit = 524288) => ({
@@ -3052,6 +4426,16 @@ test('image filters follow declaration, not user choice, while unsupported rows 
   assert.equal(app.writes.length, 0)
 })
 
+test('profile model preferences wait for an identified account', async () => {
+  const app = harness()
+  await app.settle('/models', { ...modelContextFixture(), scope: null, source: 'fallback', selectionNeedsAccount: true, loading: false })
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  assert.match(app.text(app.render()), /请先连接码道账号/)
+  assert.equal(app.one(node => node.props['aria-label'] === 'Coder').props.disabled, true)
+  assert.equal(app.one(node => node.type === 'button' && app.text(node) === '保存模型配置').props.disabled, true)
+  app.unmount()
+})
+
 test('catalog discovery keeps polling after transient errors and releases the timer and pending read', async () => {
   const app = harness()
   const models = { ...modelContextFixture(), scope: 'alpha', testSource: 'file', testAccountId: 'a' }
@@ -3734,6 +5118,30 @@ async function openDiagnostics(overrides: Record<string, any> = {}, record?: Rec
   return { app, responses, button, go, panel, drain }
 }
 
+test('diagnostics keep current readings, history and collapsed reports separate', async () => {
+  const { app, panel, button } = await openDiagnostics({
+    '/status': { ok: true, credential: { configured: true, source: 'file' },
+      catalog: { source: 'cache', models: 12, error: 'PRIVATE_CATALOG_ERROR' },
+      lastFailure: { at: 5555, reason: 'network', phase: 'partial' } },
+  })
+  const rows = app.findAll(node => node.props.className === 'dcad-reading', panel())
+  assert.equal(rows.length, 3)
+  assert.match(app.text(rows[0]), /^当前连接.*模型目录需要检查/)
+  assert.match(app.text(rows[1]), /凭证已配置.*账号池/)
+  assert.match(app.text(rows[2]), /正在使用缓存目录.*12 个模型/)
+  assert.equal(app.one(node => node.type === 'button', rows[0]), button('刷新积分'))
+  assert.equal(app.one(node => node.type === 'button', rows[2]), button('重新同步目录'))
+  const history = app.one(node => node.type === 'section' && node.props.className.includes('dcad-diag-history'), panel())
+  assert.match(app.text(history), /最近一次模型调用异常.*网络异常.*已收到部分输出/)
+  const files = app.one(node => node.props.className?.includes('dcad-diag-files'), panel())
+  const [technical, redacted] = app.findAll(node => node.type === 'details', files)
+  assert.ok(!technical.props.open && !redacted.props.open)
+  assert.equal(app.text(technical).match(/PRIVATE_CATALOG_ERROR/g)?.length, 1)
+  assert.doesNotMatch(app.text(redacted), /PRIVATE_CATALOG_ERROR/)
+  assert.equal(app.one(node => node.type === 'pre', redacted).props.tabIndex, 0)
+  app.unmount()
+})
+
 test('diagnostics report a failing local chat account even when desktop fallback is healthy', async () => {
   const { app, panel, button } = await openDiagnostics({
     '/status': { ok: true, credential: { configured: true, source: 'codearts' }, catalog: { source: 'gateway' },
@@ -3743,7 +5151,8 @@ test('diagnostics report a failing local chat account even when desktop fallback
       { id: 'local-id', label: '本机甲', authType: 'browser', health: { state: 'credentials' }, error: 'PRIVATE_ERROR' },
     ] },
   })
-  assert.match(app.text(panel()), /凭证需要检查.*新请求首选 本机甲.*当前连接.*检查登录状态/)
+  assert.match(app.text(panel()), /当前连接.*检查登录状态/)
+  assert.match(app.text(panel()), /凭证需要检查.*新请求首选 本机甲/)
   assert.doesNotMatch(app.text(panel()), /凭证和目录正常|请在本机码道客户端重新登录/)
   assert.equal(button('重新授权').props.disabled, false)
   await button('复制脱敏诊断信息').props.onClick()
@@ -3768,7 +5177,8 @@ test('diagnostics follow pool cooldowns and refresh only the preferred local acc
   assert.doesNotMatch(app.text(panel()), /凭证和目录正常|刷新积分|当前账号积分不足/)
   app.controls.now = until - 30_000
   app.render()
-  assert.match(app.text(panel()), /新请求首选 备用乙.*凭证和目录正常/)
+  assert.match(app.text(panel()), /凭证和目录正常/)
+  assert.match(app.text(panel()), /新请求首选 备用乙/)
   assert.doesNotMatch(app.text(panel()), /当前账号积分不足/)
   app.postResponses.set('/accounts/check', { ok: false, error: 'Offline' })
   await button('刷新积分').props.onClick()
@@ -3791,6 +5201,28 @@ test('diagnostics follow pool cooldowns and refresh only the preferred local acc
   assert.match(app.text(panel()), /凭证和目录正常/)
   assert.doesNotMatch(app.text(panel()), /新请求首选 备用乙/)
   app.unmount()
+})
+
+test('a cooldown beyond the 32-bit timer limit still wakes diagnostics after its capped timer re-arms', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    const base = Date.now()
+    const until = base + 3_000_000_000
+    const { app, panel } = await openDiagnostics({
+      '/accounts': { ok: true, activeId: 'current', routing: { enabled: true, memberIds: ['current'], cooldowns: [{ id: 'current', until }] },
+        accounts: [{ id: 'current', label: '主账号', credit: { remain: 10 }, health: { state: 'available' } }] },
+    })
+    assert.match(app.text(panel()), /入池账号均在冷却中/)
+    app.controls.now = base + 2147483647
+    await vi.advanceTimersByTimeAsync(2147483647)
+    app.render()
+    assert.match(app.text(panel()), /入池账号均在冷却中/, 'the capped timer has not reached the deadline yet')
+    app.controls.now = until
+    await vi.advanceTimersByTimeAsync(3_000_000_000 - 2147483647)
+    app.render()
+    assert.doesNotMatch(app.text(panel()), /入池账号均在冷却中/)
+    app.unmount()
+  } finally { vi.useRealTimers() }
 })
 
 test.each([
@@ -3877,6 +5309,10 @@ test.each(['zero', 'unavailable', 'offline', 'changed'])('diagnostic credit refr
   } else {
     assert.match(primary, /积分10上次结果/)
     assert.doesNotMatch(primary, /可用/)
+    if (outcome === 'offline') {
+      assert.match(primary, /未读取/, 'a failed balance read invalidates the old check-in eligibility')
+      assert.doesNotMatch(primary, /今日已签/)
+    }
   }
   assert.equal(app.pending.length, 0)
   app.unmount()
@@ -3943,7 +5379,8 @@ test('diagnostics distinguish failed catalog sync, an unavailable snapshot and a
   await sync
   app.render()
   assert.match(app.text(panel()), /部分状态未能更新.*无法确认当前连接和目录状态/)
-  assert.doesNotMatch(app.text(panel()), /凭证和目录正常|模型目录已同步/)
+  assert.match(app.text(panel()), /最近一次模型调用异常.*上次读取的状态/)
+  assert.doesNotMatch(app.text(panel()), /凭证和目录正常|模型目录已同步|本机暂无记录/)
   await button('复制脱敏诊断信息').props.onClick()
   assert.equal(JSON.parse(latest(app.copied)).statusStale, true)
   assert.doesNotMatch(latest(app.copied), /PRIVATE_GATEWAY|Offline refresh failure/)
@@ -3953,8 +5390,16 @@ test('diagnostics distinguish failed catalog sync, an unavailable snapshot and a
   await drain()
   await reload
   app.render()
+  assert.match(app.text(panel()), /凭证和目录正常/)
+  assert.match(app.text(panel()), /模型目录已同步/)
+  assert.doesNotMatch(app.text(panel()), /无法确认当前连接/)
+  assert.equal(button('重新同步目录').props.disabled, false)
+  const resync = button('重新同步目录').props.onClick()
+  await app.settle('/refresh', { ok: true, source: 'gateway' })
+  await drain()
+  await resync
+  app.render()
   assert.match(app.text(panel()), /模型目录已同步.*凭证和目录正常/)
-  assert.doesNotMatch(app.text(panel()), /无法确认当前连接|重新同步目录/)
   assert.deepEqual(app.writes, [])
   app.unmount()
 })

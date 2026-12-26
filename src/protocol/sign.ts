@@ -51,9 +51,42 @@ export function formatSdkDate(date = new Date()) {
  * @param {string} pathname request path without a query.
  * @returns {string} the canonical form.
  */
+const rfc3986Encode = (value: string) =>
+  encodeURIComponent(value).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+
 export function canonicalUri(pathname) {
-  const encoded = pathname.split('/').map((segment) => encodeURIComponent(segment)).join('/')
+  // URL.pathname is already percent-encoded: decode before encoding so an
+  // existing %20 is not turned into %2520. RFC 3986 also requires !'()* to
+  // be escaped, unlike encodeURIComponent's default.
+  const encoded = pathname.split('/').map((segment) => {
+    let raw = segment
+    try { raw = decodeURIComponent(segment) } catch {}
+    return rfc3986Encode(raw)
+  }).join('/')
   return encoded.endsWith('/') ? encoded : `${encoded}/`
+}
+
+/**
+ * Canonical query string: URI-encode every name and value, then sort by the
+ * encoded name as Huawei Cloud's SDK-HMAC-SHA256 spec requires. A raw search
+ * string cannot be used directly because parameter order and escaping are
+ * part of the signed text.
+ */
+export function canonicalQueryString(search) {
+  const raw = search.startsWith('?') ? search.slice(1) : search
+  if (!raw) return ''
+  const entries: Array<[string, string]> = []
+  for (const part of raw.split('&')) {
+    if (part === '') continue
+    const at = part.indexOf('=')
+    const name = at < 0 ? part : part.slice(0, at)
+    const value = at < 0 ? '' : part.slice(at + 1)
+    let plainName, plainValue
+    try { plainName = decodeURIComponent(name); plainValue = decodeURIComponent(value) } catch { plainName = name; plainValue = value }
+    entries.push([rfc3986Encode(plainName), rfc3986Encode(plainValue)])
+  }
+  entries.sort((left, right) => left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : left[1] < right[1] ? -1 : left[1] > right[1] ? 1 : 0)
+  return entries.map(([name, value]) => `${name}=${value}`).join('&')
 }
 
 /** Sort and join the headers into the canonical block plus the signed-name list. */
@@ -83,6 +116,7 @@ function hostHeader(url) {
  * @param {string} [input.body] request body text; ignored when `bodyBytes` is given.
  * @param {Uint8Array} [input.bodyBytes] binary body (already-encrypted payloads); takes precedence over `body`.
  * @param {{ak: string, sk: string, securityToken: string}} input.credentials temporary or permanent key triple.
+ * @param {string} [input.projectId] optional project scope for the permission service.
  * @param {string} [input.sdkDate] fixed timestamp, for tests.
  * @returns {Record<string, string>} headers to send verbatim.
  */
@@ -99,12 +133,13 @@ export function signRequest(input) {
     'X-Security-Token': credentials.securityToken,
   }
   if (contentType) headersToSign['Content-Type'] = contentType
+  if (input.projectId) headersToSign['X-Project-Id'] = input.projectId
 
   const { block, signed } = canonicalHeaders(headersToSign)
   const canonicalRequest = [
     method.toUpperCase(),
     canonicalUri(url.pathname),
-    url.search ? url.search.slice(1) : '',
+    canonicalQueryString(url.search),
     block,
     signed,
     payloadHash,

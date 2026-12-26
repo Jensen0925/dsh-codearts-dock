@@ -5,6 +5,7 @@ import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
+import { Readable } from 'node:stream'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -72,21 +73,29 @@ assert.equal(typeof loaded.meta, 'object', 'the package entry must expose plugin
 if (register) {
   const registrations = { adapters: 0, directories: 0, discoveries: 0, routes: 0 }
   const disposers = []
+  const routes = new Map()
+  const providers = ['codearts-dock', 'officeace-dock']
   const ctx = {
     effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); return dispose },
     get() {}, emit() {},
     llm: {
-      registerAdapter(providers, adapter) {
-        assert.deepEqual(providers, ['codearts-dock'])
+      listProviders: () => providers.slice(0, registrations.adapters).map(id => ({ id })),
+      registerAdapter(ids, adapter) {
+        assert.deepEqual(ids, [providers[registrations.adapters]])
         assert.equal(typeof adapter.stream, 'function')
         registrations.adapters++
         return () => {}
       },
-      registerConfigurableProviders(entries) { assert.equal(entries[0].provider, 'codearts-dock'); registrations.directories++; return () => {} },
+      registerConfigurableProviders(entries) { assert.equal(entries[0].provider, providers[registrations.directories++]); return () => {} },
       registerModelDiscovery(namespace, discover) { assert.equal(typeof discover, 'function'); registrations.discoveries++; return () => {} },
     },
     inject(services, activate) {
-      activate({ effect: ctx.effect, webServer: { register(route) { assert.equal(typeof route.handler, 'function'); registrations.routes++; return () => {} } } })
+      activate({ effect: ctx.effect, webServer: { register(route) {
+        assert.equal(typeof route.handler, 'function')
+        routes.set(route.path, route.handler)
+        registrations.routes++
+        return () => routes.delete(route.path)
+      } } })
     },
   }
   try {
@@ -96,11 +105,51 @@ if (register) {
     assert.equal(registrations.directories, 1)
     assert.equal(registrations.discoveries, 1)
     assert.ok(registrations.routes > 0, 'the installed archive registers its HTTP routes')
+    // Exercise the packed login and model client without installing a second
+    // provider, invoking the desktop browser, or contacting any remote service.
+    globalThis.fetch = async input => {
+      const path = new URL(String(input)).pathname
+      switch (path) {
+        case '/v1/claw/auth/state': return Response.json({ state: 'offline-state' })
+        case '/v1/claw/auth/code': return Response.json({ code: 'offline-code' })
+        case '/v1/oauth2/tokens': return Response.json({ credentials: {
+          access_key_id: 'offline-ak', secret_access_key: 'offline-sk', security_token: 'offline-token',
+          expiration: new Date(Date.now() + 3600_000).toISOString(),
+        } })
+        case '/v1/claw/client-permission-validate': return Response.json({
+          account_id: 'offline-user', subscription: { model_info: {
+            model_auth_info: { model_app_key: 'offline-app', model_app_secret: 'offline-secret' },
+            model_api_url_base: 'modelgw-0004.officeace.cn-southwest-2.huaweicloud-agentarts.com',
+          } },
+        })
+        case '/v2/models': return Response.json({ data: [{ id: 'fixture' }] })
+        default: throw new Error('Unexpected request in offline verification')
+      }
+    }
+    const office = (path: string, body: object = {}) => {
+      const url = '/plugins/dsh-codearts-dock/officeace' + path
+      const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+        method: 'POST', url, headers: {}, socket: { remoteAddress: '127.0.0.1' },
+      })
+      return new Promise<any>(resolve => routes.get(url)(req, {
+        setHeader() {}, writeHead() {}, end(text) { resolve(JSON.parse(text)) },
+      }))
+    }
+    const login = await office('/auth/start')
+    assert.ok(login.ok && login.sessionId)
+    assert.equal((await office('/auth/poll', { sessionId: login.sessionId })).stage, 'complete')
+    const result = await office('/status')
+    assert.equal(result.hostAvailable, false)
+    assert.equal(result.accounts[0].kind, 'native')
+    assert.equal(result.models[0].id, 'fixture')
+    assert.equal(registrations.adapters, 2)
+    assert.equal(registrations.directories, 2)
+    assert.equal(registrations.discoveries, 1, 'the two channels share one settings namespace')
   } finally {
     for (const dispose of disposers.reverse()) await dispose()
     await new Promise(done => setImmediate(done))
   }
-  console.log('entry: installed archive registers adapter, provider directory, discovery and HTTP routes')
+  console.log('entry: installed archive registers CodeArts and on-demand OfficeAce, discovery and HTTP routes')
 }
 console.log(`entry: ${pkg.main} exists and imports successfully`)
 } finally {

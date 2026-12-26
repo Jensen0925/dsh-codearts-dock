@@ -60,8 +60,9 @@ function cleanRecord(value: unknown): ActivityRecord | null {
   if (typeof value.at !== 'number' || !Number.isSafeInteger(value.at) || value.at < 0 || value.at > MAX_TIMESTAMP) return null
   if (typeof value.action !== 'string' || !ACTIONS.has(value.action) || value.category !== categoryOf(value.action)) return null
   if (typeof value.status !== 'string' || !STATUSES.has(value.status) || !plain(value.details)) return null
+  const id = value.id.toLowerCase()
   return {
-    id: value.id, at: value.at, action: value.action,
+    id, at: value.at, action: value.action,
     category: categoryOf(value.action), status: value.status as ActivityStatus,
     details: cleanDetails(value.details),
   }

@@ -69,6 +69,8 @@ export class Catalog {
   listeners: Set<() => void>
   lastChanges: (ReturnType<typeof diffModels> & { at: number }) | null
   scope: string | null = null
+  /** Keep the static roster out of the picker during initial account discovery. */
+  deferFallback = false
   private generation = 0
   private disposed = false
   private request: { revision: string; controller: AbortController; valid: () => boolean } | null = null
@@ -219,6 +221,7 @@ export class Catalog {
 
   /** The models the rest of the plugin may offer, after the selection. */
   visible() {
+    if (this.deferFallback && this.source === 'fallback') return []
     const models = this.current
     if (this.enabledIds === null) return models
     const wanted = new Set(this.enabledIds)

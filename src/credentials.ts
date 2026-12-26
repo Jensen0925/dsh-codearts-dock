@@ -427,7 +427,9 @@ export class CredentialProvider {
       this.renewTimer = null
     }
     if (!this.cached?.expiresAtMs) return
-    const delay = Math.max(60_000, this.cached.expiresAtMs - Date.now() - this.renewMarginMs)
+    // Node clamps a setTimeout over 2^31-1 to 1ms; an explicitly long-lived
+    // credential would then re-verify in a busy loop. Cap and re-arm instead.
+    const delay = Math.min(2_147_483_647, Math.max(60_000, this.cached.expiresAtMs - Date.now() - this.renewMarginMs))
     // `unref` keeps a pending renewal from holding the Host process open.
     this.renewTimer = setTimeout(() => {
       this.cached = null

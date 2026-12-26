@@ -26,6 +26,10 @@ test('explicit installations take priority and support a package root, app bundl
   for (const installDir of [systemApp, `${systemApp}/Contents/Resources`, systemArchive, `${systemArchive}/dsh`]) {
     assert.deepEqual(findInstalledHost({ installDir, exists: path => path === systemArchive }), { kind: 'asar', path: systemArchive })
   }
+  assert.deepEqual(
+    findInstalledHost({ installDir: `${systemArchive}/dsh/node_modules/@deepseek-ai/dsh`, exists: path => path === systemArchive }),
+    { kind: 'asar', path: systemArchive },
+  )
   assert.throws(() => findInstalledHost({ installDir: join(scratch, 'missing'), exists: () => false }), /DSH_INSTALL_DIR/)
 })
 

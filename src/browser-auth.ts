@@ -45,6 +45,7 @@ export function authorizeUrl(options: { clientId: string; authStyle: AuthStyle; 
 }
 export function allowedPortalRedirect(value: string) {
   try {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 8192 || !/^[\x21-\x7e]+$/.test(value)) return false
     const url = new URL(value)
     return url.protocol === 'https:' && url.hostname === 'codearts.huaweicloud.com' && (!url.port || url.port === '443') && !url.username && !url.password && url.pathname.startsWith('/portal/') && !url.hash && !/%2f|%5c/i.test(url.pathname)
   } catch { return false }

@@ -54,6 +54,16 @@ test('redirects are limited to HTTPS official portal paths with no credentials o
   const credentialUrl = new URL('https://codearts.huaweicloud.com/portal/success')
   credentialUrl.username = 'test-user'; credentialUrl.password = 'test-password'
   for (const value of [credentialUrl.toString(), 'http://codearts.huaweicloud.com/portal/success', 'https://evil.test/portal/success', 'https://codearts.huaweicloud.com.evil.test/portal/success', 'https://codearts.huaweicloud.com:8443/portal/success', 'https://codearts.huaweicloud.com/other/success', 'https://codearts.huaweicloud.com/portal/a%2fb', 'https://codearts.huaweicloud.com/portal/a#secret', 'javascript:alert(1)']) assert.equal(allowedPortalRedirect(value), false, value)
+  for (const value of ['https://codearts.huaweicloud.com/portal/success\nX-Evil: 1', 'https://codearts.huaweicloud.com/portal/success\r\nX-Evil: 1', 'https://codearts.huaweicloud.com/portal/\u0000', 'https://codearts.huaweicloud.com/portal/中文']) assert.equal(allowedPortalRedirect(value), false, JSON.stringify(value))
+})
+
+test('a redirect with control characters is rejected instead of reaching a response header', async () => {
+  const session = await startCallback({ ticketId })
+  try {
+    const target = encodeURIComponent('https://codearts.huaweicloud.com/portal/success\nX-Evil: 1')
+    const reply = await callback(session.port, `${CALLBACK_PATH}?secret=TEST_SECRET&redirect=${target}`)
+    assert.equal(reply.status, 400)
+  } finally { session.close() }
 })
 
 test('loopback callback rejects wrong host, methods, path, duplicate parameters and correlation', async () => {

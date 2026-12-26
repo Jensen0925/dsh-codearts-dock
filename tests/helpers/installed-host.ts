@@ -22,7 +22,10 @@ export function findInstalledHost(options: {
   }
   const explicit = (options.installDir ?? process.env.DSH_INSTALL_DIR)?.trim()
   if (explicit) {
-    const found = locate(resolve(explicit))
+    const resolved = resolve(explicit)
+    // DSH's own shell variable points at its CLI package, not its install root.
+    const cliRoot = resolved.match(/^(.*)[/\\]node_modules[/\\]@deepseek-ai[/\\]dsh$/)?.[1]
+    const found = locate(resolved) ?? (cliRoot ? locate(cliRoot) : undefined)
     if (!found) throw new Error('DSH_INSTALL_DIR does not contain the installed Host package or app.asar')
     return found
   }

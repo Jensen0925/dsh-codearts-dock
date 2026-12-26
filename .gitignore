@@ -15,3 +15,7 @@ credentials.enc
 *.log
 .idea/
 .vscode/
+
+# Local OfficeAce grants, gateway keys and atomic writes
+officeace.json
+officeace.json.*.tmp

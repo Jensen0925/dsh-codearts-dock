@@ -91,8 +91,9 @@ check('one bulk claim button serves the account pool', () => {
   )
   // Disabled when there is nothing to claim, so a press that cannot act never
   // looks like a broken button.
-  assert.ok(source.includes('disabled: anyBusy || busyId !== null || !anyClaimable'), 'disabled with nothing to claim')
-  assert.ok(source.includes("allSigned ? t('pool.allSigned')"), 'explains when the whole pool is already done')
+  assert.ok(source.includes('disabled: !anyClaimable, onClick: onCheckinAll'), 'disabled with nothing to claim')
+  assert.ok(source.includes('disabled: disabled || !!action.disabled'), 'the toolbar also respects pending account operations')
+  assert.ok(source.includes("allSigned ? 'pool.allSigned'"), 'explains when the whole pool is already done')
 })
 
 check('import lives inside the add-account card, revealed on demand', () => {
@@ -159,9 +160,11 @@ check('account actions and check-in status stay clear on narrow and touch layout
   assert.ok(!source.includes('dcad-account-menu'), 'account rows do not have an edit menu')
   assert.ok(source.includes("'pool.checkAll': ['检查全部账号'"), 'all accounts can be checked from the pool toolbar')
   has('.dcad-pool-actions{display:flex;flex-wrap:nowrap;', 'the frequent account action remains compact')
+  has('.dcad-pool-col-actions:has(>.dcad-btn-xs){flex-direction:row;', 'reauthorization shares the action line')
+  has('.dcad-pool-col-actions{margin-inline-start:auto;max-width:100%;flex-wrap:wrap}', 'credential edits can wrap separately on narrow panels')
   assert.ok(!source.includes('dcad-pool-row-menu'), 'account removal is directly available beside switching')
   assert.ok(!source.includes("t('pool.moreActions')"), 'removal is not hidden behind a more-actions disclosure')
-  assert.ok(source.includes("onClick: () => void onRemove(account)"), 'the direct removal button keeps the existing confirmation flow')
+  assert.ok(source.includes("onClick: () => onRemove(account)"), 'the direct removal button keeps the existing confirmation flow')
   has('.dcad-pool-row{display:flex;flex-wrap:wrap}', 'on narrow panels the pair can move below check-in together')
   assert.ok(!source.includes("t('health.recheck'))"), 'single-account recheck is absent from the row menu')
 })
@@ -173,12 +176,26 @@ check('narrow settings layouts follow panel width, not viewport width', () => {
   assert.ok(viewportRules.every(([, body]) => !body.includes('dcad-settings')), 'settings must adapt inside a wide window')
 })
 
+check('activity stays inline at both desktop settings widths, with and without a scrollbar', () => {
+  // 824px dialog minus the navigation rail, side padding and optional scrollbar.
+  const available = 824 - 212 - 2 * 24 - 5
+  has('grid-template-areas:"time result body action"', 'desktop rows keep their actions and details together')
+  has('.dcad-activity-filters{display:flex;', 'desktop filters share a row')
+  for (const rule of ['grid-template-areas:"time result action" "body body body"', '.dcad-activity-filters{display:grid;']) {
+    const index = source.indexOf(rule)
+    assert.ok(index >= 0, 'keep the narrow activity layout')
+    const query = source.slice(source.lastIndexOf('@container', index), index)
+    const width = query.match(/^@container dcad-settings \(max-width:(\d+)px\)/)
+    assert.ok(width && Number(width[1]) < available, 'the desktop scrollbar must not trigger the stacked layout')
+  }
+})
+
 check('settings header matches the branded reference and adapts to narrow panels', () => {
   has('.dcad-brand{display:flex;align-items:center;justify-content:space-between', 'brand row')
   has('.dcad-brand-icon{display:block;width:72px;height:72px', 'brand icon')
   has('.dcad-brand-encourage{display:inline-flex;align-items:center', 'project encouragement link')
   assert.ok(source.includes("t('brand.title')"), 'the page shows its product name')
-  assert.ok(source.includes("t('brand.version')"), 'the version badge is rendered from the package version')
+  assert.ok(!source.includes('dcad-brand-version'), 'the header has no persistent version badge')
   assert.ok(source.includes("{ id: 'activity', count: null"), 'activity appears before diagnostics')
   assert.ok(source.includes("{ id: 'diagnostics', count: null"), 'diagnostics remains available as the final tab')
 })
@@ -485,9 +502,11 @@ check('the model catalog has search, active filter, and useful sorting', () => {
 })
 
 check('diagnostics lead with health and offer redacted copy', () => {
+  assert.ok(source.includes("t('diag.version')"), 'diagnostics identify the plugin version')
   assert.ok(source.includes('dcad-diagnostic-summary'), 'health summary is above machine details')
   assert.ok(source.includes('navigator.clipboard.writeText(reportText)'), 'one action copies the redacted report')
-  assert.ok(source.includes("h('details', { className: 'dcad-card dcad-details' }"), 'technical internals are collapsed')
+  assert.ok(source.includes('dcad-diag-files'), 'technical details and redacted JSON share a disclosure group')
+  has('.dcad-reading{grid-template-areas:"icon title action" ". value value"', 'narrow readings use the space below their actions')
 })
 
 check('settings tab panels stay mounted and have matching controls', () => {

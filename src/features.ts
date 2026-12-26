@@ -1,6 +1,6 @@
 // @ts-nocheck
 /** Feature routes kept separate from protocol/credential handling. */
-import { InputError, StateConflictError, persistPreferences, portablePreferences, validatePreferences } from './preferences.js'
+import { InputError, StateConflictError, persistPreferences, portablePreferences, serializePreferences, validatePreferences } from './preferences.js'
 import { accountHealth } from './health.js'
 import { validateContextOverrides } from './catalog.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
@@ -8,15 +8,9 @@ import { readStore, removeAccount, setActiveAccount } from './accounts.js'
 import { randomUUID } from 'node:crypto'
 import { PROVIDER_ID } from './identity.js'
 
-const preferenceMutations = new WeakMap()
 // Exactly one reversible selection per plugin instance. An intervening change
 // invalidates it even if a third operation later restores the same active ID.
 const pendingAccountUndo = new WeakMap()
-function serializePreferences(settings, operation) {
-  const result = (preferenceMutations.get(settings) ?? Promise.resolve()).then(operation)
-  preferenceMutations.set(settings, result.catch(() => {}))
-  return result
-}
 
 /** Store only a fixed failure category, never the exception or upstream text. */
 export function activityReason(error) {
@@ -67,7 +61,9 @@ export function activateCatalogScope(deps, scope, isCurrent = () => true) {
       ? { enabledModelIds: deps.settings.enabledModelIds, modelOverrides: deps.settings.modelOverrides }
       : { enabledModelIds: null, modelOverrides: {} })
     scopes[scope] = selection
-    await persistPreferences({ ...selection, modelSelectionScopes: scopes, modelSelectionScope: scope }, { signal: deps.signal, isCurrent })
+    if (!deps.profileModels?.managed) {
+      await persistPreferences({ ...selection, modelSelectionScopes: scopes, modelSelectionScope: scope }, { signal: deps.signal, isCurrent })
+    }
     if (!isCurrent() || deps.signal?.aborted) return false
     deps.settings.modelSelectionScopes = scopes
     deps.settings.modelSelectionScope = scope
@@ -146,7 +142,9 @@ export function activateAccountWithPreferences(deps, body, hasEnvironment) {
       throw error
     }
     pendingAccountUndo.delete(settings)
-    if (!undo) deps.accountPool?.clear(target)
+    // An undo is also a manual choice: the account it returns to must not stay
+    // blocked by a cooldown, or the next request auto-switches straight back.
+    deps.accountPool?.clear(target)
     const result = { ok: true, activeId: target, joined: join, undone: undo }
     if (!undo && activeId && (join || activeId !== target)) {
       const token = randomUUID()
@@ -190,7 +188,6 @@ async function applyPreferencesUnlocked(deps, patch) {
     }
     if ('accountPoolIds' in validated || validated.accountAutoSwitchEnabled === true) validated.accountPoolIds = [...new Set(members)]
   }
-  const wasDailyCheckinEnabled = deps.settings.dailyCheckinEnabled === true
   if (('enabledModelIds' in validated || 'modelOverrides' in validated) && deps.settings.modelSelectionScope) {
     validated.modelSelectionScopes = { ...deps.settings.modelSelectionScopes,
       [deps.settings.modelSelectionScope]: {
@@ -198,9 +195,31 @@ async function applyPreferencesUnlocked(deps, patch) {
         modelOverrides: validated.modelOverrides ?? deps.settings.modelOverrides,
       } }
   }
-  await persistPreferences(validated, { signal: deps.signal, isCurrent })
+  if (deps.profileModels?.managed && validated.modelSelectionScopes) {
+    const { enabledModelIds, modelOverrides, modelSelectionScopes, ...local } = validated
+    await deps.profileModels.save(modelSelectionScopes, isCurrent, deps.userSave)
+    if (Object.keys(local).length) {
+      try {
+        await persistPreferences(local, { signal: deps.signal })
+      } catch {
+        // The profile has already committed. Reflect just that part of a
+        // mixed request, even on hosts that don't echo their own writes.
+        applySavedPreferences(deps, { modelSelectionScopes, ...modelSelectionScopes[deps.settings.modelSelectionScope] })
+        throw new Error('模型配置已保存，其他偏好未能写入本机，请检查配置目录后重试')
+      }
+    }
+  } else {
+    await persistPreferences(validated, { signal: deps.signal, isCurrent })
+  }
+  applySavedPreferences(deps, validated)
+  return { ok: true, preferences: portablePreferences(deps.settings) }
+}
+
+function applySavedPreferences(deps, validated) {
   deps.signal?.throwIfAborted()
-  if (deps.isCurrent?.() === false) return { ok: false, stale: true }
+  const wasDailyCheckinEnabled = deps.settings.dailyCheckinEnabled === true
+  // A successful Host update or local rename has committed the selection.
+  // Rechecking after that point could leave memory behind the stored document.
   Object.assign(deps.settings, validated)
   if ('accountAutoSwitchEnabled' in validated || 'accountPoolIds' in validated) {
     pendingAccountUndo.delete(deps.settings)
@@ -214,11 +233,11 @@ async function applyPreferencesUnlocked(deps, patch) {
     deps.catalog.configure({ enabledIds: deps.settings.enabledModelIds, overrides: deps.settings.modelOverrides })
     deps.ctx.emit('llm/models-updated', PROVIDER_ID)
   }
-  return { ok: true, preferences: portablePreferences(deps.settings) }
 }
 /** Recheck the live roster inside the preference queue and before the atomic write. */
 export function canSaveModelSelection(deps, scope) {
   return scope === deps.catalog.scope && scope === (deps.settings.modelSelectionScope ?? null) &&
+    (scope !== null || !deps.profileModels?.managed) &&
     deps.isCatalogCurrent?.() !== false &&
     (deps.catalog.source !== 'fallback' || (!deps.catalogLoading && !deps.selectionIncomplete))
 }

@@ -174,9 +174,17 @@ export function parseStreamEvent(data, eventType = '') {
     // Complete messages omit stream indexes; their array order supplies the
     // identity that fragmented deltas already carry explicitly.
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
-      out.toolCalls = choice.delta == null
-        ? delta.tool_calls.map((call, index) => call && typeof call === 'object' && !Array.isArray(call) && call.index === undefined ? { ...call, index } : call)
-        : delta.tool_calls
+      if (choice.delta == null) {
+        const used = new Set(delta.tool_calls.flatMap(call =>
+          call && typeof call === 'object' && !Array.isArray(call) && Number.isSafeInteger(call.index) ? [call.index] : []))
+        let next = 0
+        out.toolCalls = delta.tool_calls.map(call => {
+          if (!call || typeof call !== 'object' || Array.isArray(call) || call.index !== undefined) return call
+          while (used.has(next)) next += 1
+          used.add(next)
+          return { ...call, index: next++ }
+        })
+      } else out.toolCalls = delta.tool_calls
     }
     return out
   }

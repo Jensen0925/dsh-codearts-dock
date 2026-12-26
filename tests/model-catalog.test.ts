@@ -87,6 +87,18 @@ test('a malformed thinking entry preserves only its own last good levels', async
   assert.deepEqual(catalog.find('m2')?.strengths, [])
 })
 
+test('a partially invalid thinking entry preserves the last good levels instead of withdrawing the valid ones', async () => {
+  const catalog = new Catalog()
+  await catalog.refresh(client({ variants: { m1: { strengths: ['high', 'max'], default_strength: 'max' } } }))
+  const invalid = await discoverModels(client({ variants: { m1: { strengths: ['high', null], default_strength: 'high' } } }))
+  assert.ok(invalid.invalidVariants?.has('m1'), 'a mixed array is malformed, not a legitimate narrower roster')
+  const result = await catalog.refresh(client({ variants: { m1: { strengths: ['high', null], default_strength: 'high' } } }))
+  assert.deepEqual(catalog.find('m1')?.strengths, ['high', 'max'])
+  assert.equal(catalog.find('m1')?.defaultStrength, 'max')
+  assert.equal(result.changed, false)
+  assert.equal(catalog.lastChanges, null)
+})
+
 test('an offline refresh keeps cached models, selections, and overrides intact', async () => {
   const catalog = new Catalog()
   catalog.current = [{ ...base }]

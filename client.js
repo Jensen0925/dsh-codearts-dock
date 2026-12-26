@@ -1,17 +1,17 @@
 "use strict";
 /**
- * Browser half of the 码道 connector.
+ * Browser half of the CodeArts and OfficeAce connector.
  *
- * Two surfaces, both inside slots the Host already allocates:
+ * Surfaces inside slots the Host already allocates:
  *
  *   • a settings page (`settings.section`) for credentials, the model
  *     catalog, and diagnostics;
+ *   • an optional summary on the native Models page for this provider;
  *   • a credit chip beside the composer (`conversation.composer.dock`) that
  *     stays out of the way unless a 码道 model is selected.
  *
- * The Host half does all gateway work; this file only reads the small JSON
- * routes under `/plugins/dsh-codearts-dock/`. Nothing here touches
- * credentials beyond posting them once.
+ * The Host half manages gateway work and browser authorization. An optional
+ * linked OfficeAce provider retains its independent accounts and credits.
  *
  * Authored in TypeScript and compiled as a plain Client module-table script:
  * React comes from the browser module table, with no bundler or duplicate
@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
         const ROUTE = '/plugins/dsh-codearts-dock';
         /** Provider route this plugin owns; the chip only shows for these models. */
         const PROVIDER_ID = 'codearts-dock';
+        const OFFICEACE_PROVIDER_ID = 'officeace-dock';
         /** Replaced by scripts/build-client.ts with package.json's version. */
         const PACKAGE_VERSION = '1.10.0';
         /**
@@ -171,7 +172,7 @@ window.__ModuleLoader__.load({
             'cap.retry': ['仅重试失败模型', 'Retry failed models'],
             'cap.counts': ['成功 {passed} · 失败 {failed}', '{passed} passed · {failed} failed'],
             'cap.failures': ['查看失败原因', 'Review failures'],
-            'cap.requestCount': ['将发送 {count} 次文本请求，可能消耗积分。', 'Sends {count} text requests. Credits may be charged.'],
+            'cap.requestCount': ['将发送 {count} 次文本请求，可能消耗积分或产生费用。', 'Sends {count} text requests. Tests may use credits or incur charges.'],
             'cap.account': ['测试账号', 'Test account'],
             'cap.current': ['当前凭证', 'Current credentials'],
             'cap.draft': ['本次使用未保存的配置，测试不会保存修改。', 'Tests use your draft without saving it.'],
@@ -185,7 +186,7 @@ window.__ModuleLoader__.load({
             'cap.batchStopped': ['已停止', 'Stopped'],
             'cap.stop': ['停止测试', 'Stop tests'],
             'changes.title': ['目录变化：新增 {added} · 移除 {removed} · 调整 {changed}', 'Catalog changes: {added} added · {removed} removed · {changed} changed'],
-            'changes.hint': ['原有勾选与配置草稿保留；新增模型默认不启用。仅比较成功读取的目录，繁忙度不计入能力变化。', 'Existing selection and drafts are preserved; new models start disabled. Only successful catalogs are compared; congestion is excluded.'],
+            'changes.hint': ['保留仍适用的勾选和配置草稿。新增模型默认不启用。仅比较成功读取的目录，繁忙度不计入能力变化。', 'Valid selections and drafts are preserved. New models start disabled. Only successful catalogs are compared, excluding congestion.'],
             'changes.added': ['新增', 'Added'],
             'changes.removed': ['目录移除', 'Removed from catalog'],
             'changes.ratio': ['积分倍率', 'Credit multiplier'],
@@ -232,6 +233,8 @@ window.__ModuleLoader__.load({
             'models.imageUnknown': ['目录未声明支持图片', 'Image support unlisted'],
             'models.imageOverride': ['图片已开启，目录未声明支持', 'Images on, support unlisted'],
             'models.chatCount': ['聊天可选 {count} 个', '{count} in the chat picker'],
+            'models.providerCount': ['已启用 {enabled} / {total} 个模型', '{enabled} of {total} models enabled'],
+            'models.providerUnavailable': ['暂时无法读取模型目录', 'Model catalog temporarily unavailable'],
             'models.afterSave': ['保存后可选 {count} 个', '{count} in chat after saving'],
             'models.noCompatible': ['请至少勾选一个上下文达到 128K 的模型', 'Select at least one model with 128K or more context'],
             'models.changedCount': ['有 {count} 个模型的修改未保存', 'Unsaved changes to {count} models'],
@@ -246,13 +249,14 @@ window.__ModuleLoader__.load({
             'models.about': ['目录说明与使用帮助', 'About the catalog'],
             'models.clean': ['模型配置已保存', 'Model settings saved'],
             'models.incomplete': ['当前目录不完整，已保留原配置和草稿。请重读模型目录后再保存。', 'The catalog is incomplete. Your settings and draft are preserved. Reload the catalog before saving.'],
+            'models.needsAccount': ['请先连接码道账号，再为该账号保存模型配置。', 'Connect a CodeArts account to save its model settings.'],
             'models.saveHint': ['修改模型选择、能力开关、推理强度和上下文长度后，点击「保存模型配置」使修改生效。', 'Save model selection, capability switches, reasoning levels and context lengths with “Save model settings”.'],
             'models.contextLength': ['上下文长度', 'Context length'],
             'models.contextDefault': ['默认', 'Default'],
             'models.contextHint': ['为兼容宿主默认压缩预算，上下文至少为 128K；旧的小窗口配置将恢复模型默认值。', 'Context must be at least 128K for the Host’s default compaction budget; older smaller selections revert to the model default.'],
             'models.contextUnsupported': ['该模型上下文不足 128K，无法满足宿主默认压缩预算。', 'This model has less than 128K context and cannot support the Host’s default compaction budget.'],
             'models.test': ['测试模型', 'Test model'],
-            'models.testHint': ['每个模型发送一次简短文本请求，可能消耗积分。', 'Each model receives one short text request. Tests may use credits.'],
+            'models.testHint': ['每个模型发送一次简短文本请求，可能消耗积分或产生费用。', 'Each model receives one short text request. Tests may use credits or incur charges.'],
             'models.testSuccess': ['✓ 可用（{seconds}s）', '✓ Available ({seconds}s)'],
             'models.testFailed': ['✗ 测试失败（{seconds}s）', '✗ Test failed ({seconds}s)'],
             'models.testInvalid': ['未收到有效响应', 'No valid response'],
@@ -288,15 +292,19 @@ window.__ModuleLoader__.load({
             'diag.catalogSynced': ['模型目录已同步', 'Catalog synced'],
             'diag.catalogFallback': ['正在使用兜底目录', 'Using fallback catalog'],
             'diag.catalogCached': ['正在使用缓存目录', 'Using cached catalog'],
+            'diag.modelCount': ['{count} 个模型', 'Models: {count}'],
             'diag.current': ['当前连接', 'Current connection'],
-            'diag.ready': ['凭证和目录正常，未发送测试消息', 'Credentials and catalog ready. No test message sent.'],
+            'diag.ready': ['本机凭证和目录正常，未发送测试消息', 'Local credentials and catalog ready. No test message sent.'],
+            'diag.local': ['本机已配置凭证和模型目录，未发送测试消息', 'Credentials and catalog configured locally. No test message sent.'],
+            'diag.balance': ['当前账号剩余 {amount} 积分。', 'This account has {amount} credits remaining.'],
+            'diag.balancePending': ['当前账号积分待查询。', 'Credits have not been checked for this account.'],
             'diag.credit': ['积分暂不可读，仍可尝试对话', 'Credits unavailable. You can still try chatting.'],
             'diag.account': ['管理账号', 'Manage accounts'],
             'diag.models': ['管理模型', 'Manage models'],
             'diag.sync': ['重新同步目录', 'Sync catalog'],
             'diag.reload': ['刷新状态', 'Refresh status'],
             'diag.recent': ['最近一次模型调用异常', 'Last model request error'],
-            'diag.noErrors': ['本机暂无模型调用异常记录', 'No local model request errors recorded'],
+            'diag.noErrors': ['本机暂无记录', 'No local errors recorded'],
             'diag.partial': ['已收到部分输出，插件未自动重发。请先核对回复和工具执行结果，再决定是否继续。', 'Partial output received. Dock did not replay the request. Review the response and any tool actions before continuing.'],
             'diag.before': ['尚未收到回复', 'No output received'],
             'diag.credentials': ['检查登录状态和服务权限，必要时重新授权。', 'Check your sign-in and service permissions. Reauthorize if needed.'],
@@ -354,23 +362,123 @@ window.__ModuleLoader__.load({
             'transfer.confirm': ['确认导出', 'Confirm export'],
             'nav.label': ['码道驿站', 'CodeArts Dock'],
             'brand.title': ['码道驿站', 'CodeArts Dock'],
-            'brand.subtitle': ['华为云码道模型 · 账号与积分管理', 'Huawei Cloud CodeArts models · accounts and credits'],
+            'brand.subtitle': ['华为云码道与果办 · 账号、积分与模型管理', 'Huawei Cloud CodeArts and OfficeAce · accounts, credits and models'],
+            'channel.label': ['模型渠道', 'Model provider'],
+            'channel.codearts': ['码道 CodeArts', 'CodeArts'],
+            'channel.officeace': ['果办 OfficeAce', 'OfficeAce'],
+            'office.finishEdit': ['请先在「账号」页保存或取消网关编辑。', 'Save or cancel your gateway changes on the Accounts tab first.'],
+            'office.noAccount': ['请先在「账号」页登录果办或添加连接。', 'Sign in to OfficeAce or add a connection on the Accounts tab.'],
+            'office.noSelection': ['当前没有可供对话选择的模型。请检查模型目录和勾选状态。', 'No models are available in chat. Check the catalog and your selections.'],
+            'office.checkConnection': ['最近一次请求失败，请检查账号权限、积分和模型目录。', 'The last request failed. Check access, credits and the model catalog.'],
+            'diag.connectionType': ['连接方式', 'Connection type'],
+            'diag.officeGateway': ['果办分配的网关', 'OfficeAce-assigned gateway'],
+            'office.host': ['Harness 果办提供方', 'OfficeAce provider in Harness'],
+            'office.custom': ['自备网关', 'Custom gateway'],
+            'office.start': ['连接华为云果办', 'Connect to Huawei Cloud OfficeAce'],
+            'office.choose': ['回到对话，从模型选择器的「果办 OfficeAce」分组选择模型。', 'Return to chat and choose a model under OfficeAce.'],
+            'office.nativeRewards': ['积分与签到', 'Credits and check-in'],
+            'office.scopeInfo': ['操作范围', 'Scope'],
+            'office.nativeScope': ['仅当前账号 · 手动领取', 'Current account only · Manual check-in'],
+            'office.nativeHint': ['请切换到要操作的账号，再查询积分或手动签到。', 'Switch to the account you want to check before reading credits or claiming rewards.'],
+            'office.hostScope': ['原提供方管理的全部账号', 'All accounts at the original provider'],
+            'office.gatewayScope': ['计费与额度由网关管理', 'The gateway manages billing and quotas'],
+            'office.balancePending': ['待查询', 'Not checked'],
+            'office.catalogAvailable': ['已加载目录', 'Catalog loaded'],
+            'office.hostMissing': ['提供方不可用', 'Provider unavailable'],
+            'office.link': ['连接 Harness 已授权的果办', 'Connect OfficeAce from Harness'],
+            'office.linked': ['已连接 Harness 中的果办', 'Connected to OfficeAce in Harness'],
+            'office.managed': ['授权、积分、签到和账号切换由原提供方管理。', 'The original provider manages authorization, credits, check-ins and account switching.'],
+            'office.providerTools': ['Harness 果办积分', 'OfficeAce credits in Harness'],
+            'office.reauthorize': ['重新授权', 'Reauthorize'],
+            'office.native': ['华为云账号 · 浏览器授权', 'Huawei Cloud account · Browser authorization'],
+            'office.authorized': ['果办授权成功，模型目录已更新。', 'OfficeAce authorized. Model catalog updated.'],
+            'office.authRefreshFailed': ['果办授权成功，账号列表刷新失败。请点击「刷新」。', 'OfficeAce authorized. Click Refresh to reload the account list.'],
+            'office.noSubscription': ['该账号尚未获得果办模型权限。请在果办中确认开通和授权，再返回驿站登录。', 'This account has no OfficeAce model access yet. Enable and authorize it in OfficeAce, then sign in again here.'],
+            'office.differentAccount': ['登录账号与原果办账号不一致。要添加新账号，请点击「添加账号」再打开浏览器授权。', 'This is a different OfficeAce account. To add it, select “Add an account” and then “Authorize in browser”.'],
+            'office.unsupportedGateway': ['驿站暂不支持该账号的果办模型网关，未保存本次授权。', 'Dock does not yet support the OfficeAce gateway for this account. This authorization was not saved.'],
+            'office.removeNative': ['移除果办账号「{name}」并删除本机保存的果办授权信息？', 'Remove OfficeAce account “{name}” and delete its locally saved authorization data?'],
+            'office.sameAccount': [
+                '在华为云官方页面登录并单独授权果办，返回后会自动添加账号并加载模型。可使用与码道相同的华为云账号。',
+                'Sign in on the official Huawei Cloud page and authorize OfficeAce separately to add the account and load its models. You can use the same account as CodeArts.',
+            ],
+            'office.authSafety': [
+                '驿站是非官方插件。请仅登录本人有权使用的果办账号，授权信息将以明文保存在宿主本机。',
+                'Dock is an unofficial plugin. Only sign in with an OfficeAce account you are authorized to use. Authorization data is saved in plain text on this host.',
+            ],
+            'office.providerHint': ['以下操作由 Harness 中的果办提供方执行，仅适用于该提供方管理的账号。', 'These actions apply only to accounts managed by the OfficeAce provider in Harness.'],
+            'office.readCredits': ['查询积分', 'Check credits'],
+            'office.claim': ['手动签到', 'Check in'],
+            'office.claimCurrent': ['为当前果办账号「{name}」领取今日奖励？', 'Claim today’s reward for the current OfficeAce account “{name}”?'],
+            'office.balance': ['当前账号剩余 {amount} 积分。', 'This account has {amount} credits remaining.'],
+            'office.claimed': ['签到成功，已领取 {amount} 积分。', 'Checked in and claimed {amount} credits.'],
+            'office.already': ['今日已签到或暂无可领取的奖励。', 'Already checked in today or no reward available.'],
+            'office.creditsFailed': ['未能获取果办积分结果，请检查当前账号的授权和活动状态。', 'Could not verify OfficeAce credits. Check account authorization and reward availability.'],
+            'office.claimConfirm': [
+                '为 Harness 果办提供方的全部账号（包括已停用账号）领取今日奖励？',
+                'Claim today’s rewards for all accounts managed by the OfficeAce provider in Harness, including disabled accounts?',
+            ],
+            'office.providerEmpty': ['果办提供方暂无账号，请先完成浏览器授权。', 'No OfficeAce accounts yet. Authorize in your browser first.'],
+            'office.creditTotals': ['已查询 {count} 个账号，合计 {amount} 积分，失败 {failed} 个。', 'Checked {count} accounts with {amount} credits in total. {failed} checks failed.'],
+            'office.creditMissing': ['积分查询失败，共 {failed} 个账号，余额未知。', 'Could not read credits for {failed} accounts. Balance unknown.'],
+            'office.claimTotals': ['{count} 个账号共领取 {amount} 积分，{already} 个已领或暂无奖励，{failed} 个失败。', 'Claimed {amount} credits for {count} accounts. {already} already claimed or ineligible, {failed} failed.'],
+            'office.providerError': ['果办提供方未返回有效结果，请在原提供方中检查授权和操作记录。', 'No valid result from the OfficeAce provider. Check authorization and activity in its settings.'],
+            'office.unavailable': [
+                '原 Harness 果办提供方不可用。你也可以在上方直接登录果办。',
+                'The linked OfficeAce provider in Harness is unavailable. You can sign in to OfficeAce directly above.',
+            ],
+            'office.gateway': ['添加兼容网关', 'Add compatible gateway'],
+            'office.unlink': ['断开连接', 'Disconnect'],
+            'office.unlinkConfirm': ['断开与 Harness 果办提供方的连接？原提供方的账号和授权会保留。', 'Disconnect OfficeAce in Harness? Accounts and authorization stay with the original provider.'],
+            'office.unlinked': ['已断开连接，原提供方的账号和授权仍保留。', 'Disconnected. The original accounts and authorization are unchanged.'],
+            'office.connect': ['连接果办模型网关', 'Connect an OfficeAce gateway'],
+            'office.requirements': [
+                '使用已获授权的 OpenAI 兼容网关。模型权限和计费由网关决定，果办客户端积分未必适用。',
+                'Use an authorized OpenAI-compatible gateway. The gateway determines model access and billing. OfficeAce app credits may not apply.',
+            ],
+            'office.baseUrl': ['API 根地址', 'API base URL'],
+            'office.key': ['API Key', 'API key'],
+            'office.safety': [
+                '请只填写可信的 HTTPS 地址，本机回环地址可用 HTTP。API Key 将以明文保存在宿主本机。请勿填写华为云账号密码。',
+                'Use only trusted HTTPS addresses. Local loopback addresses also support HTTP. The key is stored in plain text on the host computer. Never enter your Huawei Cloud password.',
+            ],
+            'office.save': ['验证并保存', 'Verify and save'],
+            'office.verifying': ['正在验证模型目录…', 'Verifying the model catalog…'],
+            'office.edit': ['编辑账号', 'Edit account'],
+            'office.newKey': ['请重新输入 API Key', 'Re-enter the API key'],
+            'office.remove': ['移除果办账号「{name}」及本机保存的 API Key？', 'Remove OfficeAce account “{name}” and its saved API key?'],
+            'office.removed': ['已移除果办账号', 'OfficeAce account removed'],
+            'office.auto': [
+                '仅适用于兼容网关账号。输出前遇到账号限流或余额不足时，可换用同一网关下启用了相同模型的账号重试。',
+                'Applies to compatible gateway accounts only. Before a response starts, an account rate limit or insufficient balance can trigger a retry on another account with the same gateway and model enabled.',
+            ],
+            'office.catalog': ['{count} 个模型', '{count} models'],
+            'office.tested': ['✓ 连接成功，已读取 {total} 个模型，其中 {count} 个兼容。', '✓ Connected. Read {total} models, including {count} compatible models.'],
+            'office.changed': ['果办账号或目录已变更，已重新读取当前配置。请核对后再操作。', 'The OfficeAce account or catalog changed. Review the reloaded settings before trying again.'],
+            'office.reloadFailed': ['果办账号或目录已变更，暂时无法读取当前配置。请在诊断页刷新状态。', 'The OfficeAce account or catalog changed and could not be reloaded. Refresh the status in Diagnostics.'],
+            'office.hostSettings': ['勾选模型后，点击「保存模型配置」。模型参数由原 Harness 提供方管理。', 'Select models and save your changes. The linked Harness provider manages model parameters.'],
+            'office.conflict': ['果办账号或目录已变更，测试已停止。请核对当前账号和模型后重新测试。', 'Testing stopped because the OfficeAce account or catalog changed. Review the account and model before testing again.'],
+            'office.error': ['最近一次异常', 'Last error'],
+            'office.failed': ['操作失败，请检查地址、密钥和网关权限后重试。', 'Operation failed. Check the URL, key and gateway permissions, then retry.'],
+            'office.loading': ['正在处理…', 'Working…'],
             'brand.encourage': ['点个 Star', 'Star this project'],
-            'brand.version': [`v${PACKAGE_VERSION}`, `v${PACKAGE_VERSION}`],
+            'brand.update': ['有新版本', 'Update available'],
             'tab.account': ['账号', 'Accounts'],
             'tab.models': ['模型', 'Models'],
             'tab.diagnostics': ['诊断', 'Diagnostics'],
             'tab.activity': ['活动记录', 'Activity'],
             'activity.title': ['活动记录', 'Activity'],
-            'activity.hint': ['保留最近 {limit} 条本机活动，按最新时间排列。', 'The latest {limit} local events, newest first.'],
+            'activity.hint': ['本机保留最近 {limit} 条', 'Last {limit} events kept locally'],
             'activity.refresh': ['刷新记录', 'Refresh activity'],
             'activity.clear': ['清空记录', 'Clear activity'],
-            'activity.clearConfirm': ['清空本机活动记录？此操作无法撤销。', 'Clear local activity history? This cannot be undone.'],
+            'activity.clearConfirm': ['清空本机{channel}的全部 {count} 条活动记录？此操作无法撤销。', 'Clear all {count} local {channel} events? This cannot be undone.'],
             'activity.cleared': ['活动记录已清空', 'Activity cleared'],
             'activity.failed': ['活动记录操作失败，请重试', 'Could not update activity. Try again.'],
             'activity.category': ['活动类型', 'Activity type'],
             'activity.status': ['活动结果', 'Result'],
             'activity.all': ['全部', 'All'],
+            'activity.issues': ['全部异常', 'All issues'],
+            'activity.reset': ['重置筛选', 'Reset filters'],
+            'activity.partial': ['已收到部分输出', 'Partial output received'],
             'activity.account': ['账号', 'Accounts'],
             'activity.models': ['模型', 'Models'],
             'activity.checkin': ['签到', 'Check-in'],
@@ -380,7 +488,8 @@ window.__ModuleLoader__.load({
             'activity.error': ['失败', 'Failed'],
             'activity.empty': ['暂无活动记录，后续操作会显示在这里。', 'No activity yet. Future operations will appear here.'],
             'activity.noMatch': ['没有符合筛选条件的记录', 'No matching activity'],
-            'activity.count': ['显示 {shown} / {total} 条', 'Showing {shown} of {total}'],
+            'activity.count': ['显示 {shown} / {total} 条', '{shown} of {total}'],
+            'activity.total': ['共 {total} 条', '{total} total'],
             'activity.unknown': ['插件活动', 'Plugin activity'],
             'activity.action.account.add': ['添加账号', 'Account added'],
             'activity.action.account.update': ['更新账号凭证', 'Account credentials updated'],
@@ -407,13 +516,13 @@ window.__ModuleLoader__.load({
             'activity.detail.updated': ['更新 {count}', '{count} updated'],
             'activity.detail.skipped': ['跳过 {count}', '{count} skipped'],
             'activity.detail.total': ['共 {count} 个', '{count} total'],
-            'activity.detail.enabled': ['启用 {count} 个模型', '{count} models enabled'],
-            'activity.detail.claimed': ['{count} 个账号领取成功', '{count} accounts claimed'],
-            'activity.detail.partial': ['{count} 个账号部分完成', '{count} accounts partially completed'],
-            'activity.detail.failed': ['{count} 项失败', '{count} failures'],
+            'activity.detail.enabled': ['启用 {count} 个模型', '{count} enabled'],
+            'activity.detail.claimed': ['{count} 个账号领取成功', '{count} claimed'],
+            'activity.detail.partial': ['{count} 个账号部分完成', '{count} partially completed'],
+            'activity.detail.failed': ['{count} 项失败', '{count} failed'],
             'activity.detail.available': ['{count} 个可用', '{count} available'],
             'activity.detail.unavailable': ['{count} 个异常', '{count} unavailable'],
-            'activity.detail.attempted': ['检查 {count} 个账号', 'Checked {count} accounts'],
+            'activity.detail.attempted': ['检查 {count} 个账号', '{count} checked'],
             'account.title': ['华为云凭证', 'Huawei Cloud credentials'],
             'account.hint': [
                 '填一次永久 AK/SK 即可长期使用：插件会自动换 STS 临时令牌并在到期前续期，不需要你手动维护。不填也行——装过并登录过码道客户端的话，插件会借用它的登录态。',
@@ -451,12 +560,13 @@ window.__ModuleLoader__.load({
             'account.roles': ['企业角色', 'Enterprise roles'],
             'models.title': ['模型目录', 'Model catalog'],
             'models.pickerHint': [
-                '这些模型会出现在输入框的模型选择器里，分组名是「码道驿站 CodeArts Dock」。若选择器里看不到，先确认本页目录不是「兜底清单」——兜底清单只在连不上网关时使用。',
-                'These models appear in the composer model picker under the group 码道驿站 CodeArts Dock. If the picker does not show them, check this page is not on the fallback list — the fallback is only used when the gateway cannot be reached.',
+                '保存后，在对话的模型选择器中打开「{group}」分组，选择已启用的模型。',
+                'After saving, choose an enabled model under {group} in the chat model picker.',
             ],
+            'models.pickerFallback': ['网关暂时不可用时会显示兜底清单。若找不到模型，请重新读取目录。', 'The fallback list appears when the gateway is unavailable. Reload the catalog if models are missing.'],
             'models.hint': [
-                '目录每次刷新都从网关重新读取，上游上新或调价会自动跟上；下面看到的倍率就是上游此刻给出的。',
-                'The catalog is re-read from the gateway on every refresh, so new models and price changes follow automatically. The multiplier shown is the one upstream reports right now.',
+                '重读目录会从当前连接获取最新模型和能力。仅显示上游提供的积分倍率。',
+                'Reloading fetches the latest models and capabilities from the current connection. Credit multipliers appear only when provided by the service.',
             ],
             'models.refresh': ['重读模型目录', 'Reload catalog'],
             'models.source': ['来源', 'Source'],
@@ -483,6 +593,7 @@ window.__ModuleLoader__.load({
             'models.colContext': ['上下文', 'Context'],
             'models.colOutput': ['输出上限', 'Output cap'],
             'diag.title': ['诊断', 'Diagnostics'],
+            'diag.version': ['插件版本', 'Plugin version'],
             'diag.provider': ['Provider 路由', 'Provider route'],
             'diag.gateway': ['网关', 'Gateway'],
             'diag.credentialPath': ['凭证文件', 'Credential file'],
@@ -490,8 +601,8 @@ window.__ModuleLoader__.load({
             'diag.credentialError': ['凭证错误', 'Credential error'],
             'diag.reportTitle': ['脱敏诊断 JSON', 'Redacted diagnostics JSON'],
             'diag.reportHint': [
-                '仅包含状态、来源类型和数量等诊断字段。',
-                'Includes diagnostic fields such as status, source type, and counts.',
+                '仅包含插件版本、状态、来源类型和数量等诊断字段。',
+                'Includes diagnostic fields such as plugin version, status, source type, and counts.',
             ],
             'diag.none': ['（无）', '(none)'],
             'diag.configSchema': ['Config schema（模型页显示卡片的前提）', 'Config schema (required for the model card)'],
@@ -655,7 +766,7 @@ window.__ModuleLoader__.load({
             return requestRoute(path, { ...options, headers: { accept: 'application/json' } });
         }
         /** Bound the whole operation, including a slow or oversized response body. */
-        async function requestRoute(path, options) {
+        async function requestRoute(path, options, root = ROUTE) {
             const controller = new AbortController();
             // Keep the transport tied to its owner's lifetime even when the reply
             // settles before a deferred navigation/configuration cleanup cancels it.
@@ -675,7 +786,7 @@ window.__ModuleLoader__.load({
             const wait = (operation) => signal.aborted ? Promise.reject(signal.reason) : Promise.race([operation, cancelled]);
             try {
                 signal.throwIfAborted();
-                const response = await wait(fetch(`${ROUTE}${path}`, { ...options, signal, redirect: 'error' }));
+                const response = await wait(fetch(`${root}${path}`, { ...options, signal, redirect: 'error' }));
                 const limit = 8 * 1024 * 1024;
                 let text = '';
                 if (response.body?.getReader) {
@@ -701,8 +812,10 @@ window.__ModuleLoader__.load({
                         throw new Error(t('request.tooLarge'));
                 }
                 const payload = JSON.parse(text);
-                if (!response.ok)
-                    throw Object.assign(new Error(payload.error ?? `${path}: HTTP ${response.status}`), { status: response.status });
+                if (!response.ok) {
+                    const detail = path.startsWith('/officeace/auth/') ? { code: payload?.code } : {};
+                    throw Object.assign(new Error(payload?.error ?? `${path}: HTTP ${response.status}`), { status: response.status, ...detail });
+                }
                 return payload;
             }
             catch (error) {
@@ -748,22 +861,26 @@ window.__ModuleLoader__.load({
             return promoCatalogRequest;
         }
         function ModelPromoLabel({ provider, model, placement, selected }) {
-            const [promo, setPromo] = useState(null);
+            const [promoState, setPromoState] = useState({ id: null, value: null });
+            const promo = promoState.id === model?.id ? promoState.value : null;
             useEffect(() => {
                 if (!selected || provider?.id !== PROVIDER_ID || !model?.id) {
-                    setPromo(null);
+                    setPromoState({ id: null, value: null });
                     return undefined;
                 }
+                // Tag the value with its model so a render for a new id cannot show
+                // the previous model's badge before this effect runs.
+                setPromoState({ id: model.id, value: null });
                 let live = true;
                 const update = async (force = false) => {
                     try {
                         const promotions = await loadPromoCatalog(force);
                         if (live)
-                            setPromo(promotions.get(model.id) ?? null);
+                            setPromoState({ id: model.id, value: promotions.get(model.id) ?? null });
                     }
                     catch {
                         if (live)
-                            setPromo(null);
+                            setPromoState({ id: model.id, value: null });
                     }
                 };
                 void update();
@@ -880,6 +997,9 @@ window.__ModuleLoader__.load({
                 return keepCredit(row, {
                     ...row, health, error: value?.error ?? null, creditCheckedAt: value?.creditCheckedAt,
                     credit: credit ? { ...credit, expiring: credit.expiringTotal ?? 0 } : null,
+                    // A failed balance read also invalidates any check-in eligibility
+                    // that the previous /accounts snapshot carried for this row.
+                    checkin: value?.ok ? row.checkin : null,
                 });
             });
             return { ...pool, accounts };
@@ -889,54 +1009,69 @@ window.__ModuleLoader__.load({
                 return null;
             return h('span', { className: 'dcad-credit-status', title: t('credit.refreshFailed') }, t('credit.lastResult'), account.creditCheckedAt ? h('time', { dateTime: new Date(account.creditCheckedAt).toISOString(), title: `${t('credit.updated')} ${formatTime(account.creditCheckedAt)}` }, ` · ${relativeTime(account.creditCheckedAt, now)}`) : null);
         }
-        // Keep the threshold in the UI. Host settings and account data never change.
-        const THRESHOLD_KEY = 'dsh-codearts-dock.lowCreditThreshold';
-        const thresholdListeners = new Set();
+        // Keep the threshold local to each provider. Balances are never persisted here.
         const parseThreshold = (value) => /^\d+(?:\.\d{1,2})?$/.test(value) && Number(value) <= Number.MAX_SAFE_INTEGER ? Number(value) : null;
-        let windowThreshold;
-        function readThreshold() {
-            if (windowThreshold !== undefined)
-                return windowThreshold;
-            try {
-                return parseThreshold(window.localStorage.getItem(THRESHOLD_KEY) ?? '') ?? 0;
+        function createCreditThreshold(key) {
+            const listeners = new Set();
+            let fallback;
+            function read() {
+                if (fallback !== undefined)
+                    return fallback;
+                try {
+                    return parseThreshold(window.localStorage.getItem(key) ?? '') ?? 0;
+                }
+                catch {
+                    return 0;
+                }
             }
-            catch {
-                return 0;
+            function publish() {
+                for (const notify of listeners)
+                    notify();
             }
-        }
-        function publishThreshold() {
-            for (const notify of thresholdListeners)
-                notify();
-        }
-        function onThresholdChange(event) {
-            if (event.key !== THRESHOLD_KEY && event.key !== null)
-                return;
-            try {
-                if (event.storageArea !== window.localStorage)
+            function onChange(event) {
+                if (event.key !== key && event.key !== null)
                     return;
+                try {
+                    if (event.storageArea !== window.localStorage)
+                        return;
+                }
+                catch {
+                    return;
+                }
+                publish();
             }
-            catch {
-                return;
+            function subscribe(listener) {
+                if (!listeners.size)
+                    window.addEventListener?.('storage', onChange);
+                listeners.add(listener);
+                return () => {
+                    listeners.delete(listener);
+                    if (!listeners.size)
+                        window.removeEventListener?.('storage', onChange);
+                };
             }
-            publishThreshold();
+            function save(amount) {
+                try {
+                    window.localStorage.setItem(key, String(amount));
+                    fallback = undefined;
+                }
+                catch {
+                    fallback = amount;
+                }
+                // The browser only sends storage events to other windows.
+                publish();
+            }
+            return { read, subscribe, save, get sessionOnly() { return fallback !== undefined; } };
         }
-        function subscribeThreshold(listener) {
-            if (!thresholdListeners.size)
-                window.addEventListener?.('storage', onThresholdChange);
-            thresholdListeners.add(listener);
-            return () => {
-                thresholdListeners.delete(listener);
-                if (!thresholdListeners.size)
-                    window.removeEventListener?.('storage', onThresholdChange);
-            };
-        }
-        function useCreditThreshold() {
-            return useSyncExternalStore(subscribeThreshold, readThreshold);
+        const codeArtsThreshold = createCreditThreshold('dsh-codearts-dock.lowCreditThreshold');
+        const officeThreshold = createCreditThreshold('dsh-codearts-dock.officeace.lowCreditThreshold');
+        function useCreditThreshold(store = codeArtsThreshold) {
+            return useSyncExternalStore(store.subscribe, store.read);
         }
         function isLowCredit(account, threshold) {
             return threshold > 0 && !account?.creditStale && Number.isFinite(account?.credit?.remain) && account.credit.remain < threshold;
         }
-        function CreditAlerts({ accounts, threshold, external = '' }) {
+        function CreditAlerts({ accounts, threshold, external = '', store = codeArtsThreshold }) {
             const [draft, setDraft] = useState(undefined);
             const [saved, setSaved] = useState(undefined);
             const amount = parseThreshold(draft ?? String(threshold));
@@ -949,17 +1084,9 @@ window.__ModuleLoader__.load({
                 event.preventDefault();
                 if (amount === null)
                     return;
-                try {
-                    window.localStorage.setItem(THRESHOLD_KEY, String(amount));
-                    windowThreshold = undefined;
-                }
-                catch {
-                    windowThreshold = amount;
-                }
+                store.save(amount);
                 setSaved(amount);
                 setDraft(undefined);
-                // The browser only sends storage events to other windows.
-                publishThreshold();
             };
             return h('div', { className: 'dcad-credit-alerts' }, external && known.length ? h('span', null, t('credit.externalBalance').replace('{source}', external).replace('{amount}', formatCredits(known[0].credit.remain))) : null, low.length ? h('span', { className: 'dcad-msg-warn', role: 'status', 'aria-live': 'polite' }, t('credit.lowCount').replace('{count}', String(low.length))) : null, expiring.length ? h('span', { className: 'dcad-msg-warn', title: t('pool.expiringHint') }, t('credit.expiringCount').replace('{count}', String(expiring.length)).replace('{amount}', formatCredits(total))) : null, threshold > 0 && !known.length ? h('span', { className: 'dcad-hint', role: 'status' }, t('credit.alertPaused')) : null, h('details', null, h('summary', null, threshold ? t('credit.alertOn').replace('{amount}', formatCredits(threshold)) : t('credit.alertOff')), h('form', { className: 'dcad-row', onSubmit: save, noValidate: true }, h('label', null, t('credit.alertLabel'), h('input', {
                 className: 'dcad-input', type: 'number', step: '0.01', min: 0, value: draft ?? String(threshold),
@@ -967,7 +1094,7 @@ window.__ModuleLoader__.load({
                 onChange: event => { setDraft(event.target.value); setSaved(undefined); },
             })), h('button', { type: 'submit', className: 'dcad-btn-xs', disabled: amount === null }, t('credit.alertSave'))), h('p', { className: 'dcad-hint' }, t('credit.alertHint')), amount === null ? h('span', { className: 'dcad-danger', role: 'alert' }, t('credit.alertInvalid'))
                 : amount !== threshold ? h('span', { className: 'dcad-hint', role: 'status' }, t('credit.alertDraft'))
-                    : windowThreshold !== undefined ? h('span', { role: 'status' }, t('credit.alertSession'))
+                    : store.sessionOnly ? h('span', { role: 'status' }, t('credit.alertSession'))
                         : saved === threshold ? h('span', { role: 'status' }, t(threshold ? 'credit.alertSaved' : 'credit.alertDisabled')) : null));
         }
         /**
@@ -1044,11 +1171,22 @@ window.__ModuleLoader__.load({
 .dcad-brand-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
 .dcad-brand-title{margin:0;font-size:20px;font-weight:650;line-height:1.4;color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-brand-subtitle{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
-.dcad-brand-actions{display:flex;align-items:center;gap:20px;flex:none}
-.dcad-brand-encourage{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;font-weight:500;text-decoration:none;white-space:nowrap}
-.dcad-brand-encourage:hover{text-decoration:underline}
-.dcad-brand-star{font-size:14px;line-height:1;color:#f5b942}
-.dcad-brand-version{padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;color:var(--dsw-alias-label-secondary,#b6b8be);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:18px;white-space:nowrap}
+.dcad-brand-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:12px;flex:none;max-width:100%}
+.dcad-brand-update{font:inherit;font-size:12px;color:var(--dsw-alias-brand-primary,#5686fe);white-space:nowrap}
+button.dcad-brand-update{cursor:pointer;border:0;padding:4px 0;background:transparent}
+button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
+.dcad-brand-encourage{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;
+  border:.5px solid var(--dsw-alias-border-l3,var(--dsw-alias-border-l2,#36373b));border-radius:var(--dsw-radius-sm,8px);
+  color:var(--dsw-alias-label-secondary,#b6b8be);font-size:12px;line-height:16px;text-decoration:none;white-space:nowrap;
+}
+.dcad-brand-encourage:is(:hover,:focus-visible){
+  color:var(--dsw-alias-label-primary,#e6e6e6);border-color:var(--dsw-alias-label-tertiary,#999);
+  background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));text-decoration:none;
+}
+.dcad-brand-encourage:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dcad-brand-encourage svg{flex:none;fill:currentColor}
+.dcad-brand-star{color:var(--dsw-alias-label-tertiary,#999);transition:color .12s ease}
+.dcad-brand-encourage:is(:hover,:focus-visible) .dcad-brand-star{color:#e3b341}
 .dcad-card{
   box-sizing:border-box;
   border:1px solid var(--dsw-alias-border-l2,#36373b);
@@ -1080,10 +1218,11 @@ window.__ModuleLoader__.load({
 .dcad-pool-actions-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dcad-pool-modebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1,#202126)}
 .dcad-pool-modebar details[open]{flex:1 1 100%}
-.dcad-pool-modebar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dcad-pool-modebar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:22px}
 .dcad-pool-modebar-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-pool-modebar-note{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 .dcad-pool-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-pool-toolbar:lang(zh)>.dcad-btn-xs:first-child:not(:only-child){min-width:calc(6em + 22px)}
 .dcad-credit-alerts{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;line-height:20px;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-credit-alerts details{min-width:0;max-width:100%}
 .dcad-credit-alerts summary{cursor:pointer}
@@ -1098,7 +1237,6 @@ window.__ModuleLoader__.load({
 .dcad-account-tools .dcad-auth-more[open] > summary{margin-block-end:6px}
 .dcad-account-tools .dcad-auth-more .dcad-link{display:inline-block;margin-top:6px}
 .dcad-summary-item .dcad-btn{align-self:flex-start;margin-top:6px}
-.dcad-diagnostic-summary .dcad-summary-item{min-width:0;overflow-wrap:anywhere}
 .dcad-diagnostic-recovery{min-width:0;overflow-wrap:anywhere}
 .dcad-diagnostic-recovery .dcad-row{justify-content:space-between}
 .dcad-diagnostic-recovery .dcad-checkin-row{justify-content:flex-start;align-items:baseline;gap:6px 18px}
@@ -1326,7 +1464,10 @@ window.__ModuleLoader__.load({
   display:flex;align-items:stretch;gap:2px;margin:0;max-width:100%;
   overflow-x:auto;overflow-y:hidden;scrollbar-width:none;
   border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));
-  background:var(--dsw-alias-bg-layer-1,#17181b);
+}
+/* Harness can use the same white for all three layers. Keep sticky bars opaque. */
+.dcad-tabs,.dcad-activity-filters .dcad-input,.dcad-activity-list h3{
+  background:var(--dsw-alias-bg-multi-select,var(--dsw-alias-bg-layer-1,#1c1d21));
 }
 .dcad-tabs::-webkit-scrollbar{display:none}
 .dcad-tab{
@@ -1517,6 +1658,8 @@ window.__ModuleLoader__.load({
 }
 .dcad-pool-col-account{grid-area:account;min-width:0}
 .dcad-pool-col-actions{grid-area:actions;justify-self:end;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+/* Keep credential updates beside switch/remove without moving either action. */
+.dcad-pool-col-actions:has(>.dcad-btn-xs){flex-direction:row;align-items:center;justify-content:flex-end;gap:8px}
 
 .dcad-pool-sub{display:block;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
 .dcad-pool-actions{display:flex;flex-wrap:nowrap;gap:8px;align-items:center}
@@ -1559,8 +1702,10 @@ window.__ModuleLoader__.load({
 .dcad-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0);transition:background .15s,color .15s}
 .dcad-filter:hover:not([aria-pressed="true"]){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-filter[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-1,#17181b)}
+.dcad-channels{align-self:flex-start;max-width:100%;flex-wrap:wrap;row-gap:4px}
+.dcad-channels .dcad-channel{padding:5px 14px;font-weight:500;flex:auto}
 .dcad-filter:focus-visible,.dcad-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-.dcad-sort{width:auto;max-width:100%;min-height:32px;font-family:inherit}
+.dcad-sort{width:auto;min-width:min(110px,100%);max-width:100%;min-height:32px;font-family:inherit}
 .dcad-catalog-meta{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 .dcad-model-meta{color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-model-off .dcad-model-controls,.dcad-model-off .dcad-effort{color:var(--dsw-alias-label-secondary,#b6b8be)}
@@ -1589,18 +1734,60 @@ window.__ModuleLoader__.load({
 .dcad-pool-row:first-child{border-radius:11px 11px 0 0}
 .dcad-pool-row:last-child{border-radius:0 0 11px 11px}
 .dcad-current-tag{display:inline-flex;font-size:11px;font-weight:500;color:var(--dsw-alias-brand-primary,#5686fe)}
-.dcad-diagnostic-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
+/* Activity and diagnostics share the same heading and actions. */
+.dcad-diagnostics,.dcad-activity{gap:12px;overflow-wrap:anywhere}
+.dcad-diagnostics .dcad-hint,.dcad-activity .dcad-hint{color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-diagnostics .dcad-danger{color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dcad-diag-actions .dcad-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding-inline:11px}
+.dcad-diag-icon{width:16px;height:16px;flex:none;color:var(--dsw-alias-label-secondary,#b6b8be)}
+.dcad-diag-actions .dcad-diag-icon{width:14px;height:14px;color:inherit}
+.dcad-diag-icon[data-tone="ok"]{color:var(--dsw-alias-state-success-primary,#3fb950)}
+.dcad-diag-icon[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary,#e8b34b)}
+.dcad-diagnostic-summary,.dcad-diag-files{gap:0;padding:0}
+.dcad-diagnostic-summary:lang(en){--dcad-reading-title:160px}
+.dcad-reading{
+  display:grid;align-items:center;grid-template-columns:16px var(--dcad-reading-title,126px) minmax(0,1fr) auto;
+  grid-template-areas:"icon title value action";gap:4px 10px;padding:11px 16px;min-height:46px;
+}
+.dcad-reading+.dcad-reading,.dcad-diag-files details+details{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31)}
+.dcad-reading>.dcad-diag-icon{grid-area:icon}
+.dcad-reading>strong{grid-area:title;font-weight:500}
+.dcad-reading-value{grid-area:value;min-width:0}
+.dcad-reading>.dcad-btn{grid-area:action;justify-self:end}
+.dcad-diag-heading{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:500;line-height:20px;margin:0}
+.dcad-diag-history,.dcad-diagnostic-recovery{gap:10px;padding-block:12px}
+.dcad-diag-history-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding-inline-start:26px}
+.dcad-diag-history-body .dcad-msg-warn{border-inline-start:2px solid currentColor;padding-inline-start:10px}
+.dcad-diag-files details{min-width:0;padding-inline:16px}
+.dcad-diag-files details[open]{padding-bottom:14px}
+.dcad-diag-files summary{
+  display:flex;align-items:center;gap:10px;min-height:43px;list-style:none;
+  font-size:13px;color:var(--dsw-alias-label-primary,#e6e6e6);
+}
+.dcad-diag-files summary::-webkit-details-marker{display:none}
+.dcad-diag-files summary::after{
+  content:"";width:6px;height:6px;flex:none;margin-inline-start:auto;margin-inline-end:4px;
+  border:solid var(--dsw-alias-label-tertiary,#999);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);
+}
+.dcad-diag-files summary:hover{color:var(--dsw-alias-brand-primary,#5686fe)}
+.dcad-diag-files details[open]>summary{margin-bottom:0}
+.dcad-diag-files details[open]>summary::after{transform:rotate(45deg)}
+.dcad-diag-files .dcad-hint{margin:0 0 8px}
+.dcad-diag-files .dcad-diag-label{max-width:45%;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-summary-item{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:5px;min-width:0}
 .dcad-summary-item strong{font-size:13px;font-weight:500}
 .dcad-summary-item p{overflow-wrap:anywhere}
 .dcad-section-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dcad-section-error .dcad-msg{flex:1;min-width:0}
 @container dcad-settings (max-width:640px){
+  .dcad-reading{
+    grid-template-columns:16px minmax(0,1fr) auto;
+    grid-template-areas:"icon title action" ". value action";row-gap:2px;
+  }
   .dcad-brand{gap:12px}
   .dcad-brand-main{gap:12px}
   .dcad-brand-icon{width:58px;height:58px;border-radius:13px}
   .dcad-brand-title{font-size:18px}
-  .dcad-brand-actions{gap:12px}
   .dcad-model-head{align-items:flex-start;gap:8px}
   .dcad-model-controls{flex:none;margin-inline-start:0;flex-wrap:wrap;gap:6px}
   .dcad-toolbar .dcad-search{flex-basis:100%}
@@ -1613,6 +1800,12 @@ window.__ModuleLoader__.load({
 }
 
 @container dcad-settings (max-width:420px){
+  .dcad-reading,.dcad-diag-history,.dcad-diagnostic-recovery,.dcad-diag-files details{padding-inline:12px}
+  .dcad-reading{grid-template-areas:"icon title action" ". value value";column-gap:8px}
+  .dcad-diag-actions{width:100%}
+  .dcad-diag-actions .dcad-btn{flex:auto;white-space:normal;padding-inline:8px}
+  .dcad-diag-history-body{padding-inline-start:0}
+  .dcad-diag-files .dcad-diag-label{max-width:none}
   .dcad-brand{flex-wrap:wrap;gap:8px}
   .dcad-brand-main{flex:1 1 auto}
   .dcad-brand-actions{margin-inline-start:auto}
@@ -1632,7 +1825,7 @@ window.__ModuleLoader__.load({
   .dcad-pool-account-name{white-space:normal;overflow-wrap:anywhere}
   .dcad-pool-credits-row{justify-content:flex-start;text-align:start;overflow-wrap:anywhere}
   .dcad-pool-credits-row .dcad-tag-row{flex:0 1 auto;justify-content:flex-start;flex-wrap:wrap;margin-top:0}
-  .dcad-pool-col-actions{margin-inline-start:auto}
+  .dcad-pool-col-actions{margin-inline-start:auto;max-width:100%;flex-wrap:wrap}
   .dcad-pool-modebar-row{gap:6px}
   .dcad-model-name{white-space:normal;flex-wrap:wrap;overflow-wrap:anywhere}
   .dcad-model-details,.dcad-model-tools,.dcad-model-feedback{padding-inline-start:0}
@@ -1641,7 +1834,6 @@ window.__ModuleLoader__.load({
 }
 @container dcad-settings (max-width:360px){
   .dcad-brand-main,.dcad-brand-actions{gap:8px}
-  .dcad-brand-version{padding-inline:6px}
   .dcad-tab{padding-inline:5px;font-size:12px}
   .dcad-tab-content{gap:4px}
   .dcad-tab-icon{width:14px;height:14px}
@@ -1664,18 +1856,66 @@ window.__ModuleLoader__.load({
 .dcad-subtitle{font-size:13px;font-weight:600;margin:0}
 .dcad-health{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-health-bad{color:var(--dsw-alias-state-warn-primary,#d49937)}
-.dcad-activity-filters{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+
+/* Local activity history */
+.dcad-activity-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
 .dcad-activity-filters label{display:flex;align-items:center;gap:8px;font-size:12px}
-.dcad-activity-filters .dcad-input{width:auto;max-width:100%;font-family:inherit}
-.dcad-activity-list{list-style:none;margin:0;padding:0;max-height:560px;overflow:auto}
-.dcad-activity-item{padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2,#36373b)}
-.dcad-activity-item:last-child{border-bottom:0}
-.dcad-activity-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;line-height:20px}
-.dcad-activity-time{margin-inline-start:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
-.dcad-activity-result{font-size:11px;line-height:16px;color:var(--dsw-alias-state-success-primary,#6fbd88)}
-.dcad-activity-result-warning{color:var(--dsw-alias-state-warn-primary,#d49937)}
-.dcad-activity-result-error{color:var(--dsw-alias-state-error-primary,#ef4444)}
-.dcad-activity-detail{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#b6b8be);overflow-wrap:anywhere}
+.dcad-activity-filters .dcad-input{width:auto;min-height:30px;font-family:inherit;cursor:pointer}
+.dcad-activity-count{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.dcad-activity-list{display:block;max-height:560px;overflow:auto;padding:0;scroll-padding-top:34px}
+.dcad-activity-list:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dcad-activity-list h3{
+  position:sticky;top:0;z-index:1;margin:0;padding:7px 16px;font-size:12px;font-weight:500;line-height:18px;
+  color:var(--dsw-alias-label-secondary,#b6b8be);
+  border-bottom:1px solid var(--dsw-alias-border-l1,#2c2d31);
+}
+.dcad-activity-list ol{margin:0;padding:0;list-style:none}
+.dcad-activity-item{
+  display:grid;grid-template-columns:64px 78px minmax(0,1fr) auto;grid-template-areas:"time result body action";
+  align-items:center;gap:4px 12px;padding:10px 16px;min-height:46px;
+}
+.dcad-activity-item:lang(en){grid-template-columns:64px 94px minmax(0,1fr) auto}
+.dcad-activity-item+.dcad-activity-item,.dcad-activity-list section+section{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31)}
+.dcad-activity-time{grid-area:time;font-size:12px;color:var(--dsw-alias-label-secondary,#b6b8be);font-variant-numeric:tabular-nums}
+.dcad-activity-result{grid-area:result;display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500}
+.dcad-activity-result[data-status="success"]{--dcad-outcome:var(--dsw-alias-state-success-primary,#3fb950)}
+.dcad-activity-result[data-status="warning"]{--dcad-outcome:var(--dsw-alias-state-warn-primary,#e8b34b)}
+.dcad-activity-result[data-status="error"]{--dcad-outcome:var(--dsw-alias-state-error-primary,#ef4444)}
+.dcad-activity-result .dcad-diag-icon{color:var(--dcad-outcome)}
+.dcad-activity-body{grid-area:body;min-width:0}
+.dcad-activity-body strong{font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dcad-activity-body .dcad-hint{margin-top:2px}
+.dcad-activity-item>.dcad-btn{grid-area:action;justify-self:end}
+.dcad-activity-body summary{display:flex;align-items:center;gap:8px;list-style:none;max-width:100%;width:fit-content}
+.dcad-activity-body summary::-webkit-details-marker{display:none}
+.dcad-activity-body summary span{white-space:nowrap}
+.dcad-activity-body summary:hover span{text-decoration:underline}
+.dcad-activity-body summary::after{
+  content:"";flex:none;width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg);margin:-3px 3px 0 0;
+}
+.dcad-activity-body details[open]>summary{margin-bottom:4px}
+.dcad-activity-body details[open]>summary::after{transform:rotate(225deg);margin-top:3px}
+.dcad-activity-times{display:flex;flex-wrap:wrap;gap:2px 12px;font-variant-numeric:tabular-nums}
+@container dcad-settings (max-width:640px){
+  .dcad-activity-list h3,.dcad-activity-item{padding-inline:12px}
+  .dcad-activity-item{column-gap:8px}
+  .dcad-activity-filters{column-gap:12px}
+}
+/* The desktop settings column ranges from 559px to 564px as its scrollbar toggles. */
+@container dcad-settings (max-width:512px){
+  .dcad-activity-item,.dcad-activity-item:lang(en){
+    grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"time result action" "body body body";
+  }
+  .dcad-activity-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+  .dcad-activity-filters label{flex-direction:column;align-items:stretch;gap:4px}
+  .dcad-activity-filters .dcad-input{width:100%;min-width:0}
+  .dcad-activity-filters .dcad-btn{justify-self:start}
+  .dcad-activity-count{grid-column:2;text-align:end}
+}
+@container dcad-settings (max-width:340px){
+  .dcad-activity-item:lang(en){grid-template-areas:"time result result" "body body body" "action action action"}
+}
 
 @media(prefers-reduced-motion:reduce){
   .dcad-page *,.dcad-pop *{animation:none!important;transition:none!important}
@@ -1821,12 +2061,20 @@ window.__ModuleLoader__.load({
                 phase: ['before_output', 'partial', 'credentials'].includes(failure.phase) ? failure.phase : null,
             };
         }
+        function activityIssue(failure) {
+            const issue = safeLastFailure(failure);
+            if (!issue)
+                return null;
+            const action = typeof failure.action === 'string' && STRINGS['activity.action.' + failure.action] ? failure.action : null;
+            return { ...issue, action };
+        }
         function diagnosticReport(status, account, source = status?.credential?.source) {
             const catalog = status?.catalog;
             const credential = status?.credential;
             const credentialSources = ['env', 'file', 'codearts'];
             return {
                 provider: PROVIDER_ID,
+                pluginVersion: PACKAGE_VERSION,
                 lastFailure: safeLastFailure(status?.lastFailure),
                 catalog: {
                     source: ['gateway', 'cache', 'fallback'].includes(catalog?.source) ? catalog.source : null,
@@ -1888,6 +2136,28 @@ window.__ModuleLoader__.load({
          * Blob is the reliable way out, and a file is what a user expects when the
          * button says 导出.
          */
+        function AccountToolsBar({ expanded, setExpanded, disabled, children }) {
+            return h('div', { className: 'dcad-account-tools-bar' }, h('button', {
+                type: 'button', className: 'dcad-btn', disabled,
+                'aria-expanded': expanded, 'aria-controls': 'dcad-add-account',
+                onClick: () => setExpanded((current) => !current),
+            }, t('pool.addTitle')), children);
+        }
+        function AccountEntry({ expanded, setExpanded, disabled, title, alternate, alternateSelected, onSelect, extra, recoveryHeader, children }) {
+            return h(recoveryHeader ? 'div' : 'details', recoveryHeader ? { className: 'dcad-start' } : {
+                id: 'dcad-add-account', className: 'dcad-card dcad-details dcad-add-tools',
+                open: expanded, onToggle: event => setExpanded(event.currentTarget.open),
+            }, recoveryHeader || h('summary', null, t('pool.addTitle')), title ? h('h2', { className: 'dcad-start-title' }, title) : null, recoveryHeader ? null : h('div', { className: 'dcad-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') }, h('button', { type: 'button', className: 'dcad-btn-xs', disabled,
+                'aria-pressed': !alternateSelected, onClick: () => onSelect(false) }, t('auth.browser')), h('button', { type: 'button', className: 'dcad-btn-xs', disabled,
+                'aria-pressed': alternateSelected, onClick: () => onSelect(true) }, alternate), extra), children);
+        }
+        // Both providers use the same Huawei Cloud browser flow controls. Login
+        // sessions and their cancellation remain owned by the respective provider.
+        function BrowserAuthorization({ prefix = 'dcad-', hint, browserAuth, actionBusy, startBrowser, cancelBrowser }) {
+            return h('div', { className: 'dcad-auth-pending' }, h('p', { className: 'dcad-hint' }, hint), browserAuth.stage !== 'idle' ? h('p', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null, browserAuth.blocked && browserAuth.url ? h('p', { className: 'dcad-hint' }, t('auth.blocked')) : null, browserAuth.url ? h('a', { className: 'dcad-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null, ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
+                ? h('button', { type: 'button', className: 'dcad-btn', onClick: cancelBrowser }, t('auth.cancel'))
+                : h('div', { className: 'dcad-auth-actions' }, h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', disabled: actionBusy, 'aria-describedby': prefix + 'auth-switch-hint', onClick: startBrowser }, t('auth.open'))), h('details', { className: 'dcad-details dcad-auth-more', open: browserAuth.stage === 'waiting_browser' || undefined }, h('summary', null, t('start.other')), h('p', { id: prefix + 'auth-switch-hint', className: 'dcad-hint' }, t(browserAuth.stage === 'waiting_browser' ? 'auth.switchPendingHint' : 'auth.switchAccountHint')), h('a', { className: 'dcad-link', href: 'https://auth.huaweicloud.com/authui/login.html?locale=zh-cn&service=https%3A%2F%2Fwww.huaweicloud.com%2F#/login', target: '_blank', rel: 'noopener noreferrer' }, t('auth.openSignIn'))));
+        }
         function AccountTools({ onChanged, onResult, hasAccounts, updateTarget, onExport, exportBusy, disabled, external, onDismiss = null }) {
             const recovery = Boolean(onDismiss);
             const prefix = recovery ? 'dcad-recover-' : 'dcad-';
@@ -2175,22 +2445,23 @@ window.__ModuleLoader__.load({
                     setBusy(null);
                 }
             }, [onChanged, onResult]);
-            return h('div', { className: 'dcad-account-tools' }, !recovery && (hasAccounts || external) ? h('div', { className: 'dcad-account-tools-bar' }, h('button', {
-                type: 'button', className: 'dcad-btn', disabled: actionBusy,
-                'aria-expanded': expanded, 'aria-controls': 'dcad-add-account',
-                onClick: () => setExpanded((current) => !current),
-            }, t('pool.addTitle')), h('button', {
+            return h('div', { className: 'dcad-account-tools' }, !recovery && (hasAccounts || external) ? h(AccountToolsBar, { expanded, setExpanded, disabled: actionBusy }, h('button', {
                 type: 'button', className: 'dcad-btn', disabled: actionBusy,
                 onClick: () => fileInput.current?.click(),
             }, busy === 'import' ? t('pool.importing') : t('pool.import')), hasAccounts ? h('button', {
                 type: 'button', className: 'dcad-btn', onClick: onExport, disabled: actionBusy,
                 title: t('pool.exportHint'),
-            }, exportBusy ? t('pool.exporting') : t('pool.export')) : null) : null, h(recovery ? 'div' : 'details', recovery ? { className: 'dcad-start' } : {
-                id: 'dcad-add-account', className: 'dcad-card dcad-details dcad-add-tools',
-                open: expanded, onToggle: (event) => setExpanded(event.currentTarget.open),
-            }, recovery ? h('div', { className: 'dcad-row' }, h('strong', null, updateTarget.label), h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy, onClick: onDismiss }, t('pool.cancel'))) : h('summary', null, t('pool.addTitle')), !hasAccounts && !external ? h('h2', { className: 'dcad-start-title' }, t('start.title')) : null, recovery ? null : h('div', { className: 'dcad-auth-methods', role: 'group', 'aria-label': t('pool.addTitle') }, ...[['browser', 'auth.browser'], ['keys', 'auth.keys']].map(([mode, label]) => h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy, 'aria-pressed': authMode === mode, onClick: () => setAuthMode(mode) }, t(label))), !hasAccounts && !external ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy, onClick: () => fileInput.current?.click() }, busy === 'import' ? t('pool.importing') : t('pool.import')) : null), authMode === 'browser' ? h('div', { className: 'dcad-auth-pending' }, h('p', { className: 'dcad-hint' }, t(recovery ? 'diag.repairHint' : 'auth.hint')), browserAuth.stage !== 'idle' ? h('p', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null, browserAuth.blocked && browserAuth.url ? h('p', { className: 'dcad-hint' }, t('auth.blocked')) : null, browserAuth.url ? h('a', { className: 'dcad-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null, ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
-                ? h('button', { type: 'button', className: 'dcad-btn', onClick: cancelBrowser }, t('auth.cancel'))
-                : h('div', { className: 'dcad-auth-actions' }, h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', disabled: actionBusy, 'aria-describedby': prefix + 'auth-switch-hint', onClick: startBrowser }, t('auth.open'))), h('details', { className: 'dcad-details dcad-auth-more', open: browserAuth.stage === 'waiting_browser' || undefined }, h('summary', null, t('start.other')), h('p', { id: prefix + 'auth-switch-hint', className: 'dcad-hint' }, t(browserAuth.stage === 'waiting_browser' ? 'auth.switchPendingHint' : 'auth.switchAccountHint')), h('a', { className: 'dcad-link', href: 'https://auth.huaweicloud.com/authui/login.html?locale=zh-cn&service=https%3A%2F%2Fwww.huaweicloud.com%2F#/login', target: '_blank', rel: 'noopener noreferrer' }, t('auth.openSignIn')))) : null, authMode === 'keys' && updateTarget ? h('p', { className: 'dcad-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, authMode === 'keys' ? h('form', { className: 'dcad-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
+            }, exportBusy ? t('pool.exporting') : t('pool.export')) : null) : null, h(AccountEntry, {
+                expanded, setExpanded, disabled: actionBusy,
+                title: !hasAccounts && !external ? t('start.title') : null,
+                alternate: t('auth.keys'), alternateSelected: authMode === 'keys',
+                onSelect: keys => setAuthMode(keys ? 'keys' : 'browser'),
+                extra: !hasAccounts && !external ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy,
+                    onClick: () => fileInput.current?.click() }, busy === 'import' ? t('pool.importing') : t('pool.import')) : null,
+                recoveryHeader: recovery ? h('div', { className: 'dcad-row' }, h('strong', null, updateTarget.label), h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy, onClick: onDismiss }, t('pool.cancel'))) : null,
+            }, authMode === 'browser' ? h(BrowserAuthorization, {
+                prefix, hint: t(recovery ? 'diag.repairHint' : 'auth.hint'), browserAuth, actionBusy, startBrowser, cancelBrowser,
+            }) : null, authMode === 'keys' && updateTarget ? h('p', { className: 'dcad-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, authMode === 'keys' ? h('form', { className: 'dcad-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
                     void add(); } }, h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field', htmlFor: prefix + 'ak2' }, t('account.ak'), h('input', {
                 ref: akInput, id: prefix + 'ak2', className: 'dcad-input', value: ak, autoComplete: 'off',
                 placeholder: t('account.placeholderAk'), disabled: actionBusy,
@@ -2278,7 +2549,21 @@ window.__ModuleLoader__.load({
             useEffect(() => {
                 if (!Number.isFinite(deadline))
                     return;
-                const timer = setTimeout(() => setNow(Date.now()), Math.max(0, Math.min(2147483647, deadline - Date.now())));
+                let timer;
+                const arm = () => {
+                    const remaining = deadline - Date.now();
+                    if (remaining <= 0) {
+                        setNow(Date.now());
+                        return;
+                    }
+                    timer = setTimeout(() => {
+                        if (Date.now() >= deadline)
+                            setNow(Date.now());
+                        else
+                            arm();
+                    }, Math.min(2147483647, remaining));
+                };
+                arm();
                 return () => clearTimeout(timer);
             }, [deadline]);
         }
@@ -2511,7 +2796,7 @@ window.__ModuleLoader__.load({
             const excluded = enabled && !environment && accounts.some(row => row.saved && row.needsJoin);
             return h('div', { id: compact ? undefined : 'dcad-pool-routing-hint', className: 'dcad-routing' }, headline ? h('p', { role: 'status', className: view.environmentFallback || (enabled && !environment && (!preferred || view.noBackup)) ? 'dcad-msg-warn' : undefined }, headline) : null, excluded ? h('p', null, t('pool.autoExcluded')) : null, recent ? h('p', { title: formatTime(lastRequest.at) }, t('pool.recent').replace('{account}', recent).replace('{time}', relativeTime(lastRequest.at, now))) : null, lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(lastSwitch.reason)
                 ? h('p', { title: formatTime(lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', nameOf(lastSwitch.fromId)).replace('{to}', nameOf(lastSwitch.toId)).replace('{reason}', t('pool.reason.' + lastSwitch.reason)), ' · ', relativeTime(lastSwitch.at, now))
-                : null, !compact ? h('details', { className: 'dcad-details', id: 'dcad-pool-routing-description' }, h('summary', null, t('pool.info')), h('p', null, t('pool.rule')), h('p', null, t(enabled ? 'pool.autoOn' : 'pool.autoOff')), h('p', null, t('pool.autoWhat'))) : null);
+                : null, !compact ? h('details', { className: 'dcad-details', id: 'dcad-pool-routing-description' }, h('summary', null, t('pool.info')), h('p', null, t('pool.rule')), view.office ? (view.gateways ? h('p', null, t('office.auto')) : null) : h(React.Fragment, null, h('p', null, t(enabled ? 'pool.autoOn' : 'pool.autoOff')), h('p', null, t('pool.autoWhat')))) : null);
         }
         async function requestSwitch(account, undoToken) {
             const body = undoToken ? { undoToken } : { id: account.id, ...(account.needsJoin ? { joinPool: true } : {}) };
@@ -2538,26 +2823,38 @@ window.__ModuleLoader__.load({
             return h(React.Fragment, null, h(FeatureNotice, { notice }), notice.undoToken ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: busy,
                 onClick: () => onActivate(selected, notice.undoToken) }, t('pool.undo')) : null);
         }
+        function AccountModeBar({ control, label, note, summary, hint, hintId }) {
+            return h('div', { className: 'dcad-pool-modebar' }, h('div', { className: 'dcad-pool-modebar-row' }, control, h('b', { className: 'dcad-pool-modebar-label' }, label), note ? h('span', { className: 'dcad-pool-modebar-note', role: 'status' }, note) : null), hint ? h('details', { className: 'dcad-details' }, h('summary', null, summary), h('p', { id: hintId, className: 'dcad-pool-modebar-note' }, hint)) : null);
+        }
+        function AccountToolbar({ disabled, check, claim, connection, hint }) {
+            return h('div', { className: 'dcad-pool-toolbar' }, ...[check, claim, connection].map(action => action ? h('button', {
+                type: 'button', className: 'dcad-btn dcad-btn-xs',
+                disabled: disabled || !!action.disabled, title: action.title, onClick: action.onClick,
+            }, t(action.label)) : null), hint ? h('span', { className: 'dcad-hint', role: 'status' }, hint) : null);
+        }
+        function useAccountClock(enabled = true) {
+            const [, setNow] = useState(0);
+            useEffect(() => {
+                if (!enabled)
+                    return;
+                const timer = setInterval(() => setNow(Date.now()), 30000);
+                return () => clearInterval(timer);
+            }, [enabled]);
+            return Date.now();
+        }
         /**
          * The account pool.
          *
          * Batch checks and check-in sit above the account rows. Each row provides
          * manual switching and keeps identity, balances and health aligned.
          */
-        function AccountPool({ pool, threshold, resolvedAccount, rowAction, rowNotice, busy, onActivate, onRename, onRemove, onCheckAll, onCheckinAll, onTest, dailyCheckinEnabled, dailyCheckinSaving, onDailyCheckinChange, onUpdateCredentials, routingPreferences, routingSaving, onRoutingChange, onRetryCheckin, }) {
-            const [, setNow] = useState(0);
-            const now = Date.now();
-            const [editingId, setEditingId] = useState(null);
+        function CodeArtsAccountPool({ pool, threshold, resolvedAccount, rowAction, rowNotice, busy, onActivate, onRename, onRemove, onCheckAll, onCheckinAll, onTest, dailyCheckinEnabled, dailyCheckinSaving, onDailyCheckinChange, onUpdateCredentials, routingPreferences, routingSaving, onRoutingChange, onRetryCheckin, }) {
+            const now = useAccountClock();
             const accounts = pool?.accounts ?? [];
-            useEffect(() => {
-                const timer = setInterval(() => setNow(Date.now()), 30000);
-                return () => clearInterval(timer);
-            }, []);
             // Re-enable eligible rows at the deadline without polling or sending a claim.
             const retryDeadlines = accounts.map(account => checkinRetryDeadline(account.checkin, now)).filter(Number.isFinite);
             const nextRetryAt = retryDeadlines.length ? Math.min(...retryDeadlines) : null;
             useDeadline(nextRetryAt);
-            const editingAccount = accounts.find((account) => account.id === editingId);
             const busyId = rowAction?.id ?? null;
             // `busy` is the KIND ('checkin' | 'test' | null); most checks only care
             // whether anything is running.
@@ -2571,49 +2868,64 @@ window.__ModuleLoader__.load({
             const active = accounts.find((account) => account.id === view.savedId);
             const poolMembers = accounts.filter(account => routingPreferences.memberIds.includes(account.id));
             const hasPoolMember = poolMembers.length > 0;
-            return h('div', { className: 'dcad-pool' }, h('div', { className: 'dcad-pool-card-head' }, h('div', { className: 'dcad-pool-head' }, h('h2', { className: 'dcad-pool-card-title' }, t('pool.title')), routingPreferences.enabled ? h('span', { className: 'dcad-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(poolMembers.length)).replace('{total}', String(accounts.length))) : null), h('div', { className: 'dcad-pool-auto-control' }, h('span', null, t('pool.autoSwitch')), h('button', { type: 'button', className: `dcad-switch${routingPreferences.enabled ? ' dcad-switch-on' : ''}`, role: 'switch', 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': routingPreferences.enabled, 'aria-busy': routingSaving, 'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint', disabled: anyBusy || busyId !== null || !accounts.length || pool?.routing?.environmentOverride === true, onClick: () => onRoutingChange(routingPreferences.enabled
-                    ? { accountAutoSwitchEnabled: false }
-                    : { accountAutoSwitchEnabled: true, ...(!hasPoolMember ? { accountPoolIds: [(active ?? accounts[0]).id] } : { accountPoolIds: poolMembers.map(account => account.id) }) }) }))), h(RoutingSummary, { view, now, saving: routingSaving }), h('div', { className: 'dcad-pool-modebar' }, h('div', { className: 'dcad-pool-modebar-row' }, h('button', {
-                type: 'button',
-                className: `dcad-switch${dailyCheckinEnabled === true ? ' dcad-switch-on' : ''}`,
-                role: 'switch',
-                'aria-checked': dailyCheckinEnabled === true,
-                'aria-busy': dailyCheckinSaving,
-                'aria-describedby': 'dcad-daily-checkin-hint',
-                disabled: anyBusy || busyId !== null,
-                'aria-label': t('pool.dailyCheckin'),
-                onClick: () => onDailyCheckinChange(dailyCheckinEnabled !== true),
-            }), h('b', { className: 'dcad-pool-modebar-label' }, t('pool.dailyCheckin')), dailyCheckinSaving ? h('span', { className: 'dcad-pool-modebar-note', role: 'status' }, t('pool.dailyCheckinSaving')) : null), h('details', { className: 'dcad-details' }, h('summary', null, t('start.checkin')), h('p', { id: 'dcad-daily-checkin-hint', className: 'dcad-pool-modebar-note' }, t('pool.dailyCheckinHint')))), accounts.length > 0 ? h(CreditAlerts, { accounts, threshold }) : null, accounts.length > 0 ? h('div', { className: 'dcad-pool-toolbar' }, h('button', {
-                type: 'button', className: 'dcad-btn dcad-btn-xs',
-                disabled: anyBusy || busyId !== null,
-                onClick: onCheckAll,
-            }, busy === 'check-all' ? t('pool.checkAllLoading') : t('pool.checkAll')), h('button', {
-                type: 'button', className: 'dcad-btn dcad-btn-xs',
-                disabled: anyBusy || busyId !== null || !anyClaimable,
-                title: anyClaimable ? t('pool.checkinAllHint') : checkinHint ?? t('pool.checkinNoneToday'),
-                onClick: onCheckinAll,
-            }, busy === 'checkin' ? t('pool.checkinClaiming') : allSigned ? t('pool.allSigned') : t('pool.checkinAll')), onTest ? h('button', {
-                type: 'button', className: 'dcad-btn dcad-btn-xs',
-                onClick: onTest, disabled: anyBusy || busyId !== null,
-            }, busy === 'test' ? t('account.testing') : t('account.test')) : null, checkinHint ? h('span', { className: 'dcad-hint', role: 'status' }, checkinHint) : null) : null, accounts.length === 0
+            const toggleSwitch = () => onRoutingChange(routingPreferences.enabled
+                ? { accountAutoSwitchEnabled: false }
+                : { accountAutoSwitchEnabled: true, ...(!hasPoolMember ? { accountPoolIds: [(active ?? accounts[0]).id] } : { accountPoolIds: poolMembers.map(account => account.id) }) });
+            const membership = routingPreferences.enabled ? { ids: routingPreferences.memberIds, members: poolMembers, onRoutingChange } : null;
+            return h(AccountPool, {
+                view, now, threshold, anyBusy, rowAction, rowNotice, onActivate, onRename, onRemove,
+                onUpdateCredentials, dailyCheckinEnabled, onRetryCheckin, membership, routingSaving,
+                autoSwitch: routingPreferences.enabled, toggleSwitch, routingDisabled: pool?.routing?.environmentOverride === true,
+            }, h(AccountModeBar, {
+                control: h('button', {
+                    type: 'button', className: `dcad-switch${dailyCheckinEnabled === true ? ' dcad-switch-on' : ''}`,
+                    role: 'switch', 'aria-checked': dailyCheckinEnabled === true, 'aria-busy': dailyCheckinSaving,
+                    'aria-describedby': 'dcad-daily-checkin-hint', disabled: anyBusy || busyId !== null,
+                    'aria-label': t('pool.dailyCheckin'), onClick: () => onDailyCheckinChange(dailyCheckinEnabled !== true),
+                }),
+                label: t('pool.dailyCheckin'), note: dailyCheckinSaving ? t('pool.dailyCheckinSaving') : null,
+                summary: t('start.checkin'), hint: t('pool.dailyCheckinHint'), hintId: 'dcad-daily-checkin-hint',
+            }), accounts.length > 0 ? h(CreditAlerts, { accounts, threshold }) : null, accounts.length > 0 ? h(AccountToolbar, {
+                disabled: anyBusy || busyId !== null, hint: checkinHint,
+                check: { label: busy === 'check-all' ? 'pool.checkAllLoading' : 'pool.checkAll', onClick: onCheckAll },
+                claim: {
+                    label: busy === 'checkin' ? 'pool.checkinClaiming' : allSigned ? 'pool.allSigned' : 'pool.checkinAll',
+                    title: anyClaimable ? t('pool.checkinAllHint') : checkinHint ?? t('pool.checkinNoneToday'),
+                    disabled: !anyClaimable, onClick: onCheckinAll,
+                },
+                connection: onTest ? { label: busy === 'test' ? 'account.testing' : 'account.test', onClick: onTest } : null,
+            }) : null);
+        }
+        /** Both channels use the same account controls and table. The channel
+         * supplies the actions it can perform and the state of each account. */
+        function AccountPool({ view, now, threshold, anyBusy, rowAction, rowNotice, onActivate, onRename, onRemove, onUpdateCredentials, dailyCheckinEnabled, onRetryCheckin, membership, routingSaving, autoSwitch, toggleSwitch, routingDisabled, children }) {
+            const [editingId, setEditingId] = useState(null);
+            const { accounts } = view;
+            const editingAccount = accounts.find(account => account.id === editingId);
+            const busyId = rowAction?.id ?? null;
+            const disabled = anyBusy || busyId !== null;
+            return h('div', { className: 'dcad-pool' }, h('div', { className: 'dcad-pool-card-head' }, h('div', { className: 'dcad-pool-head' }, h('h2', { className: 'dcad-pool-card-title' }, t('pool.title')), membership ? h('span', { className: 'dcad-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(membership.members.length)).replace('{total}', String(accounts.length))) : null), toggleSwitch ? h('div', { className: 'dcad-pool-auto-control' }, h('span', null, t('pool.autoSwitch')), h('button', { type: 'button', className: `dcad-switch${autoSwitch ? ' dcad-switch-on' : ''}`, role: 'switch',
+                'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': autoSwitch, 'aria-busy': routingSaving,
+                'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint',
+                disabled: disabled || !accounts.length || routingDisabled === true, onClick: toggleSwitch })) : null), h(RoutingSummary, { view, now, saving: routingSaving }), children, accounts.length === 0
                 ? h('p', { className: 'dcad-hint' }, t('pool.empty'))
                 : h('div', { className: 'dcad-pool-table' }, ...view.accounts.map((account) => {
                     const rowBusy = busyId === account.id;
+                    const editLabel = account.editLabel ?? (account.health?.state === 'credentials' ? t('health.update') : null);
                     return h('div', {
                         key: account.id,
                         className: `dcad-pool-row${account.active ? ' dcad-pool-row-current' : ''}`,
                         'aria-busy': rowBusy,
-                    }, h('div', { className: 'dcad-pool-col-account' }, h('div', { className: 'dcad-pool-account-row' }, routingPreferences.enabled ? h('input', { type: 'checkbox', className: 'dcad-pool-member', checked: routingPreferences.memberIds.includes(account.id), disabled: anyBusy || busyId !== null || pool?.routing?.environmentOverride === true || (poolMembers.length === 1 && routingPreferences.memberIds.includes(account.id)), 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint', onChange: (event) => {
-                            const nextIds = event.target.checked ? [...new Set([...routingPreferences.memberIds, account.id])] : routingPreferences.memberIds.filter(id => id !== account.id);
+                    }, h('div', { className: 'dcad-pool-col-account' }, h('div', { className: 'dcad-pool-account-row' }, membership ? h('input', { type: 'checkbox', className: 'dcad-pool-member', checked: membership.ids.includes(account.id), disabled: disabled || routingDisabled || (membership.members.length === 1 && membership.ids.includes(account.id)), 'aria-label': t('pool.member').replace('{name}', account.label), 'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint', onChange: (event) => {
+                            const nextIds = event.target.checked ? [...new Set([...membership.ids, account.id])] : membership.ids.filter(id => id !== account.id);
                             if (!accounts.some(candidate => nextIds.includes(candidate.id)))
                                 return;
-                            onRoutingChange({ accountPoolIds: nextIds });
-                        } }) : null, account.role ? h('span', { className: account.active ? 'dcad-current-tag' : 'dcad-pool-sub' }, t(account.role)) : null, account.saved && !account.active && !view.environment ? h('span', { className: 'dcad-pool-sub' }, t('pool.saved')) : null, h('b', { className: 'dcad-pool-account-name' }, account.label), h('button', {
-                        type: 'button', className: 'dcad-btn-xs',
-                        disabled: rowBusy || anyBusy || busyId !== null,
+                            membership.onRoutingChange({ accountPoolIds: nextIds });
+                        } }) : null, account.role ? h('span', { className: account.active ? 'dcad-current-tag' : 'dcad-pool-sub' }, t(account.role)) : null, account.saved && !account.active && !view.environment ? h('span', { className: 'dcad-pool-sub' }, t('pool.saved')) : null, h('b', { className: 'dcad-pool-account-name' }, account.label), onRename && !account.managed ? h('button', {
+                        type: 'button', className: 'dcad-btn-xs', disabled,
                         'aria-label': `${t('pool.editName')}：${account.label}`,
                         onClick: () => setEditingId(account.id),
-                    }, t('pool.editName')))), h('div', { className: 'dcad-pool-probe' }, h('div', { className: `dcad-health${account.health?.state && account.health.state !== 'available' ? ' dcad-health-bad' : ''}` }, h('span', null, t(`health.${account.health?.state ?? 'unknown'}`)), account.health?.checkedAt ? h('time', {
+                    }, t('pool.editName')) : null)), h('div', { className: 'dcad-pool-probe' }, h('div', { className: `dcad-health${account.health?.state && account.health.state !== 'available' ? ' dcad-health-bad' : ''}` }, h('span', null, account.healthLabel ?? t(`health.${account.health?.state ?? 'unknown'}`)), account.health?.checkedAt ? h('time', {
                         dateTime: new Date(account.health.checkedAt).toISOString(),
                         title: `${t('health.checked')} ${formatTime(account.health.checkedAt)}`,
                     }, relativeTime(account.health.checkedAt, now)) : null),
@@ -2621,11 +2933,11 @@ window.__ModuleLoader__.load({
                     // name above is something the user chose. For an unnamed
                     // account `label` IS the masked AK, and printing it twice
                     // in one row just looks like a rendering bug.
-                    account.renameable
+                    account.sourceLabel ? h('span', null, account.sourceLabel) : account.renameable
                         ? h('span', null, account.akMasked)
                         : account.accountName && account.accountName !== account.label
                             ? h('span', null, account.accountName)
-                            : null, account.error ? h('details', { className: 'dcad-details dcad-account-error' }, h('summary', null, t('health.details')), h('p', null, account.error)) : null), h('div', { className: 'dcad-pool-credits-row' }, h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')), h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : '—'), isLowCredit(account, threshold) ? h('span', { className: 'dcad-tag dcad-tag-warn' }, t('credit.low')) : null, h(CreditStatus, { account, now }), account.credit?.plan ? h('span', { className: 'dcad-pool-sub' }, account.credit.plan) : null,
+                            : null, account.error ? h('details', { className: 'dcad-details dcad-account-error' }, h('summary', null, t('health.details')), h('p', null, account.error)) : null), h('div', { className: 'dcad-pool-credits-row' }, h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')), h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : account.creditPlaceholder ?? '—'), isLowCredit(account, threshold) ? h('span', { className: 'dcad-tag dcad-tag-warn' }, t('credit.low')) : null, h(CreditStatus, { account, now }), account.credit?.plan ? h('span', { className: 'dcad-pool-sub' }, account.credit.plan) : null,
                     // Warn about credits that lapse. The amount is real; the
                     // deadline is not knowable from this gateway, so the chip
                     // states the amount and never a date it would have to invent.
@@ -2636,10 +2948,14 @@ window.__ModuleLoader__.load({
                             className: 'dcad-tag dcad-tag-warn',
                             title: t('pool.expiringHint'),
                         }, t('pool.expiring').replace('{amount}', Number(account.credit.expiring).toLocaleString())))
-                        : null), h(CheckinCell, {
+                        : null), account.checkinManaged ? h('div', { className: 'dcad-pool-probe-cell dcad-hint' }, account.checkinManaged) : h(CheckinCell, {
                         account, now, dailyCheckinEnabled, disabled: anyBusy || busyId !== null,
                         running: rowBusy && rowAction?.kind === 'checkin', onRetryCheckin,
-                    }), h('div', { className: 'dcad-pool-col-actions' }, account.health?.state === 'credentials' ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: rowBusy || anyBusy || busyId !== null, onClick: () => onUpdateCredentials(account) }, t('health.update')) : null, account.health?.state === 'insufficient' ? h('span', { className: 'dcad-hint' }, t('health.switch')) : null, h('div', { className: 'dcad-pool-actions' }, h('button', {
+                    }), h('div', { className: 'dcad-pool-col-actions' }, editLabel ? h('button', {
+                        type: 'button', className: 'dcad-btn-xs', disabled,
+                        'aria-label': `${editLabel} · ${account.label}`,
+                        onClick: () => onUpdateCredentials(account),
+                    }, editLabel) : null, account.health?.state === 'insufficient' ? h('span', { className: 'dcad-hint' }, t('health.switch')) : null, h('div', { className: 'dcad-pool-actions' }, h('button', {
                         type: 'button', className: 'dcad-btn-xs',
                         disabled: account.switchDisabled || anyBusy || busyId !== null,
                         'aria-busy': rowBusy && rowAction?.kind === 'activate',
@@ -2648,11 +2964,11 @@ window.__ModuleLoader__.load({
                     }, t(account.needsJoin ? 'pool.joinActivate' : 'pool.activate')), h('button', {
                         type: 'button', className: 'dcad-btn-xs dcad-danger',
                         disabled: rowBusy || anyBusy || busyId !== null,
-                        'aria-label': `${t('pool.remove')}：${account.label}`,
-                        onClick: () => void onRemove(account),
-                    }, t('pool.remove')))), rowBusy && rowAction?.kind === 'activate'
+                        'aria-label': `${account.removeLabel ?? t('pool.remove')}：${account.label}`,
+                        onClick: () => onRemove(account),
+                    }, account.removeLabel ?? t('pool.remove')))), rowBusy && rowAction?.kind === 'activate'
                         ? h('div', { className: 'dcad-pool-feedback dcad-pool-switching', role: 'status' }, t('pool.switching'))
-                        : rowNotice?.id === account.id
+                        : rowNotice?.id === account.id && editingId !== account.id
                             ? h('div', { className: 'dcad-pool-feedback' }, h(SwitchNotice, { notice: rowNotice, view, busy: anyBusy || busyId !== null, onActivate }))
                             : null);
                 })), editingAccount ? h(AccountNameDialog, {
@@ -2686,14 +3002,15 @@ window.__ModuleLoader__.load({
                 onCancel: event => { event.preventDefault(); event.stopPropagation(); cancel(); },
             }, h('div', { className: 'dcad-account-name-form' }, h('h3', { className: 'dcad-account-name-title', id: title }, t('transfer.title').replace('{count}', accounts.length)), h('p', { className: 'dcad-hint', id: description }, t('transfer.warning')), h('ul', { className: 'dcad-transfer-list' }, ...accounts.map(row => h('li', { key: row.id }, row.label || row.akMasked))), h('div', { className: 'dcad-account-name-actions' }, h('button', { type: 'button', className: 'dcad-btn', autoFocus: true, onClick: cancel }, t('pool.cancel')), h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', onClick: () => confirm(accounts.map(row => row.id)) }, t('transfer.confirm')))));
         }
-        function StartChat({ models, close, navigate, external }) {
+        function StartChat({ models, close, navigate, external, office = false }) {
             const list = models?.models ?? [];
             const enabled = models?.enabledIds ? new Set(models.enabledIds) : null;
-            const count = list.filter(model => (!enabled || enabled.has(model.id)) && model.context >= (model.minContextWindow ?? 131072)).length;
+            const count = list.filter(model => (!enabled || enabled.has(model.id)) && (office ? model.compatible : model.context >= (model.minContextWindow ?? 131072))).length;
             const pending = !models || models.loading;
             const ready = !pending && models.providerEnabled !== false && models.source === 'gateway' && !models.error;
+            const guidance = count ? (office ? 'office.choose' : 'start.choose') : (office ? 'office.noSelection' : 'start.none');
             return h('div', { className: 'dcad-card' }, h('div', { className: 'dcad-start', role: 'status' }, external ? h('strong', null, t('start.signedIn').replace('{source}', external)) : null, h('strong', null, pending ? t('start.syncing') : models.providerEnabled === false ? t('start.disabled')
-                : ready ? t('start.count').replace('{total}', list.length).replace('{count}', count) : t('start.unconfirmed')), ready ? h('p', { className: 'dcad-hint' }, t(count ? 'start.choose' : 'start.none')) : null), h('div', { className: 'dcad-row' }, ready && count > 0 && typeof close === 'function' ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', onClick: () => close() }, t('start.return')) : null, h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('models') }, t('diag.models'))));
+                : ready ? t('start.count').replace('{total}', list.length).replace('{count}', count) : t('start.unconfirmed')), ready ? h('p', { className: 'dcad-hint' }, t(guidance)) : null), h('div', { className: 'dcad-row' }, ready && count > 0 && typeof close === 'function' ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', onClick: () => close() }, t('start.return')) : null, h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('models') }, t('diag.models'))));
         }
         function accountCheckNotice(accounts) {
             const available = accounts.filter(row => row.health?.state === 'available').length;
@@ -2756,6 +3073,15 @@ window.__ModuleLoader__.load({
                 }
             }, [reload]);
             return { run, running };
+        }
+        function AccountFeedback({ notice }) {
+            if (!notice)
+                return null;
+            const error = notice.kind === 'error';
+            return h('p', {
+                className: `dcad-msg dcad-msg-${error ? 'error' : notice.kind === 'success' ? 'ok' : 'warn'}`,
+                role: error ? 'alert' : 'status', 'aria-live': error ? 'assertive' : 'polite',
+            }, notice.text);
         }
         function AccountTab({ status, pool, checkin, onChanged, onActivated, models, account: resolvedAccount, close, navigate }) {
             const [updateTarget, setUpdateTarget] = useState(null);
@@ -2976,15 +3302,7 @@ window.__ModuleLoader__.load({
             const external = resolvedAccount?.ok && !accounts.length
                 ? resolvedAccount.source === 'env' ? t('start.env') : resolvedAccount.source === 'codearts' ? t('start.desktop') : null
                 : null;
-            return h('div', { className: 'dcad-page' },
-            // One line for every outcome of every action on this tab, announced.
-            notice
-                ? h('p', {
-                    className: `dcad-msg dcad-msg-${notice.kind === 'error' ? 'error' : notice.kind === 'success' ? 'ok' : 'warn'}`,
-                    role: notice.kind === 'error' ? 'alert' : 'status',
-                    'aria-live': notice.kind === 'error' ? 'assertive' : 'polite',
-                }, notice.text)
-                : null, (external || (notice?.setup && accounts.length > 0)) ? h(StartChat, { models, close, navigate, external }) : null, external ? h(CreditAlerts, { accounts: [resolvedAccount], threshold, external }) : null, accounts.length > 0 ? h(AccountPool, {
+            return h('div', { className: 'dcad-page' }, h(AccountFeedback, { notice }), (external || (notice?.setup && accounts.length > 0)) ? h(StartChat, { models, close, navigate, external }) : null, external ? h(CreditAlerts, { accounts: [resolvedAccount], threshold, external }) : null, accounts.length > 0 ? h(CodeArtsAccountPool, {
                 pool, resolvedAccount, threshold,
                 rowAction: checkin.running?.id ? checkin.running : rowAction,
                 rowNotice,
@@ -3069,8 +3387,44 @@ window.__ModuleLoader__.load({
         function declaresImages(model) {
             return (model.declaredImages ?? model.supportsImages) === true;
         }
-        async function requestModelTest(body, signal) {
-            const result = await postRoute('/models/test', body, { signal });
+        // Reapply edits only after a successful reload of this exact account.
+        // A login or an edit from another settings window starts a fresh draft.
+        function rebaseOfficeDraft(edits, models, office) {
+            const revision = office.account?.updatedAt;
+            if (office.refreshedFrom !== edits.revision || edits.revision == null) {
+                return { revision, enabledIds: null, overrides: {} };
+            }
+            const selected = edits.enabledIds && new Set(edits.enabledIds);
+            const enabledIds = selected ? [] : null;
+            const overrides = {};
+            for (const model of models) {
+                if (!modelCompatible(model) || model.compatible === false)
+                    continue;
+                if (selected?.has(model.id))
+                    enabledIds.push(model.id);
+                if (!edits.overrides[model.id])
+                    continue;
+                const patch = { ...edits.overrides[model.id] };
+                if (!declaresImages(model))
+                    delete patch.images;
+                if (model.declaredAllowOff === false)
+                    delete patch.allowOff;
+                if (!(model.declaredStrengths ?? model.strengths ?? []).includes(patch.defaultStrength))
+                    delete patch.defaultStrength;
+                if (patch.context != null && normalizeModelOverride(model, patch).context === null)
+                    delete patch.context;
+                if (Object.keys(patch).length)
+                    overrides[model.id] = patch;
+            }
+            return { revision, enabledIds, overrides };
+        }
+        async function requestModelTest(body, signal, officeAccount) {
+            const result = officeAccount
+                ? await postRoute('/officeace/models/test', {
+                    id: officeAccount.id, updatedAt: officeAccount.updatedAt, modelId: body.modelId,
+                    ...(Object.keys(body.overrides).length ? { overrides: body.overrides } : {}),
+                }, { signal })
+                : await postRoute('/models/test', body, { signal });
             if (typeof result.ok !== 'boolean')
                 throw new Error(t('models.testInvalid'));
             const error = typeof result.error === 'string' ? result.error.replace(/\s+/g, ' ').trim().slice(0, 100) : undefined;
@@ -3121,20 +3475,38 @@ window.__ModuleLoader__.load({
                 : t('cap.requestCount').replace('{count}', String(targets.length))), h('div', { className: 'dcad-account-name-actions' }, h('button', { className: 'dcad-btn', type: 'button', onClick: onClose }, t('pool.cancel')), h('button', { className: 'dcad-btn dcad-btn-primary', type: 'button', disabled: blocked,
                 onClick: () => !blocked && onStart(targets) }, t('cap.start')))));
         }
-        function ModelsTab({ models, onRefresh, onSaved, active, accountLabel, draftStore }) {
+        function ModelToolbar({ hasRatio, disabled = false, query, setQuery, filter, setFilter, sort, setSort, imagesOnly, setImagesOnly, reasoningOnly, setReasoningOnly }) {
+            const sorts = [['default', 'models.sortDefault'], ['ratio', 'models.sortRatio'], ['name', 'models.sortName']];
+            return h(React.Fragment, null, h('div', { className: 'dcad-toolbar' }, h('input', {
+                type: 'search', className: 'dcad-input dcad-search', value: query, disabled,
+                placeholder: t('models.search'), 'aria-label': t('models.search'),
+                onChange: (event) => setQuery(event.target.value),
+            }), h('div', { className: 'dcad-filter-group', role: 'group', 'aria-label': t('models.title') }, ...[['all', 'models.all'], ['enabled', 'models.enabledOnly']].map(([value, key]) => h('button', { type: 'button', key: value, className: 'dcad-filter', disabled,
+                'aria-pressed': filter === value, onClick: () => setFilter(value),
+            }, t(key)))), h('select', { className: 'dcad-input dcad-sort', value: sort, disabled, 'aria-label': t('models.sort'),
+                onChange: (event) => setSort(event.target.value),
+            }, ...sorts.map(([value, key]) => h('option', { key: value, value, disabled: value === 'ratio' && !hasRatio }, t(key))))), h('div', { className: 'dcad-capability-filters' }, h('label', { className: 'dcad-row' }, h('input', { type: 'checkbox', disabled, checked: imagesOnly, onChange: (event) => setImagesOnly(event.target.checked) }), t('models.imagesOnly')), h('label', { className: 'dcad-row' }, h('input', { type: 'checkbox', disabled, checked: reasoningOnly, onChange: (event) => setReasoningOnly(event.target.checked) }), t('models.reasoningOnly')), !disabled ? h('span', { className: 'dcad-hint' }, t('models.testHint')) : null));
+        }
+        function ModelsTab({ models, onRefresh, onSaved, active, accountLabel, draftStore, office }) {
             const scope = models?.scope ?? null;
+            const setup = office?.setup;
+            const disconnected = !!office?.unavailable || !!setup;
+            const externalBusy = disconnected || !!office?.busy;
+            const readOnly = office?.account?.kind === 'host';
+            const catalog = office ? models.models : models;
             const account = accountLabel || t('cap.current');
             const fallback = models.source === 'fallback';
             const resolving = models.loading === true && (scope === null || fallback);
             const noCredentials = !resolving && models.scope === null && models.testSource === null;
             const unidentified = models.testSource === null || (models.testSource === 'file' && (!models.testAccountId || !accountLabel?.trim()));
             const [conflictedCatalog, setConflictedCatalog] = useState(null);
-            const testingBlocked = resolving || noCredentials || unidentified || conflictedCatalog === models;
-            const testPrincipal = JSON.stringify([scope, models.testSource, models.testAccountId]);
-            const draft = draftStore?.current.get(scope);
+            const testingBlocked = externalBusy || resolving || noCredentials || unidentified || conflictedCatalog === catalog;
+            const testPrincipal = JSON.stringify([scope, models.testSource, models.testAccountId, office?.account?.updatedAt]);
+            const cached = draftStore?.current.get(scope);
+            const draft = !office || cached?.revision === office.account?.updatedAt ? cached : undefined;
             // The built-in roster cannot represent a draft from the full catalog.
             const incomplete = fallback && (models.selectionIncomplete || draft?.fromCatalog);
-            const editingBlocked = resolving || incomplete;
+            const editingBlocked = externalBusy || resolving || incomplete || models.selectionNeedsAccount === true;
             const [busy, setBusy] = useState(null);
             const [preview, setPreview] = useState(null);
             const [pageSize, setPageSize] = useState(50);
@@ -3143,10 +3515,15 @@ window.__ModuleLoader__.load({
             const [sort, setSort] = useState('default');
             const [imagesOnly, setImagesOnly] = useState(false);
             const [reasoningOnly, setReasoningOnly] = useState(false);
-            const [notice, setNotice] = useState(null);
+            // If a conflict switched accounts the previous panel was unmounted.
+            const [notice, setNotice] = useState(office?.initialNotice ?? null);
             /** Local draft: null means "no unsaved edits". */
-            const [enabledIds, setEnabledIds] = useState(() => draft?.enabledIds ?? null);
-            const [overrides, setOverrides] = useState(() => draft?.overrides ?? {});
+            const revision = office?.account?.updatedAt;
+            const [edits, setEdits] = useState(() => ({ revision, enabledIds: draft?.enabledIds ?? null, overrides: draft?.overrides ?? {} }));
+            const currentEdits = revision === edits.revision ? edits : rebaseOfficeDraft(edits, models.models, office);
+            if (currentEdits !== edits)
+                setEdits(currentEdits);
+            const { enabledIds, overrides } = currentEdits;
             const [testResults, setTestResults] = useState({});
             const [batch, setBatch] = useState(null);
             const testRequest = useRef(null);
@@ -3156,6 +3533,9 @@ window.__ModuleLoader__.load({
                 testView.current = { active, generation: testView.current.generation + 1 };
             }
             const list = models?.models ?? [];
+            const hasRatio = list.some(model => !!model.ratio);
+            useEffect(() => { if (sort === 'ratio' && !hasRatio)
+                setSort('default'); }, [sort, hasRatio]);
             const selectionIsDefault = models?.enabledIds === null || models?.enabledIds === undefined;
             // The rows as they should LOOK: the draft when there is one, the saved
             // state otherwise. Without this the first paint after an edit would snap
@@ -3177,10 +3557,10 @@ window.__ModuleLoader__.load({
                 if (!draftStore || editingBlocked)
                     return;
                 if (dirty)
-                    draftStore.current.set(scope, { enabledIds, overrides, fromCatalog: !fallback });
+                    draftStore.current.set(scope, { enabledIds, overrides, fromCatalog: !fallback, revision: office?.account?.updatedAt });
                 else
                     draftStore.current.delete(scope);
-            }, [draftStore, scope, dirty, enabledIds, overrides, editingBlocked, fallback]);
+            }, [draftStore, scope, dirty, enabledIds, overrides, editingBlocked, fallback, office?.account?.updatedAt]);
             useEffect(() => setPageSize(50), [query, filter, sort, imagesOnly, reasoningOnly]);
             const selectedIds = list.filter((model) => isEnabled(model.id)).map((model) => model.id);
             const selectedCount = selectedIds.length;
@@ -3231,6 +3611,9 @@ window.__ModuleLoader__.load({
                     currentTestConfiguration.current === configuration &&
                     testView.current.active && testView.current.generation === viewGeneration;
                 testRequest.current = controller;
+                // An interrupted request may still use credits. Drop the last manual
+                // reading as soon as a confirmed OfficeAce test begins.
+                office?.onTestStart();
                 setNotice(null);
                 setBatch(isBatch ? { running: true, stopped: false, completed: 0, total: snapshots.length, failures: [], configuration } : null);
                 try {
@@ -3243,10 +3626,11 @@ window.__ModuleLoader__.load({
                         const startedAt = Date.now();
                         let outcome;
                         try {
-                            outcome = await requestModelTest(body, controller.signal);
+                            outcome = await requestModelTest(body, controller.signal, office?.account);
                             if (!isCurrent())
                                 return;
-                            creditsChanged();
+                            if (!office)
+                                creditsChanged();
                         }
                         catch (error) {
                             if (!isCurrent())
@@ -3255,8 +3639,8 @@ window.__ModuleLoader__.load({
                                 // The confirmation is invalid for the whole run. A fresh
                                 // preview must never reuse the failed subset from this one.
                                 stopTests();
-                                setConflictedCatalog(models);
-                                setNotice({ kind: 'warn', text: t('cap.conflict') });
+                                setConflictedCatalog(catalog);
+                                setNotice({ kind: 'warn', text: t(office ? 'office.conflict' : 'cap.conflict') });
                                 void onRefresh();
                                 return;
                             }
@@ -3304,9 +3688,9 @@ window.__ModuleLoader__.load({
             }
             const toggle = useCallback((id, next) => {
                 setNotice(null);
-                setEnabledIds((current) => {
-                    const base = current ?? (selectionIsDefault ? list.map((m) => m.id) : (models?.enabledIds ?? []));
-                    return next ? [...new Set([...base, id])] : base.filter((entry) => entry !== id);
+                setEdits((current) => {
+                    const base = current.enabledIds ?? (selectionIsDefault ? list.map((m) => m.id) : (models?.enabledIds ?? []));
+                    return { ...current, enabledIds: next ? [...new Set([...base, id])] : base.filter((entry) => entry !== id) };
                 });
             }, [list, models, selectionIsDefault]);
             const setOverride = useCallback((id, patch) => {
@@ -3316,9 +3700,9 @@ window.__ModuleLoader__.load({
                     delete next[id];
                     return next;
                 });
-                setOverrides((current) => ({
+                setEdits((current) => ({
                     ...current,
-                    [id]: { ...(current[id] ?? {}), ...patch },
+                    overrides: { ...current.overrides, [id]: { ...(current.overrides[id] ?? {}), ...patch } },
                 }));
             }, []);
             const save = useCallback(async () => {
@@ -3332,29 +3716,32 @@ window.__ModuleLoader__.load({
                         // A draft that matches the whole roster is the same thing as "all",
                         // represented as `null` until the gateway adds another model.
                         enabledIds: enabledIds === null
-                            ? (selectionIsDefault ? null : (models?.enabledIds ?? []))
+                            ? (selectionIsDefault || models.selectionIsDefault ? null : (models?.enabledIds ?? []))
                             : selectedIds.length === list.length
                                 ? null
                                 : selectedIds,
                         overrides: Object.fromEntries(list.map((model) => [model.id, normalizeModelOverride(model, overrides[model.id])])
                             .filter(([, override]) => Object.keys(override).length > 0)),
                     };
-                    const result = await postRoute('/models/select', payload);
+                    const result = office
+                        ? await office.run('/models/select', {
+                            id: office.account.id, updatedAt: office.account.updatedAt,
+                            enabledIds: payload.enabledIds, overrides: payload.overrides,
+                        })
+                        : await postRoute('/models/select', payload);
                     // NOT just `result.ok`: a mis-routed request can land on a read route
                     // that also answers `ok: true`, which makes a save look successful
                     // while nothing was written. The acknowledgement carries the counts.
-                    if (result.ok && typeof result.enabled === 'number') {
-                        const reloaded = await onSaved();
-                        if (reloaded) {
-                            setEnabledIds(null);
-                            setOverrides({});
-                        }
+                    if (result?.ok && (office ? Array.isArray(result.models) : typeof result.enabled === 'number')) {
+                        const reloaded = office ? true : await onSaved();
+                        if (reloaded)
+                            setEdits(current => ({ ...current, enabledIds: null, overrides: {} }));
                         setNotice(reloaded
                             ? { kind: 'success', text: t('models.saved') }
                             : { kind: 'error', text: t('models.savedReloadFailed') });
                     }
                     else {
-                        setNotice({ kind: 'error', text: result.error ?? t('models.saveFailed') });
+                        setNotice({ kind: 'error', text: result?.error ?? t('models.saveFailed') });
                     }
                 }
                 catch (error) {
@@ -3363,10 +3750,9 @@ window.__ModuleLoader__.load({
                 finally {
                     setBusy(null);
                 }
-            }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault, testableModels.length, busy, editingBlocked]);
+            }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault, testableModels.length, busy, editingBlocked, office]);
             const discard = useCallback(() => {
-                setEnabledIds(null);
-                setOverrides({});
+                setEdits(current => ({ ...current, enabledIds: null, overrides: {} }));
                 setTestResults({});
                 setBatch(null);
                 setNotice(null);
@@ -3374,11 +3760,11 @@ window.__ModuleLoader__.load({
             const refresh = useCallback(async () => {
                 setBusy('refresh');
                 try {
-                    const result = await getRoute('/refresh');
-                    const reloaded = await onRefresh();
-                    setNotice(result.ok && reloaded
+                    const result = office ? await office.run('/refresh', { id: office.account.id, updatedAt: office.account.updatedAt }) : await getRoute('/refresh');
+                    const reloaded = office ? result?.ok : await onRefresh();
+                    setNotice(result?.ok && reloaded
                         ? { kind: 'success', text: t('models.refreshed') }
-                        : { kind: 'error', text: result.error ?? t('models.refreshFailed') });
+                        : { kind: 'error', text: result?.error ?? t('models.refreshFailed') });
                 }
                 catch (error) {
                     setNotice({ kind: 'error', text: `${t('models.refreshFailed')}：${error.message}` });
@@ -3386,7 +3772,7 @@ window.__ModuleLoader__.load({
                 finally {
                     setBusy(null);
                 }
-            }, [onRefresh]);
+            }, [onRefresh, office]);
             const source = catalogSourceLabel(models.source);
             const filtered = normalizedQuery || imagesOnly || reasoningOnly
                 ? visibleModels.filter(model => isEnabled(model.id) && modelCompatible(model)) : null;
@@ -3394,9 +3780,9 @@ window.__ModuleLoader__.load({
             const stalePreview = preview && (preview.account !== account || preview.configuration !== testConfiguration);
             const canRetry = !batch?.running && !batch?.stopped && batch?.failures.length && batch.configuration === testConfiguration;
             return h('div', { className: 'dcad-page dcad-model-page' }, h('div', { className: 'dcad-pool-card-head' }, h('div', null, h('h2', { className: 'dcad-title' }, t('models.title'), dirty ? h('span', { className: 'dcad-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dcad-pool-actions-group' }, models.source !== 'gateway' ? h('span', { className: 'dcad-pool-tag' }, source) : null, h('button', { type: 'button', className: 'dcad-btn', disabled: testingBlocked || busy !== null || testableModels.length === 0,
-                'aria-haspopup': 'dialog', onClick: () => openPreview({ targets: testableModels, filtered }) }, t('cap.batch')), h('button', { type: 'button', className: 'dcad-btn', onClick: refresh, disabled: busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dcad-catalog-meta' }, h('span', null, resolving ? t('start.syncing') : noCredentials ? t('cap.unverified')
-                : unidentified ? t('cap.accountUnknown') : `${t('cap.account')} · ${account}`), h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, models.providerEnabled === false ? t('start.disabled') :
-                t(dirty ? 'models.afterSave' : 'models.chatCount').replace('{count}', String(testableModels.length))), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), preview && active ? h(BatchTestPreview, {
+                'aria-haspopup': 'dialog', onClick: () => openPreview({ targets: testableModels, filtered }) }, t('cap.batch')), h('button', { type: 'button', className: 'dcad-btn', onClick: refresh, disabled: externalBusy || busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dcad-catalog-meta' }, !setup ? h('span', null, resolving ? t('start.syncing') : noCredentials ? t('cap.unverified')
+                : unidentified ? t('cap.accountUnknown') : `${t('cap.account')} · ${account}`) : null, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)), h('span', null, models.providerEnabled === false ? t('start.disabled') :
+                t(dirty ? 'models.afterSave' : 'models.chatCount').replace('{count}', String(disconnected ? 0 : testableModels.length))), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), preview && active ? h(BatchTestPreview, {
                 preview, stale: stalePreview, onClose: () => setPreview(null),
                 onStart: targets => {
                     if (stalePreview)
@@ -3405,15 +3791,7 @@ window.__ModuleLoader__.load({
                     return runTests(targets, true);
                 },
             }) : null, batch ? h('div', { className: 'dcad-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running }, h('span', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`), h('span', null, t('cap.counts').replace('{passed}', String(batch.completed - batch.failures.length)).replace('{failed}', String(batch.failures.length))), batch.running ? h('button', { type: 'button', className: 'dcad-btn', onClick: stopTests }, t('cap.stop')) : null, canRetry ? h('button', { type: 'button', className: 'dcad-btn', 'aria-haspopup': 'dialog', disabled: busy !== null,
-                onClick: () => openPreview({ targets: batch.failures.map(item => item.model), retry: true }) }, t('cap.retry')) : null, batch.failures.length ? h('details', { className: 'dcad-details' }, h('summary', null, t('cap.failures')), h('ul', { className: 'dcad-model-preview-list' }, ...batch.failures.map(({ model, error }) => h('li', { key: model.id }, h('b', null, model.name), error || t('cap.failed'))))) : null) : null, h(CatalogChanges, { changes: models.changes }), h('div', { className: 'dcad-toolbar' }, h('input', {
-                type: 'search', className: 'dcad-input dcad-search', value: query,
-                placeholder: t('models.search'), 'aria-label': t('models.search'),
-                onChange: (event) => setQuery(event.target.value),
-            }), h('div', { className: 'dcad-filter-group', role: 'group', 'aria-label': t('models.title') }, ...[['all', 'models.all'], ['enabled', 'models.enabledOnly']].map(([value, key]) => h('button', { type: 'button', key: value, className: 'dcad-filter',
-                'aria-pressed': filter === value, onClick: () => setFilter(value),
-            }, t(key)))), h('select', { className: 'dcad-input dcad-sort', value: sort, 'aria-label': t('models.sort'),
-                onChange: (event) => setSort(event.target.value),
-            }, ...[['default', 'models.sortDefault'], ['ratio', 'models.sortRatio'], ['name', 'models.sortName']].map(([value, key]) => h('option', { key: value, value }, t(key))))), h('div', { className: 'dcad-capability-filters' }, h('label', { className: 'dcad-row' }, h('input', { type: 'checkbox', checked: imagesOnly, onChange: (event) => setImagesOnly(event.target.checked) }), t('models.imagesOnly')), h('label', { className: 'dcad-row' }, h('input', { type: 'checkbox', checked: reasoningOnly, onChange: (event) => setReasoningOnly(event.target.checked) }), t('models.reasoningOnly')), h('span', { className: 'dcad-hint' }, t('models.testHint'))), h('details', { className: 'dcad-details' }, h('summary', null, t('models.about')), h('div', { className: 'dcad-details-body' }, h('p', { className: 'dcad-hint' }, t('models.saveHint')), h('p', { className: 'dcad-hint' }, t('models.contextHint')), h('p', { className: 'dcad-hint' }, t('models.hint')), h('p', { className: 'dcad-hint' }, t('models.pickerHint')))), models?.error ? h('p', { className: 'dcad-msg dcad-msg-warn' }, models.error) : null, h('div', { className: 'dcad-models' }, list.length === 0
+                onClick: () => openPreview({ targets: batch.failures.map(item => item.model), retry: true }) }, t('cap.retry')) : null, batch.failures.length ? h('details', { className: 'dcad-details' }, h('summary', null, t('cap.failures')), h('ul', { className: 'dcad-model-preview-list' }, ...batch.failures.map(({ model, error }) => h('li', { key: model.id }, h('b', null, model.name), error || t('cap.failed'))))) : null) : null, h(CatalogChanges, { changes: models.changes }), h(ModelToolbar, { hasRatio, disabled: !!setup, query, setQuery, filter, setFilter, sort, setSort, imagesOnly, setImagesOnly, reasoningOnly, setReasoningOnly }), h('details', { className: 'dcad-details' }, h('summary', null, t('models.about')), h('div', { className: 'dcad-details-body' }, h('p', { className: 'dcad-hint' }, t(readOnly ? 'office.hostSettings' : 'models.saveHint')), h('p', { className: 'dcad-hint' }, t('models.contextHint')), h('p', { className: 'dcad-hint' }, t('models.hint')), h('p', { className: 'dcad-hint' }, t('models.pickerHint').replace('{group}', office ? t('channel.officeace') : '码道驿站 CodeArts Dock'), fallback ? ' ' + t('models.pickerFallback') : null))), models?.error ? h('p', { className: 'dcad-msg dcad-msg-warn' }, models.error) : null, h('div', { className: 'dcad-models' }, setup ? h('div', { className: 'dcad-empty', role: 'status' }, h('p', { className: 'dcad-hint' }, setup.message), h('button', { type: 'button', className: 'dcad-btn', onClick: setup.manage }, t('diag.account'))) : list.length === 0
                 ? h('p', { className: 'dcad-hint' }, t('models.empty'))
                 : visibleModels.length === 0
                     ? h('div', { className: 'dcad-empty', role: 'status' }, h('p', { className: 'dcad-hint' }, t('models.noMatches')), h('button', { type: 'button', className: 'dcad-btn', onClick: () => { setQuery(''); setFilter('all'); setImagesOnly(false); setReasoningOnly(false); } }, t('models.clearFilters')))
@@ -3454,6 +3832,7 @@ window.__ModuleLoader__.load({
                             type: 'checkbox',
                             checked: on,
                             'aria-label': model.name,
+                            title: model.id,
                             className: 'dcad-model-check',
                             disabled: editingBlocked || busy !== null || (!on && !contextSupported),
                             onChange: (event) => toggle(model.id, event.target.checked),
@@ -3467,20 +3846,20 @@ window.__ModuleLoader__.load({
                             type: 'checkbox',
                             checked: images === true,
                             'aria-description': imageHint,
-                            disabled: editingBlocked || !on || busy !== null || (!declaredImages && !images),
+                            disabled: editingBlocked || readOnly || !on || busy !== null || (!declaredImages && !images),
                             onChange: (event) => setOverride(model.id, { images: event.target.checked }),
                         }), t('models.images')), declaredStrengths.length
                             ? h('label', { className: `dcad-model-flag${allowOff ? ' dcad-model-flag-on' : ''}` }, h('input', {
                                 type: 'checkbox',
                                 checked: allowOff,
-                                disabled: editingBlocked || !on || busy !== null,
+                                disabled: editingBlocked || readOnly || model.declaredAllowOff === false || !on || busy !== null,
                                 onChange: (event) => setOverride(model.id, { allowOff: event.target.checked }),
                             }), t('models.allowOff'))
                             : null)), h('div', { className: 'dcad-model-details' }, h('div', { className: 'dcad-model-meta' }, h('span', { className: 'dcad-num' }, `${t('models.colContext')} ${formatTokens(override.context ?? contextLimit)}`), h('span', { className: 'dcad-num' }, `${t('models.colOutput')} ${formatTokens(model.maxOutput)}`), strengths.length
                             ? h('label', { className: 'dcad-effort' }, h('span', null, t('models.effort')), h('select', {
                                 className: 'dcad-effort-select',
                                 value: defaultStrength,
-                                disabled: editingBlocked || !on || busy !== null,
+                                disabled: editingBlocked || readOnly || !on || busy !== null,
                                 'aria-label': `${t('models.effort')} — ${model.name}`,
                                 onChange: (event) => setOverride(model.id, { defaultStrength: event.target.value }),
                             }, ...strengths.map((level) => h('option', { key: level, value: level }, effortLabel(level)))))
@@ -3488,12 +3867,12 @@ window.__ModuleLoader__.load({
                             className: 'dcad-effort-select',
                             value: override.context ?? '',
                             'aria-label': `${t('models.contextLength')} — ${model.name}`,
-                            disabled: editingBlocked || busy !== null || !contextSupported,
+                            disabled: editingBlocked || readOnly || busy !== null || !contextSupported || contextLimit === null,
                             onChange: (event) => setOverride(model.id, { context: event.target.value === '' ? null : Number(event.target.value) }),
                         }, h('option', { value: '' }, contextLimit === null ? t('models.contextDefault') : `${t('models.contextDefault')}（${formatTokens(contextLimit)}）`), ...contextOptions.map(([value, label]) => h('option', { key: value, value }, label)))), h('div', { className: 'dcad-model-tests' }, h('button', {
                             type: 'button', className: 'dcad-btn',
                             'aria-label': `${t('models.test')} — ${model.name}`,
-                            title: t(contextSupported ? 'models.testHint' : 'models.contextUnsupported'),
+                            title: t(!contextSupported ? 'models.contextUnsupported' : 'models.testHint'),
                             disabled: testingBlocked || busy !== null || !contextSupported,
                             onClick: () => runTests([model]),
                         }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')), busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dcad-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null)), !contextSupported ? h('p', { className: 'dcad-hint' }, t('models.contextUnsupported')) : null, busy === `test:${model.id}` ? h('p', { className: 'dcad-model-feedback dcad-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
@@ -3504,9 +3883,10 @@ window.__ModuleLoader__.load({
             // The action bar is ALWAYS present and merely disabled when there is
             // nothing to save. A bar that appears only once something is dirty moves
             // under the pointer exactly when the user is looking for it.
-            h('div', { className: 'dcad-model-actions' }, h('div', { className: 'dcad-save-feedback' }, h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' }, busy === 'save' ? t('account.saving') : resolving ? t('start.syncing') : incomplete ? t('models.incomplete')
-                : !testableModels.length ? t(selectedCount ? 'models.noCompatible' : 'models.needOne')
-                    : dirty ? t('models.changedCount').replace('{count}', String(changedIds.size)) : t('models.clean')), h(FeatureNotice, { notice })), h('div', { className: 'dcad-model-actions-buttons' }, h('button', {
+            h('div', { className: 'dcad-model-actions' }, h('div', { className: 'dcad-save-feedback' }, h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' }, busy === 'save' ? t('account.saving') : setup ? t('models.providerUnavailable') : disconnected ? t('office.unavailable') : resolving ? t('start.syncing') : models.selectionNeedsAccount ? t('models.needsAccount')
+                : incomplete ? t('models.incomplete')
+                    : !testableModels.length ? t(selectedCount ? 'models.noCompatible' : 'models.needOne')
+                        : dirty ? t('models.changedCount').replace('{count}', String(changedIds.size)) : t('models.clean')), h(FeatureNotice, { notice })), h('div', { className: 'dcad-model-actions-buttons' }, h('button', {
                 type: 'button',
                 className: 'dcad-btn',
                 disabled: !dirty || editingBlocked || busy !== null,
@@ -3520,8 +3900,66 @@ window.__ModuleLoader__.load({
                 onClick: save,
             }, busy === 'save' ? t('account.saving') : t('models.save')))));
         }
-        // ── activity tab ───────────────────────────────────────────────────────
-        function ActivityTab({ active, onClear, onReview }) {
+        function activityDays(records, category, result) {
+            const days = new Map();
+            if (!records.length)
+                return { days, shown: 0 };
+            const localDay = new Intl.DateTimeFormat(isChinese() ? 'zh-CN' : 'en', { dateStyle: 'long' });
+            let shown = 0;
+            let previous = null;
+            for (const entry of records) {
+                const matchesResult = result === 'all' || (result === 'issues' ? entry.status !== 'success' : entry.status === result);
+                if (!matchesResult || (category !== 'all' && entry.category !== category)) {
+                    // A hidden event still interrupts a run of consecutive activities.
+                    previous = null;
+                    continue;
+                }
+                shown++;
+                const day = localDay.format(entry.at);
+                if (previous?.day === day && previous.action === entry.action && previous.status === entry.status &&
+                    previous.at - entry.at <= 300_000 && JSON.stringify(previous.details) === JSON.stringify(entry.details)) {
+                    previous.times.push(entry.at);
+                    continue;
+                }
+                previous = { ...entry, day, times: [entry.at] };
+                if (!days.has(day))
+                    days.set(day, []);
+                days.get(day).push(previous);
+            }
+            return { days, shown };
+        }
+        function activityDetail({ reason, phase, ...counts } = {}) {
+            const parts = [];
+            if (['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'unknown'].includes(reason))
+                parts.push(t(`health.${reason}`));
+            if (phase === 'partial')
+                parts.push(t('activity.partial'));
+            if (phase === 'before_output')
+                parts.push(t('diag.before'));
+            if (phase === 'credentials')
+                parts.push(t('diag.authPhase'));
+            for (const key of ['total', 'attempted', 'enabled', 'available', 'unavailable', 'added', 'updated', 'claimed', 'partial', 'failed', 'skipped']) {
+                const count = counts[key];
+                if (!Number.isSafeInteger(count) || count < 0)
+                    continue;
+                if (!count && !['total', 'attempted', 'enabled', 'available'].includes(key))
+                    continue;
+                parts.push(t(`activity.detail.${key}`).replace('{count}', String(count)));
+            }
+            return parts.join(' · ');
+        }
+        function activityTime(at, props) {
+            const date = new Date(at);
+            return h('time', { ...props, dateTime: date.toISOString(), title: date.toLocaleString() }, date.toTimeString().slice(0, 8));
+        }
+        function ActivityRow({ entry, onReview }) {
+            const { action, at, status, times } = entry;
+            const title = t(STRINGS[`activity.action.${action}`] ? `activity.action.${action}` : 'activity.unknown');
+            const detail = activityDetail(entry.details);
+            return h('li', { className: 'dcad-activity-item' }, activityTime(at, { className: 'dcad-activity-time' }), h('span', { className: 'dcad-activity-result', 'data-status': status }, diagnosticIcon(status === 'success' ? 'ready' : status === 'warning' ? 'warning' : 'error'), t(`activity.${status}`)), h('div', { className: 'dcad-activity-body' }, times.length > 1 ? h('details', { className: 'dcad-details' }, h('summary', null, h('strong', null, title), h('span', null, t('activity.repeat').replace('{count}', times.length))), h('div', { className: 'dcad-hint dcad-activity-times' }, ...times.map((time, index) => activityTime(time, { key: index })))) : h('strong', null, title), detail ? h('p', { className: 'dcad-hint' }, detail) : null), status !== 'success' ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', onClick: () => onReview(entry) }, t('activity.review')) : null);
+        }
+        function ActivityTab({ active, onClear, onReview, office = false }) {
+            const path = office ? '/officeace/activities' : '/activities';
             const [records, setRecords] = useState(null);
             const [limit, setLimit] = useState(200);
             const [category, setCategory] = useState('all');
@@ -3542,7 +3980,7 @@ window.__ModuleLoader__.load({
                 setError(null);
                 setNotice(null);
                 try {
-                    const value = await getRoute('/activities', { signal: controller.signal });
+                    const value = await getRoute(path, { signal: controller.signal });
                     if (controller.signal.aborted || generation !== operation.current.generation)
                         return;
                     if (!value?.ok || !Array.isArray(value.records))
@@ -3560,14 +3998,18 @@ window.__ModuleLoader__.load({
                         setBusy(null);
                     }
                 }
-            }, []);
+            }, [path]);
             useEffect(() => {
                 if (active)
                     void load();
                 return () => request.current?.abort();
             }, [active, load]);
+            const reset = () => { setCategory('all'); setResult('all'); };
             const clear = async () => {
-                if (busy || operation.current.clearing || !records?.length || !window.confirm(t('activity.clearConfirm')))
+                if (busy || operation.current.clearing || !records?.length)
+                    return;
+                const prompt = t('activity.clearConfirm').replace('{channel}', t(office ? 'channel.officeace' : 'channel.codearts'));
+                if (!window.confirm(prompt.replace('{count}', String(records.length))))
                     return;
                 operation.current.clearing = true;
                 operation.current.generation += 1;
@@ -3577,10 +4019,11 @@ window.__ModuleLoader__.load({
                 setError(null);
                 setNotice(null);
                 try {
-                    const value = await postRoute('/activities/clear', {});
+                    const value = await postRoute(path + '/clear', {});
                     if (!value?.ok)
                         throw new Error();
                     setRecords([]);
+                    reset();
                     onClear();
                     setNotice({ kind: 'success', text: t('activity.cleared') });
                 }
@@ -3592,29 +4035,10 @@ window.__ModuleLoader__.load({
                     setBusy(null);
                 }
             };
-            const visible = (records ?? []).filter((entry) => (category === 'all' || entry.category === category) && (result === 'all' || entry.status === result));
-            const groups = [];
-            for (const entry of visible) {
-                const previous = groups.at(-1);
-                if (previous && previous.action === entry.action && previous.status === entry.status &&
-                    previous.at - entry.at <= 300000 && JSON.stringify(previous.details) === JSON.stringify(entry.details)) {
-                    previous.times.push(entry.at);
-                }
-                else
-                    groups.push({ ...entry, times: [entry.at] });
-            }
-            const detailText = (details = {}) => {
-                const parts = ['added', 'updated', 'skipped', 'total', 'enabled', 'claimed', 'partial', 'failed', 'available', 'unavailable', 'attempted']
-                    .filter((key) => Number.isInteger(details[key]) && details[key] >= 0)
-                    .map((key) => t(`activity.detail.${key}`).replace('{count}', String(details[key])));
-                if (['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'unknown'].includes(details.reason))
-                    parts.push(t(`health.${details.reason}`));
-                return parts.join(' · ');
-            };
-            return h('div', { className: 'dcad-page' }, h('div', { className: 'dcad-pool-card-head' }, h('h2', { className: 'dcad-title' }, t('activity.title')), h('div', { className: 'dcad-row' }, h('button', { type: 'button', className: 'dcad-btn', disabled: busy !== null, onClick: load }, busy === 'refresh' ? t('common.loading') : t('activity.refresh')), h('button', { type: 'button', className: 'dcad-btn dcad-danger', disabled: busy !== null || !records?.length, onClick: clear }, busy === 'clear' ? t('common.loading') : t('activity.clear')))), h('p', { className: 'dcad-hint' }, t('activity.hint').replace('{limit}', String(limit))), h(FeatureNotice, { notice }), records === null ? h(Pending, { error, onRetry: load }) : h(React.Fragment, null, error ? h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error) : null, h('div', { className: 'dcad-activity-filters' }, h('label', null, t('activity.category'), h('select', { className: 'dcad-input', value: category, onChange: (event) => setCategory(event.target.value) }, ...['all', 'account', 'models', 'checkin', 'system'].map((value) => h('option', { key: value, value }, t(`activity.${value}`))))), h('label', null, t('activity.status'), h('select', { className: 'dcad-input', value: result, onChange: (event) => setResult(event.target.value) }, ...['all', 'success', 'warning', 'error'].map((value) => h('option', { key: value, value }, t(`activity.${value}`)))))), h('p', { className: 'dcad-hint', role: 'status' }, t('activity.count').replace('{shown}', String(visible.length)).replace('{total}', String(records.length))), visible.length ? h('ol', { className: 'dcad-activity-list', 'aria-label': t('activity.title'), 'aria-busy': busy === 'refresh' }, ...groups.map((entry) => {
-                const detail = detailText(entry.details);
-                return h('li', { key: entry.id, className: 'dcad-activity-item' }, h('div', { className: 'dcad-activity-head' }, h('strong', null, t(STRINGS[`activity.action.${entry.action}`] ? `activity.action.${entry.action}` : 'activity.unknown')), h('span', { className: `dcad-activity-result dcad-activity-result-${entry.status}` }, t(`activity.${entry.status}`)), h('time', { className: 'dcad-activity-time', dateTime: new Date(entry.at).toISOString() }, formatTime(entry.at))), detail ? h('p', { className: 'dcad-activity-detail' }, detail) : null, entry.times.length > 1 ? h('details', { className: 'dcad-details' }, h('summary', null, t('activity.repeat').replace('{count}', entry.times.length)), h('p', { className: 'dcad-hint' }, entry.times.map(at => formatTime(at)).join(' · '))) : null, entry.status !== 'success' ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', onClick: () => onReview(entry) }, t('activity.review')) : null);
-            })) : h('p', { className: 'dcad-hint' }, t(records.length ? 'activity.noMatch' : 'activity.empty'))));
+            const { days, shown } = activityDays(records ?? [], category, result);
+            const filtered = category !== 'all' || result !== 'all';
+            return h('div', { className: 'dcad-page dcad-activity' }, h('div', { className: 'dcad-pool-card-head' }, h('div', { className: 'dcad-row' }, h('h2', { className: 'dcad-title' }, t('activity.title')), h('span', { className: 'dcad-hint' }, t('activity.hint').replace('{limit}', String(limit)))), h('div', { className: 'dcad-row dcad-diag-actions' }, h('button', { type: 'button', className: 'dcad-btn', disabled: busy !== null, onClick: load }, diagnosticIcon('refresh'), t(busy === 'refresh' ? 'common.loading' : 'activity.refresh')), h('button', { type: 'button', className: 'dcad-btn dcad-danger', disabled: busy !== null || !records?.length, onClick: clear }, diagnosticIcon('trash'), t(busy === 'clear' ? 'common.loading' : 'activity.clear')))), h(FeatureNotice, { notice }), records === null ? h(Pending, { error, onRetry: load }) : h(React.Fragment, null, error ? h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error) : null, records.length ? h('div', { className: 'dcad-activity-filters' }, h('label', null, t('activity.category'), h('select', { className: 'dcad-input', value: category, onChange: (event) => setCategory(event.target.value) }, ...['all', 'account', 'models', 'checkin', 'system'].map((value) => h('option', { key: value, value }, t(`activity.${value}`))))), h('label', null, t('activity.status'), h('select', { className: 'dcad-input', value: result, onChange: (event) => setResult(event.target.value) }, ...['all', 'issues', 'success', 'warning', 'error'].map((value) => h('option', { key: value, value }, t(`activity.${value}`))))), filtered ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', onClick: reset }, t('activity.reset')) : null, h('span', { className: 'dcad-hint dcad-activity-count', role: 'status' }, t(filtered ? 'activity.count' : 'activity.total').replace('{shown}', String(shown)).replace('{total}', String(records.length)))) : null, shown ? h('div', { key: category + '-' + result, className: 'dcad-card dcad-activity-list', role: 'region',
+                tabIndex: 0, 'aria-label': t('activity.title'), 'aria-busy': busy === 'refresh' }, ...Array.from(days, ([day, rows]) => h('section', { key: day }, h('h3', null, day), h('ol', { 'aria-label': day }, ...rows.map(entry => h(ActivityRow, { key: entry.id, entry, onReview })))))) : h('div', { className: 'dcad-card dcad-empty', role: 'status' }, diagnosticIcon('history'), h('p', { className: 'dcad-hint' }, t(records.length ? 'activity.noMatch' : 'activity.empty')))));
         }
         // ── diagnostics tab ────────────────────────────────────────────────────
         function diagnosticCheckinHint(accounts, rows, now) {
@@ -3643,16 +4067,105 @@ window.__ModuleLoader__.load({
                 return 'credit';
             if (account.credit.remain <= 0)
                 return 'insufficient';
+            if (!status.catalog?.error && status.catalog?.source === 'cache' && status.catalog.models > 0)
+                return 'local';
             return status.catalog?.source !== 'gateway' || status.catalog.error ? 'catalogIssue' : 'ready';
         }
-        function DiagnosticsTab({ active, status, statusError, account: resolved, accountError, pool, poolError, checkin, navigate, onRefresh, onReadCredit, onActivated, selectedHistory, onClearHistory }) {
+        const diagnosticIcons = {
+            trash: 'M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7',
+            error: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM9 9l6 6m0-6-6 6',
+            refresh: 'M21 5v6h-6M3 19v-6h6M5 8a8 8 0 0 1 13-2l3 5M3 13l3 5a8 8 0 0 0 13-2',
+            copy: 'M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2',
+            ready: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM7.5 12l3 3 6-6',
+            warning: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM12 7.5v6m0 3h.01',
+            credentials: 'M12 2.5 20 6v5c0 5.3-3.3 8.4-8 10.5C7.3 19.4 4 16.3 4 11V6Z',
+            catalog: 'm12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5',
+            history: 'M3 5v5h5M3 10a9 9 0 1 1 1 6M12 7v5l3 2',
+            account: 'M16 7.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 20a8 6 0 0 1 16 0',
+            details: 'M5 3h10l4 4v14H5ZM14 3v5h5M9 12h6m-6 4h6',
+            report: 'm7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+        };
+        function diagnosticIcon(kind, tone) {
+            return h('svg', { className: 'dcad-diag-icon', 'data-tone': tone, viewBox: '0 0 24 24', 'aria-hidden': true,
+                fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('path', { d: diagnosticIcons[kind] }));
+        }
+        function DiagnosticsHeading() {
+            return h('div', { className: 'dcad-row' }, h('h2', { className: 'dcad-title' }, t('diag.title')), h('span', { className: 'dcad-hint' }, t('diag.version'), ' v', PACKAGE_VERSION));
+        }
+        function DiagnosticSummary({ busy, refresh, navigate, statusError, current, credential, catalog }) {
+            const action = (id, label) => h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs',
+                disabled: !!busy, onClick: () => id === 'account' || id === 'models' ? navigate(id) : refresh(id),
+            }, t(busy === id ? 'common.loading' : label));
+            const hint = Number.isFinite(current.credit)
+                ? t('diag.balance').replace('{amount}', formatCredits(current.credit)) : current.hint;
+            const source = credential.label
+                ? [t('pool.preferred').replace('{account}', () => credential.label), credential.source].join(' · ')
+                : credential.source;
+            return h('div', { className: 'dcad-card dcad-diagnostic-summary' }, h('div', { className: 'dcad-reading' }, current.ready ? diagnosticIcon('ready', 'ok') : current.loading ? diagnosticIcon('history') : diagnosticIcon('warning', 'warn'), h('strong', null, t('diag.current')), h('div', { className: 'dcad-reading-value', role: 'status' }, h('p', { className: 'dcad-hint' }, current.text), !statusError && hint ? h('p', { className: 'dcad-hint' }, hint) : null), !statusError && current.canReadCredit ? action('credit', 'diag.creditRefresh') : null), !statusError ? h('div', { className: 'dcad-reading' }, diagnosticIcon('credentials', credential.title === 'diag.configured' ? undefined : 'warn'), h('strong', null, t(credential.title)), h('p', { className: 'dcad-hint dcad-reading-value' }, source), credential.manage ? action('account', 'diag.account') : null) : null, !statusError ? h('div', { className: 'dcad-reading' }, diagnosticIcon('catalog', catalog.warning ? 'warn' : undefined), h('strong', null, t(catalog.title)), h('p', { className: 'dcad-hint dcad-reading-value' }, [
+                t('diag.modelCount').replace('{count}', String(catalog.count ?? 0)),
+                catalog.available != null ? t('models.chatCount').replace('{count}', String(catalog.available)) : null,
+                catalog.refreshedAt ? t('models.refreshedAt') + ' ' + formatTime(catalog.refreshedAt) : null,
+            ].filter(Boolean).join(' · ')), catalog.sync ? action('sync', 'diag.sync') : catalog.manage ? action('models', 'diag.models') : null) : null);
+        }
+        function diagnosticAdvice(failure, action) {
+            if (!failure)
+                return null;
+            if (failure.reason === 'rate_limited' && (!action || action === 'models.request'))
+                return 'diag.chatRateLimit';
+            if (failure.reason === 'gateway')
+                return !action || action.startsWith('models.') ? 'diag.gatewayHelp' : 'diag.serviceHelp';
+            return 'diag.' + failure.reason;
+        }
+        function DiagnosticHistory({ failure, selectedHistory, onClearHistory, statusError, navigate, advice, recentTitle = 'diag.recent', manageAccount = false, manageModels = false }) {
+            const action = selectedHistory?.action ?? failure?.action;
+            return h('section', { className: 'dcad-card dcad-diag-history' }, h('div', { className: 'dcad-pool-card-head' }, h('h3', { className: 'dcad-diag-heading' }, diagnosticIcon('history'), t(selectedHistory ? 'diag.selectedActivity' : recentTitle)), selectedHistory ? h('button', { type: 'button', className: 'dcad-btn-xs', onClick: onClearHistory }, t('diag.showLatest'))
+                : statusError ? h('span', { className: 'dcad-hint' }, t('diag.lastSnapshot'))
+                    : !failure ? h('span', { className: 'dcad-hint' }, t('diag.noErrors')) : null), failure ? h('div', { className: 'dcad-diag-history-body' }, h('div', { className: 'dcad-row' }, h('strong', null, t('health.' + failure.reason)), h('span', { className: 'dcad-hint' }, [
+                action ? t('activity.action.' + action) : selectedHistory ? t('activity.unknown') : null,
+                failure.phase === 'before_output' ? t('diag.before') : failure.phase === 'credentials' ? t('diag.authPhase') : null,
+                formatTime(failure.at),
+            ].filter(Boolean).join(' · '))), failure.phase === 'partial' ? h('p', { className: 'dcad-msg dcad-msg-warn' }, t('diag.partial')) : null, advice ? h('p', { className: 'dcad-hint' }, t(advice)) : null, h('div', { className: 'dcad-row' }, manageAccount ? h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('account') }, t('diag.account')) : null, h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('activity') }, t('tab.activity')), manageModels ? h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('models') }, t('diag.models')) : null)) : null);
+        }
+        function DiagnosticsFrame({ active, busy, refresh, reportText, rows, statusError, errors = [], children }) {
+            const [copyNotice, setCopyNotice] = useState(null);
+            const [reportOpen, setReportOpen] = useState(false);
+            useEffect(() => { setCopyNotice(null); }, [active, reportText]);
+            const copyReport = async () => {
+                try {
+                    if (!navigator.clipboard?.writeText)
+                        throw new Error('clipboard unavailable');
+                    await navigator.clipboard.writeText(reportText);
+                    setCopyNotice({ kind: 'success', text: t('diag.copied') });
+                }
+                catch {
+                    setReportOpen(true);
+                    setCopyNotice({ kind: 'error', text: t('diag.copyFailed') });
+                }
+            };
+            return h('div', { className: 'dcad-page dcad-diagnostics' }, h('div', { className: 'dcad-pool-card-head' }, h(DiagnosticsHeading), h('div', { className: 'dcad-row dcad-diag-actions' }, h('button', { type: 'button', className: 'dcad-btn', disabled: !!busy, onClick: () => refresh() }, diagnosticIcon('refresh'), t(busy === 'refresh' ? 'common.loading' : 'diag.reload')), h('button', { type: 'button', className: 'dcad-btn', onClick: copyReport }, diagnosticIcon('copy'), t('diag.copy')))), copyNotice ? h('p', { className: `dcad-msg dcad-msg-${copyNotice.kind === 'error' ? 'error' : 'ok'}`, role: 'status' }, copyNotice.text) : null, children, h(DiagnosticDetails, { rows, statusError, errors, reportOpen, setReportOpen, reportText }));
+        }
+        function diagnosticRows({ provider, gateway, connectionType, credentialPath, source, count, refreshedAt, catalogError, credentialError }) {
+            return [
+                { label: t('diag.provider'), value: provider, mono: true },
+                { label: t('diag.gateway'), value: gateway, mono: true },
+                { label: t('diag.connectionType'), value: connectionType },
+                { label: t('diag.credentialPath'), value: credentialPath, mono: true },
+                { label: t('models.source'), value: catalogSourceLabel(source) },
+                { label: t('models.count'), value: String(count ?? 0) },
+                { label: t('models.refreshedAt'), value: formatTime(refreshedAt) },
+                { label: t('diag.catalogError'), value: catalogError || t('diag.none'), bad: Boolean(catalogError) },
+                { label: t('diag.credentialError'), value: credentialError || t('diag.none'), bad: Boolean(credentialError) },
+            ];
+        }
+        function DiagnosticDetails({ rows, statusError, errors, reportOpen, setReportOpen, reportText }) {
+            return h('div', { className: 'dcad-card dcad-diag-files' }, h('details', { className: 'dcad-details' }, h('summary', null, diagnosticIcon('details'), t('diag.details')), statusError ? h('p', { className: 'dcad-hint' }, t('diag.lastSnapshot')) : null, errors.length ? h('p', { className: 'dcad-hint dcad-danger' }, [...new Set(errors)].join('；')) : null, h('div', { className: 'dcad-diag' }, ...rows.map((row) => h('div', { key: row.label, className: 'dcad-diag-row' }, h('span', { className: 'dcad-diag-label' }, row.label), h('span', { className: `dcad-diag-value${row.mono ? ' dcad-diag-mono' : ''}${row.bad ? ' dcad-diag-bad' : ''}` }, row.value))))), h('details', { className: 'dcad-details', open: reportOpen, onToggle: (event) => setReportOpen(event.currentTarget.open) }, h('summary', null, diagnosticIcon('report'), t('diag.reportTitle')), h('p', { className: 'dcad-hint' }, t('diag.reportHint')), h('pre', { className: 'dcad-pre', tabIndex: 0 }, reportText)));
+        }
+        function DiagnosticsTab({ active, status, statusError, account: resolved, accountError, pool, poolError, models, checkin, navigate, onRefresh, onReadCredit, onActivated, selectedHistory, onClearHistory }) {
             const [busy, setBusy] = useState(null);
             const pending = useRef(false);
             const [notice, setNotice] = useState(null);
             const [switchNotice, setSwitchNotice] = useState(null);
             const [editor, setEditor] = useState(null);
-            const [copyNotice, setCopyNotice] = useState(null);
-            const [reportOpen, setReportOpen] = useState(false);
             const failure = safeLastFailure(selectedHistory ?? status.lastFailure);
             const now = Date.now();
             const view = routingView(pool, now, pool?.routing, resolved);
@@ -3674,7 +4187,7 @@ window.__ModuleLoader__.load({
                         : local && !preferred ? 'noPreferred'
                             : connectionIssue(status, account, fromPool ? null : accountError, fromPool);
             const needAccount = issue === 'credentials';
-            const needCatalog = status.catalog?.source !== 'gateway' || status.catalog?.error;
+            const needCatalog = !['gateway', 'cache'].includes(status.catalog?.source) || status.catalog?.error || status.catalog?.models === 0;
             const missingCredit = account?.ok && (account.creditStale || !Number.isFinite(account.credit?.remain));
             const currentText = issue === 'loading' ? t('common.loading')
                 : issue === 'noPreferred' ? t(view.memberCount ? 'pool.noReady' : 'pool.autoEmpty')
@@ -3683,7 +4196,9 @@ window.__ModuleLoader__.load({
             const catalogSummary = status.catalog?.source === 'fallback' ? 'diag.catalogFallback'
                 : status.catalog?.source === 'cache' ? 'diag.catalogCached'
                     : needCatalog ? 'diag.catalogIssue' : 'diag.catalogSynced';
-            const errors = [status.credential?.error, status.catalog?.error, account?.error, statusError, accountError, poolError].filter(Boolean);
+            // Credential and catalog errors already have dedicated rows below.
+            const errors = [account?.error, statusError, accountError, poolError]
+                .filter(error => error && error !== status.credential?.error && error !== status.catalog?.error);
             const reportText = JSON.stringify({
                 ...diagnosticReport(status, account, source),
                 ...(statusError ? { statusStale: true } : {}),
@@ -3691,7 +4206,7 @@ window.__ModuleLoader__.load({
             }, null, 2);
             const checkinIssue = ['checkin.manual', 'checkin.auto'].includes(selectedHistory?.action);
             const checkinSetting = ['checkin.enable', 'checkin.disable'].includes(selectedHistory?.action);
-            const modelIssue = !selectedHistory || selectedHistory.action?.startsWith('models.');
+            const modelIssue = !selectedHistory || selectedHistory.action?.startsWith('models.') || selectedHistory.action?.startsWith('catalog.');
             // A historical error stays visible after a switch. Only suggest switching
             // again if a newer failure occurred or the new balance is still insufficient.
             const switched = switchNotice?.switchedAt >= failure?.at && switchNotice.id === view.savedId
@@ -3703,9 +4218,7 @@ window.__ModuleLoader__.load({
                 : checkinSetting ? 'diag.checkinSettings'
                     : checkinIssue && failure.reason !== 'credentials' ? null
                         : failure.reason === 'insufficient' && switched && !showSwitch ? null
-                            : failure.reason === 'rate_limited' && (!selectedHistory || selectedHistory.action === 'models.request') ? 'diag.chatRateLimit'
-                                : failure.reason === 'gateway' ? (modelIssue ? 'diag.gatewayHelp' : 'diag.serviceHelp')
-                                    : 'diag.' + failure.reason;
+                            : diagnosticAdvice(failure, selectedHistory?.action);
             const canCheck = !poolError && view.accounts.length > 0;
             // The saved account supplying /account and the pool's preferred account
             // may differ. Neither is an alternative to the current connection.
@@ -3725,7 +4238,6 @@ window.__ModuleLoader__.load({
                     setEditor(null);
             }, [editor, editing]);
             useEffect(() => {
-                setCopyNotice(null);
                 setNotice(null);
                 setSwitchNotice(current => current?.undoToken ? current : null);
             }, [active, selectedHistory]);
@@ -3818,38 +4330,17 @@ window.__ModuleLoader__.load({
                     setBusy(null);
                 }
             };
-            const copyReport = async () => {
-                try {
-                    if (!navigator.clipboard?.writeText)
-                        throw new Error('clipboard unavailable');
-                    await navigator.clipboard.writeText(reportText);
-                    setCopyNotice({ kind: 'success', text: t('diag.copied') });
-                }
-                catch {
-                    setReportOpen(true);
-                    setCopyNotice({ kind: 'error', text: t('diag.copyFailed') });
-                }
-            };
             // `mono` marks a machine value a user copies verbatim; `bad` marks a field
             // that is reporting a failure, so a wall of same-coloured rows still shows
             // where the problem is. Both are the reference's own conventions.
+            const credentialSource = t(source === 'env' ? 'start.env' : source === 'codearts' ? 'start.desktop' : source === 'file' ? 'pool.title' : 'account.sourceNone');
             const rows = [
-                { label: t('diag.provider'), value: status?.provider ?? '—' },
-                { label: t('diag.gateway'), value: status?.settings?.gateway ?? t('diag.gatewayDefault'), mono: true },
-                { label: t('diag.credentialPath'), value: status?.credential?.pathInUse ?? status?.credential?.path ?? '—', mono: true },
-                { label: t('models.source'), value: catalogSourceLabel(status?.catalog?.source) },
-                { label: t('models.count'), value: String(status?.catalog?.models ?? 0) },
-                { label: t('models.refreshedAt'), value: formatTime(status?.catalog?.refreshedAt) },
-                {
-                    label: t('diag.catalogError'),
-                    value: status?.catalog?.error ?? t('diag.none'),
-                    bad: Boolean(status?.catalog?.error),
-                },
-                {
-                    label: t('diag.credentialError'),
-                    value: status?.credential?.error ?? t('diag.none'),
-                    bad: Boolean(status?.credential?.error),
-                },
+                ...diagnosticRows({
+                    provider: status.provider ?? PROVIDER_ID, gateway: status.settings?.gateway ?? t('diag.gatewayDefault'), connectionType: credentialSource,
+                    credentialPath: status.credential?.pathInUse ?? status.credential?.path ?? '—',
+                    source: status.catalog?.source, count: status.catalog?.models, refreshedAt: status.catalog?.refreshedAt,
+                    catalogError: status.catalog?.error, credentialError: status.credential?.error,
+                }),
                 // The settings-page gates, reported rather than guessed: without a Config
                 // schema the Host emits no namespace, and Settings → Models then hides
                 // this provider's row with no error anywhere.
@@ -3862,23 +4353,31 @@ window.__ModuleLoader__.load({
                     mono: status?.registration?.configSchema === true,
                 },
             ];
-            return h('div', { className: 'dcad-page' }, h('div', { className: 'dcad-pool-card-head' }, h('h2', { className: 'dcad-title' }, t('diag.title')), h('div', { className: 'dcad-row' }, h('button', { type: 'button', className: 'dcad-btn', disabled: !!busy, onClick: () => refresh() }, t(busy === 'refresh' ? 'common.loading' : 'diag.reload')), h('button', { type: 'button', className: 'dcad-btn', onClick: copyReport }, t('diag.copy')))), copyNotice ? h('p', { className: `dcad-msg dcad-msg-${copyNotice.kind === 'error' ? 'error' : 'ok'}`, role: 'status' }, copyNotice.text) : null, h(FeatureNotice, { notice }), statusError ? h('p', { className: 'dcad-msg dcad-msg-warn', role: 'status' }, currentText)
-                : h('div', { className: 'dcad-diagnostic-summary' }, h('div', { className: 'dcad-summary-item' }, h('strong', null, t(!status.credential?.configured ? 'diag.notConfigured' : needAccount ? 'diag.credentialIssue' : 'diag.configured')), h('p', { className: 'dcad-hint' }, fromPool ? t('pool.preferred').replace('{account}', preferred.label) : t(source === 'env' ? 'start.env' : source === 'codearts' ? 'start.desktop'
-                    : source === 'file' ? 'pool.title' : 'account.sourceNone'))), h('div', { className: 'dcad-summary-item' }, h('strong', null, t(catalogSummary)), h('p', { className: 'dcad-hint' }, t('models.count') + '：' + (status.catalog?.models ?? 0)), h('p', { className: 'dcad-hint' }, t('models.refreshedAt') + '：' + formatTime(status.catalog?.refreshedAt)), needCatalog && !needAccount ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs',
-                    disabled: !!busy, onClick: () => refresh('sync') }, t(busy === 'sync' ? 'common.loading' : 'diag.sync')) : null), h('div', { className: 'dcad-summary-item' }, h('strong', null, t('diag.current')), h('p', { className: 'dcad-hint', role: 'status' }, currentText), missingCredit && issue !== 'credit' && !needAccount ? h('p', { className: 'dcad-hint' }, t('diag.credit')) : null, !needAccount && (environment || !poolError) && issue !== 'noPreferred' && (fromPool || accountError || account?.ok) ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs',
-                    disabled: !!busy, onClick: () => refresh('credit') }, t(busy === 'credit' ? 'common.loading' : 'diag.creditRefresh')) : null)), h('div', { className: 'dcad-card' }, h('div', { className: 'dcad-pool-card-head' }, h('strong', null, t(selectedHistory ? 'diag.selectedActivity' : 'diag.recent')), selectedHistory ? h('button', { type: 'button', className: 'dcad-btn-xs', onClick: onClearHistory }, t('diag.showLatest')) : null), failure ? h(React.Fragment, null, h('p', { className: 'dcad-hint' }, [
-                selectedHistory ? t(selectedHistory.action ? 'activity.action.' + selectedHistory.action : 'activity.unknown') : null,
-                formatTime(failure.at), t('health.' + failure.reason),
-                failure.phase === 'before_output' ? t('diag.before') : failure.phase === 'credentials' ? t('diag.authPhase') : null,
-            ].filter(Boolean).join(' · ')), failure.phase === 'partial' ? h('p', { className: 'dcad-msg dcad-msg-warn' }, t('diag.partial')) : null, advice ? h('p', { className: 'dcad-hint' }, t(advice)) : null, h('div', { className: 'dcad-row' }, checkinSetting ? h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('account') }, t('diag.account')) : null, h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('activity') }, t('tab.activity')), modelIssue ?
-                h('button', { type: 'button', className: 'dcad-btn', onClick: () => navigate('models') }, t('diag.models')) : null)) : h('p', { className: 'dcad-hint' }, t('diag.noErrors'))), active && (showRecovery || editing || switchNotice) ? h('div', { className: 'dcad-card dcad-diagnostic-recovery' }, h('div', { className: 'dcad-pool-card-head' }, h('strong', null, t('diag.recovery')), showRecovery && (!environment || checkinIssue) ? h('div', { className: 'dcad-row' }, canCheck ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs',
+            const credentialSummary = !status.credential?.configured ? 'diag.notConfigured' : needAccount ? 'diag.credentialIssue' : 'diag.configured';
+            const canRefreshCredit = !statusError && !needAccount && (environment || !poolError) && issue !== 'noPreferred' && (fromPool || accountError || account?.ok);
+            // The two routes can finish in either order. Only count choices from a matching saved catalog.
+            const sameCatalog = Array.isArray(models?.models) && models.models.length === status.catalog?.models
+                && models.refreshedAt === status.catalog?.refreshedAt && models.source === status.catalog?.source
+                && !models.loading && !models.selectionIncomplete && !models.selectionNeedsAccount;
+            const enabled = models?.enabledIds ? new Set(models.enabledIds) : null;
+            const available = !sameCatalog ? null : models.providerEnabled === false ? 0
+                : models.models.filter(model => (!enabled || enabled.has(model.id)) && modelCompatible(model)).length;
+            return h(DiagnosticsFrame, { active, busy, refresh, reportText, rows, statusError, errors }, h(FeatureNotice, { notice }), h(DiagnosticSummary, { busy, refresh, navigate, statusError,
+                current: { ready: issue === 'ready' || issue === 'local', loading: issue === 'loading', text: currentText, canReadCredit: canRefreshCredit,
+                    credit: account?.ok && !account.stale && !account.creditStale && !accountError && !poolError ? account.credit?.remain : null,
+                    hint: missingCredit && issue !== 'credit' && !needAccount ? t('diag.credit') : null },
+                credential: { title: credentialSummary, label: preferred?.label, source: credentialSource, manage: !showRecovery && !checkinSetting },
+                catalog: { title: catalogSummary, warning: needCatalog, count: status.catalog?.models, available,
+                    refreshedAt: status.catalog?.refreshedAt, sync: !needAccount && (needCatalog || status.credential?.configured) },
+            }), h(DiagnosticHistory, { failure, selectedHistory, onClearHistory, statusError, navigate, advice,
+                manageAccount: checkinSetting, manageModels: modelIssue }), active && (showRecovery || editing || switchNotice) ? h('div', { className: 'dcad-card dcad-diagnostic-recovery' }, h('div', { className: 'dcad-pool-card-head' }, h('h3', { className: 'dcad-diag-heading' }, diagnosticIcon('account'), t('diag.recovery')), showRecovery && (!environment || checkinIssue) ? h('div', { className: 'dcad-row' }, canCheck ? h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs',
                 disabled: !!busy || !!editing || !!checkin.running, onClick: () => refresh('check') }, t(busy === 'check' ? 'pool.checkAllLoading' : 'diag.accountCheck')) : null, h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', onClick: () => navigate('account') }, t('diag.account'))) : null), environment && (showSwitch || showCredentials) ? h('p', { className: 'dcad-hint' }, t('diag.environment')) : null, !environment && pool && !poolError && showCredentials && source === 'codearts' ? h('p', { className: 'dcad-hint' }, t('diag.desktop')) : null, showRecovery && !pool && !poolError ? h('p', { className: 'dcad-hint' }, t('common.loading')) : null, poolError ? h('p', { className: 'dcad-hint' }, t('diag.accountReadFailed')) : null, checkinIssue && pool && !poolError && !editing ? h(React.Fragment, null, h('strong', null, t('diag.checkinStatus')), h('p', { className: 'dcad-hint' }, diagnosticCheckinHint(view.accounts, checkinRows, now)), ...checkinRows.map(row => h('div', { key: row.id, className: 'dcad-row dcad-checkin-row' }, h('span', null, row.label), h(CheckinCell, { account: row, now, dailyCheckinEnabled: status.settings?.dailyCheckinEnabled === true,
                 disabled: !!busy || !!checkin.running, running: checkin.running?.id === row.id, onRetryCheckin: retryCheckin })))) : null, showRecovery && !environment && pool && !poolError && !editing ? h(React.Fragment, null, showCredentials ? credentialAccounts.map(row => h('div', { key: row.id, className: 'dcad-row' }, h('span', null, row.label), h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', disabled: !!busy,
                 onClick: () => { setNotice(null); setEditor({ id: row.id, authType: row.authType, label: row.label }); } }, t(row.authType === 'browser' ? 'diag.reauthorize' : 'health.update')))) : null, showSwitch ? h(React.Fragment, null, h(RoutingSummary, { view, now, compact: true }), availableAccounts.length ? h('p', { className: 'dcad-hint' }, t('pool.rule')) : null, availableAccounts.length ? availableAccounts.map(row => h('div', { key: row.id, className: 'dcad-row' }, h('span', null, row.label, ' · ', formatCredits(row.credit.remain), ' ', t('pool.colCredits')), h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', disabled: !!busy, 'aria-label': row.switchLabel,
                 onClick: () => switchAccount(row) }, t(busy === row.id ? 'pool.switching' : row.needsJoin ? 'pool.joinActivate' : 'pool.activate')))) : h('p', { className: 'dcad-hint' }, t('diag.noAlternative'))) : null) : null, editing ? h(AccountTools, {
                 key: editor.id, hasAccounts: true, updateTarget: editor, onDismiss: () => setEditor(null), disabled: !!busy,
                 onResult: repairResult, onChanged: refreshAfterRepair,
-            }) : null, h(SwitchNotice, { notice: switchNotice, view, busy: !!busy || !!editing, onActivate: switchAccount })) : null, h('details', { className: 'dcad-card dcad-details' }, h('summary', null, t('diag.details')), statusError ? h('p', { className: 'dcad-hint' }, t('diag.lastSnapshot')) : null, errors.length ? h('p', { className: 'dcad-hint dcad-danger' }, [...new Set(errors)].join('；')) : null, h('div', { className: 'dcad-diag' }, ...rows.map((row) => h('div', { key: row.label, className: 'dcad-diag-row' }, h('span', { className: 'dcad-diag-label' }, row.label), h('span', { className: `dcad-diag-value${row.mono ? ' dcad-diag-mono' : ''}${row.bad ? ' dcad-diag-bad' : ''}` }, row.value))))), h('details', { className: 'dcad-card dcad-details', open: reportOpen, onToggle: (event) => setReportOpen(event.currentTarget.open) }, h('summary', null, t('diag.reportTitle')), h('p', { className: 'dcad-hint' }, t('diag.reportHint')), h('pre', { className: 'dcad-pre', tabIndex: 0 }, reportText)));
+            }) : null, h(SwitchNotice, { notice: switchNotice, view, busy: !!busy || !!editing, onActivate: switchAccount })) : null);
         }
         // ── the settings nav glyph ────────────────────────────────────────────
         /**
@@ -3906,6 +4405,28 @@ window.__ModuleLoader__.load({
                 },
             });
         }
+        // Harness lists newer releases newest first. Match the Plugins panel's
+        // default choice and discard checks made for a different installed build.
+        function availableUpdate(check) {
+            const list = check?.phase === 'done' ? check.list : null;
+            if (list?.status !== 'listed' || list.installed !== PACKAGE_VERSION || !Array.isArray(list.versions))
+                return '';
+            const [current, prerelease] = PACKAGE_VERSION.split('+')[0].split('-');
+            return list.versions.find(v => {
+                if (v?.bundle !== true || v.prerelease !== false || v.incompatible !== undefined || v.deprecated !== undefined)
+                    return false;
+                if (typeof v.version !== 'string' || !/^\d+\.\d+\.\d+(?:\+[\w.-]+)?$/.test(v.version))
+                    return false;
+                const order = v.version.split('+')[0].localeCompare(current, 'en', { numeric: true });
+                return order > 0 || (order === 0 && !!prerelease);
+            })?.version ?? '';
+        }
+        function ProjectStarLink() {
+            const repository = 'https://github.com/Jensen0925/dsh-codearts-dock';
+            return h('a', { className: 'dcad-brand-encourage', href: repository, title: repository, target: '_blank', rel: 'noopener noreferrer' },
+            // GitHub mark from Simple Icons (https://simpleicons.org/icons/github.svg).
+            h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', 'aria-hidden': true }, h('path', { d: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' })), t('brand.encourage'), h('svg', { className: 'dcad-brand-star', width: 13, height: 13, viewBox: '0 0 24 24', 'aria-hidden': true }, h('path', { d: 'M12 1.5 15.3 8.2 22.7 9.3 17.35 14.5 18.6 21.9 12 18.4 5.4 21.9 6.65 14.5 1.3 9.3 8.7 8.2Z' })));
+        }
         /** Small line icons that follow each tab's active text colour. */
         function SettingsTabIcon({ kind }) {
             const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' };
@@ -3927,16 +4448,649 @@ window.__ModuleLoader__.load({
             };
             return h('svg', { className: 'dcad-tab-icon', viewBox: '0 0 24 24', 'aria-hidden': true }, ...(shapes[kind] ?? []));
         }
+        /** Never prefill a saved key. Keep the draft within the form until submission. */
+        function OfficeAccountForm({ account, busy, onSave, onCancel }) {
+            const [label, setLabel] = useState(account?.label ?? '');
+            const [baseUrl, setBaseUrl] = useState(account?.baseUrl ?? '');
+            const [apiKey, setApiKey] = useState('');
+            const canSave = !busy && Boolean(label.trim() && baseUrl.trim() && apiKey.trim());
+            const submit = (event) => {
+                event.preventDefault();
+                if (!canSave)
+                    return;
+                setApiKey('');
+                return onSave({ id: account?.id, label: label.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() });
+            };
+            return h('form', { className: 'dcad-form', onSubmit: submit, autoComplete: 'off' }, h('h2', { className: 'dcad-start-title' }, t(account ? 'office.edit' : 'office.connect')), h('p', { className: 'dcad-hint' }, t('office.requirements')), h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field' }, t('pool.namePlaceholder'), h('input', { className: 'dcad-input', 'aria-label': t('pool.namePlaceholder'), required: true, maxLength: 64, disabled: !!busy,
+                value: label, onChange: event => setLabel(event.target.value) })), h('label', { className: 'dcad-form-field' }, t('office.baseUrl'), h('input', { className: 'dcad-input', type: 'url', 'aria-label': t('office.baseUrl'), required: true, disabled: !!busy,
+                value: baseUrl, maxLength: 2048, placeholder: 'https://gateway.example.com/v1', spellCheck: false, onChange: event => setBaseUrl(event.target.value) }))), h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field' }, t('office.key'), h('input', { className: 'dcad-input', type: 'password', autoComplete: 'new-password', 'aria-label': t('office.key'), required: true,
+                value: apiKey, maxLength: 8192, placeholder: account ? t('office.newKey') : '', disabled: !!busy, onChange: event => setApiKey(event.target.value) }))), h('p', { className: 'dcad-hint' }, t('office.safety')), h('div', { className: 'dcad-pool-actions-group' }, h('button', { type: 'submit', className: 'dcad-btn dcad-btn-primary', disabled: !canSave }, t(busy === '/accounts/save' ? 'office.verifying' : 'office.save')), h('button', { type: 'button', className: 'dcad-btn', disabled: !!busy, onClick: onCancel }, t('pool.cancel'))));
+        }
+        // Map the provider's account-scoped catalog to the same view used by
+        // CodeArts. Drafts, batch preview, testing and saving share one panel.
+        function officeCatalog(status, account) {
+            if (!account)
+                return { source: 'gateway', scope: null, testSource: null, models: [], enabledIds: [] };
+            return {
+                source: 'gateway', scope: account.id, testSource: account.kind, testAccountId: account.id,
+                changes: status.changes,
+                refreshedAt: account.refreshedAt ?? account.updatedAt, models: status.models, selectionIsDefault: status.selectionIsDefault,
+                enabledIds: status.enabledIds ?? status.models.filter(row => row.enabled && row.compatible).map(row => row.id),
+            };
+        }
+        function OfficeAccountsTab({ status, active, linked, gateways, busy, notice, editing, login, formOpen, providerActions, edit, run, signIn, credit, checkedIn, close, navigate }) {
+            const [expanded, setExpanded] = useState(false);
+            const [targetId, setTargetId] = useState(null);
+            const [setup, setSetup] = useState(!status.accounts.length);
+            useEffect(() => {
+                if (!status.accounts.length || !notice || notice.error)
+                    setSetup(!status.accounts.length);
+            }, [status.accounts.length, notice]);
+            const now = useAccountClock(!!status.lastRequest);
+            const threshold = useCreditThreshold(officeThreshold);
+            const disabled = !!busy || formOpen;
+            const native = active?.kind === 'native';
+            const accounts = status.accounts.map(account => {
+                const current = status.activeId === account.id;
+                const host = account.kind === 'host';
+                const local = account.kind === 'native';
+                const catalog = t('office.catalog').replace('{count}', String(account.modelCount));
+                return {
+                    ...account, active: current, role: current ? 'pool.current' : undefined,
+                    switchDisabled: current || (host && !status.hostAvailable), switchLabel: t('chip.switchTo').replace('{account}', () => account.label),
+                    managed: host, renameable: !host, editLabel: host ? null : t(local ? 'office.reauthorize' : 'office.edit'),
+                    removeLabel: t(host ? 'office.unlink' : 'pool.remove'),
+                    sourceLabel: host ? t('office.host') : local ? t('office.native') : account.baseUrl,
+                    healthLabel: host && !status.hostAvailable ? t('office.hostMissing') : local ? catalog : t('office.catalogAvailable'),
+                    credit: current && local && Number.isFinite(credit) ? { remain: credit } : undefined,
+                    creditPlaceholder: current && local ? t('office.balancePending') : undefined,
+                    checkin: current && local && checkedIn ? { claimedToday: true } : undefined,
+                    checkinManaged: local ? null : catalog,
+                };
+            }).sort((a, b) => Number(b.active) - Number(a.active));
+            const remove = account => {
+                const host = account.kind === 'host';
+                const prompt = t(host ? 'office.unlinkConfirm' : account.kind === 'native' ? 'office.removeNative' : 'office.remove');
+                if (window.confirm(prompt.replace('{name}', () => account.label))) {
+                    return run('/accounts/remove', { id: account.id }, t(host ? 'office.unlinked' : 'office.removed'));
+                }
+            };
+            const open = !accounts.length || expanded || !!login || formOpen;
+            const refresh = () => run('/status');
+            const rewards = native || providerActions;
+            const target = accounts.find(account => account.id === targetId);
+            const rowKind = path => path === '/accounts/activate' ? 'activate' : path === '/accounts/rename' ? 'rename' : null;
+            const rowAction = target && rowKind(busy) ? { id: targetId, kind: rowKind(busy) } : null;
+            const result = notice && !notice.catalog && (!notice.upstream || providerActions)
+                ? { kind: notice.error ? 'error' : 'success', text: notice.text } : null;
+            const rowNotice = result && target && rowKind(notice.path) ? {
+                ...result, id: targetId,
+                text: !notice.error ? notice.text : notice.path === '/accounts/rename'
+                    ? `${t('pool.nameSaveFailed')}：${notice.text}`
+                    : t('pool.switchFailed').replace('{account}', () => target.label).replace('{error}', () => notice.text),
+            } : null;
+            const loginResult = result && !notice.path && open && !formOpen ? result : null;
+            const showSetup = active && setup && result?.kind === 'success' && ['/status', '/accounts/save', '/accounts/connect'].includes(notice.path);
+            const activate = account => {
+                if (account.switchDisabled || disabled)
+                    return;
+                setTargetId(account.id);
+                return run('/accounts/activate', { id: account.id }, t('pool.switched').replace('{account}', () => account.label));
+            };
+            const rename = async (account, label) => {
+                setTargetId(account.id);
+                return (await run('/accounts/rename', { id: account.id, label: label.trim() }, t('pool.nameSaved')))?.ok === true;
+            };
+            const saveConnection = async (path, body, message) => {
+                const result = await run(path, body, t(message));
+                if (result?.ok)
+                    setExpanded(false);
+            };
+            return h('div', { className: 'dcad-page', 'aria-busy': !!busy }, h(AccountFeedback, { notice: rowNotice || loginResult ? null : result }), showSetup ? h(StartChat, { models: officeCatalog(status, active), office: true, close, navigate }) : null, accounts.length ? h(AccountPool, {
+                view: { office: true, gateways, accounts, preferred: active, lastRequest: status.lastRequest }, threshold, now, anyBusy: disabled,
+                rowAction, rowNotice, autoSwitch: status.autoSwitch, routingSaving: busy === '/preferences',
+                toggleSwitch: gateways ? () => run('/preferences', { autoSwitch: !status.autoSwitch }, t('account.saved')) : null,
+                onActivate: activate, onRename: rename, onRemove: remove,
+                onUpdateCredentials: account => account.kind === 'native' ? signIn(account.id) : edit(account),
+            }, h(AccountModeBar, {
+                label: t(providerActions ? 'office.providerTools' : 'office.nativeRewards'),
+                note: t(native ? 'office.nativeScope' : active?.kind === 'host' ? 'office.hostScope' : 'office.gatewayScope'),
+                summary: t('office.scopeInfo'),
+                hint: native ? t('office.nativeHint') : active?.kind === 'host' ? t(providerActions ? 'office.providerHint' : 'office.managed') : null,
+            }), native ? h(CreditAlerts, { accounts, threshold, store: officeThreshold }) : null, h(AccountToolbar, {
+                disabled,
+                check: rewards ? {
+                    label: busy.endsWith('/credits') ? 'pool.checkAllLoading' : 'office.readCredits',
+                    onClick: () => native ? run('/credits', { id: active.id }) : run('/host/credits'),
+                } : null,
+                claim: rewards ? {
+                    label: busy.endsWith('/claim') ? 'pool.checkinClaiming' : 'office.claim',
+                    onClick: () => native ? run('/claim', { id: active.id }, '', active.label) : run('/host/claim'),
+                } : null,
+                connection: !active || active.kind === 'host' && !status.hostAvailable
+                    ? { label: busy === '/status' ? 'office.loading' : 'chip.refresh', onClick: refresh }
+                    : { label: busy === '/test' ? 'account.testing' : 'account.test',
+                        onClick: () => run('/test', { id: active.id, updatedAt: active.updatedAt }) },
+            })) : null, linked && !status.hostAvailable ? h('p', { className: 'dcad-hint' }, t('office.unavailable')) : null, status.lastError ? h('p', { role: 'status', className: 'dcad-msg dcad-msg-warn' }, t('office.error'), ' · ', status.lastError) : null, h('div', { className: 'dcad-account-tools' }, accounts.length ? h(AccountToolsBar, { expanded: open, setExpanded, disabled }) : null, h(AccountEntry, {
+                expanded: open, setExpanded: next => { if (accounts.length && !formOpen && !login)
+                    setExpanded(next); },
+                disabled: !!busy, title: !accounts.length ? t('office.start') : null,
+                alternate: t('office.gateway'), alternateSelected: formOpen,
+                onSelect: gateway => { if (gateway !== formOpen)
+                    edit(gateway ? 'add' : null); },
+                extra: h(React.Fragment, null, status.hostAvailable && !linked ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled,
+                    onClick: () => saveConnection('/accounts/connect', {}, 'office.linked') }, t('office.link')) : null, !accounts.length || active && (active.kind !== 'host' || status.hostAvailable)
+                    ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled, onClick: refresh }, t('chip.refresh')) : null),
+            }, formOpen ? h(OfficeAccountForm, { account: editing === 'add' ? null : editing, busy,
+                onSave: body => saveConnection('/accounts/save', body, body.id ? 'pool.updated' : 'pool.added'),
+                onCancel: () => edit(null) }) : h(BrowserAuthorization, {
+                hint: t('office.sameAccount') + ' ' + t('office.authSafety'),
+                browserAuth: {
+                    ...login, stage: login ? login.url ? 'waiting_browser' : 'opening' : loginResult ? notice.error ? 'failed' : 'cancelled' : 'idle',
+                    error: loginResult?.text,
+                },
+                actionBusy: !!busy, startBrowser: () => signIn(), cancelBrowser: login?.cancel,
+            }))), busy === '/accounts/connect' || busy === '/accounts/remove' || (!accounts.length && busy === '/status')
+                ? h('p', { role: 'status', className: 'dcad-hint' }, t('office.loading')) : null);
+        }
+        /** Optional same-origin actions for a linked provider. Only numeric
+         * aggregates leave this helper. Never surface provider errors or labels. */
+        async function officeProviderAction(path, signal) {
+            const root = document.baseURI ? new URL('api/officeace', document.baseURI).pathname : '/api/officeace';
+            if (!/^\/[^/]/.test(root))
+                throw new Error(t('office.providerError'));
+            const post = path !== '/credits';
+            const response = await requestRoute(path, {
+                mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', signal,
+                method: post ? 'POST' : 'GET', headers: post ? { 'content-type': 'application/json' } : { accept: 'application/json' },
+                body: post ? '{}' : undefined,
+            }, root);
+            const rows = response?.accounts;
+            if (response?.error || !Array.isArray(rows))
+                throw new Error(t('office.providerError'));
+            if (!rows.length)
+                return { text: t('office.providerEmpty'), error: true };
+            const claim = path === '/claim';
+            let count = 0, amount = 0, already = 0;
+            for (const row of rows) {
+                if (claim && row?.kind === 'already') {
+                    already++;
+                    continue;
+                }
+                const value = claim ? row?.credit : row?.total;
+                if ((claim ? row?.kind === 'claimed' : row?.ok === true) && Number.isFinite(value) && value >= 0) {
+                    count++;
+                    amount += value;
+                }
+            }
+            const failed = rows.length - count - already;
+            const text = t(claim ? 'office.claimTotals' : count ? 'office.creditTotals' : 'office.creditMissing')
+                .replace('{count}', String(count)).replace('{amount}', formatCredits(amount))
+                .replace('{already}', String(already)).replace('{failed}', String(failed));
+            return { text, error: failed > 0 };
+        }
+        /** Both the sign-in page and its nested OAuth target must be on Huawei Cloud. */
+        function officeLoginUrl(input) {
+            if (typeof input !== 'string' || input.length > 16384 || /[\\\s]/.test(input))
+                throw new Error();
+            const login = new URL(input);
+            const services = login.searchParams.getAll('service');
+            if (services.length !== 1 || /[\\\s]/.test(services[0]))
+                throw new Error();
+            const authorize = new URL(services[0]);
+            for (const url of [login, authorize]) {
+                if (url.origin !== 'https://auth.huaweicloud.com' || url.username || url.password || url.hash)
+                    throw new Error();
+            }
+            if (login.pathname !== '/authui/login.html' || authorize.pathname !== '/authui/v1/oauth2/authorize')
+                throw new Error();
+            return login.href;
+        }
+        function officeCreditsMessage(path, result) {
+            const claim = path === '/claim';
+            const value = claim ? result.claimed : result.credits;
+            if (!Number.isFinite(value) || value < 0 || (claim && typeof result.already !== 'boolean'))
+                throw new Error();
+            return t(!claim ? 'office.balance' : result.already ? 'office.already' : 'office.claimed')
+                .replace('{amount}', formatCredits(value));
+        }
+        function OfficeDiagnostics({ active, status, account, statusError, busy, navigate, refresh, selectedHistory, onClearHistory, run, notice, credit }) {
+            const [manualRefresh, setManualRefresh] = useState(false);
+            useEffect(() => { setManualRefresh(false); }, [active]);
+            const lastFailure = activityIssue(status.lastFailure);
+            const failure = selectedHistory ?? lastFailure;
+            const hostMissing = account?.kind === 'host' && !status.hostAvailable;
+            const enabled = status.models.filter(model => model.compatible && model.enabled).length;
+            const available = hostMissing || !account ? 0 : enabled;
+            const source = ['host', 'native', 'gateway'].includes(account?.kind) ? account.kind : null;
+            const sourceLabel = t(!source ? 'account.sourceNone' : source === 'native' ? 'office.native'
+                : source === 'host' ? 'office.host' : 'office.custom');
+            const readCredit = source === 'native';
+            const hasCredit = readCredit && Number.isFinite(credit);
+            const creditFailed = notice?.path === '/credits' && notice.error;
+            const syncFailed = notice?.path === '/refresh' && notice.error;
+            const justSynced = notice?.path === '/refresh' && !notice.error;
+            const summary = statusError ? 'diag.statusReadFailed' : !account ? 'office.noAccount'
+                : hostMissing ? 'office.unavailable' : syncFailed ? 'diag.catalogIssue' : creditFailed ? 'diag.credit'
+                    : hasCredit && credit <= 0 ? 'diag.currentInsufficient' : status.lastError ? 'office.checkConnection'
+                        : available === 0 ? 'office.noSelection' : justSynced ? 'diag.ready' : 'diag.local';
+            const timestamp = account?.refreshedAt ?? account?.updatedAt;
+            const refreshedAt = Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 8_640_000_000_000_000 ? timestamp : null;
+            // A local snapshot can confirm configuration, never a live balance or subscription.
+            // Only the explicit actions below may query the selected OfficeAce account.
+            const action = busy === '/status' ? 'refresh' : busy === '/credits' ? 'credit' : busy === '/refresh' ? 'sync' : busy;
+            const update = (kind = 'refresh') => {
+                if (!active || busy)
+                    return;
+                setManualRefresh(kind === 'refresh');
+                if (kind === 'refresh')
+                    return refresh();
+                if (!account || statusError || hostMissing)
+                    return;
+                if (kind === 'credit' && readCredit)
+                    return run('/credits', { id: account.id });
+                if (kind === 'sync')
+                    return run('/refresh', { id: account.id, updatedAt: account.updatedAt }, t('diag.catalogSynced'));
+            };
+            const feedback = busy ? null : manualRefresh ? { kind: statusError ? 'warn' : 'success',
+                text: t(statusError ? 'diag.incomplete' : 'diag.reloaded') }
+                : notice?.path === '/credits' ? { kind: notice.error ? 'warn' : 'success',
+                    text: t(notice.error ? 'credit.unavailable' : 'diag.creditDone') }
+                    : notice?.path === '/refresh' ? { kind: notice.error ? 'error' : 'success',
+                        text: t(notice.error ? 'models.refreshFailed' : 'diag.catalogSynced') } : null;
+            const reportText = JSON.stringify({
+                provider: OFFICEACE_PROVIDER_ID, pluginVersion: PACKAGE_VERSION,
+                account: { source, count: status.accounts.length, hostMissing },
+                catalog: { count: status.models.length, enabled, available, refreshedAt },
+                hasError: Boolean(status.lastError || syncFailed || creditFailed), statusStale: Boolean(statusError), lastFailure,
+                ...(selectedHistory ? { selectedActivity: selectedHistory } : {}),
+            }, null, 2);
+            // Only fixed labels and local counts belong here. The connection may contain
+            // a private endpoint and an upstream error may quote request details.
+            const rows = diagnosticRows({
+                provider: OFFICEACE_PROVIDER_ID, connectionType: sourceLabel,
+                gateway: readCredit ? t('diag.officeGateway') : source ? sourceLabel : '—',
+                credentialPath: source && source !== 'host' ? 'officeace.json' : '—',
+                source: !account ? null : justSynced ? 'gateway' : 'cache', count: status.models.length, refreshedAt,
+                catalogError: syncFailed ? t('models.refreshFailed') : null,
+                credentialError: hostMissing ? t('office.hostMissing') : null,
+            });
+            const modelIssue = failure?.action?.startsWith('models.') || failure?.action?.startsWith('catalog.');
+            const needCatalog = hostMissing || !available || syncFailed;
+            const catalogTitle = needCatalog ? 'diag.catalogIssue' : justSynced ? 'diag.catalogSynced' : 'diag.catalogCached';
+            return h(DiagnosticsFrame, { active, busy: action, refresh: update, reportText, rows, statusError }, h(FeatureNotice, { notice: active ? feedback : null }), h(DiagnosticSummary, { busy: action, refresh: update, navigate, statusError,
+                current: { ready: summary === 'diag.local' || summary === 'diag.ready', text: t(summary), canReadCredit: readCredit,
+                    credit: hasCredit ? credit : null, hint: readCredit && !creditFailed ? t('diag.balancePending') : null },
+                credential: { title: !source ? 'diag.notConfigured' : hostMissing ? 'diag.credentialIssue' : 'diag.configured',
+                    label: account?.label, source: readCredit ? t('pool.title') : sourceLabel, manage: true },
+                catalog: { title: catalogTitle, warning: needCatalog,
+                    count: status.models.length, available, refreshedAt, sync: account && !hostMissing, manage: hostMissing },
+            }), h(DiagnosticHistory, { failure, selectedHistory, onClearHistory, statusError, navigate,
+                recentTitle: failure?.action && failure.action !== 'models.request' ? 'office.error' : 'diag.recent',
+                advice: diagnosticAdvice(failure, failure?.action), manageModels: !hostMissing && modelIssue }));
+        }
+        function OfficeAceSettings({ hasProviderSection, tab, setTab, draftStore, close }) {
+            const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab);
+            const [status, setStatus] = useState(null);
+            const [statusError, setStatusError] = useState(false);
+            const [editing, setEditing] = useState(null);
+            const [busy, setBusy] = useState('');
+            const [notice, setNotice] = useState(null);
+            const [reading, setReading] = useState(null);
+            const current = reading && reading.id === status?.activeId ? reading : null;
+            const credit = current?.credit;
+            // Expire the visual badge at midnight in Beijing without querying the account.
+            const day = 86_400_000, offset = 8 * 3_600_000;
+            const expires = current?.claimedAt == null ? null : (Math.floor((current.claimedAt + offset) / day) + 1) * day - offset;
+            useDeadline(expires);
+            const checkedIn = expires !== null && Date.now() < expires;
+            const request = useRef(null);
+            const [login, setLogin] = useState(null);
+            // Serialize mutations, including the entire browser flow, so a delayed
+            // response cannot restore a prior account's model selection.
+            const run = useCallback(async (path, body, success = '', accountLabel = '') => {
+                if (request.current)
+                    return;
+                const credits = path === '/credits' || path === '/claim';
+                const upstream = path === '/host/credits' || path === '/host/claim';
+                if (upstream && !hasProviderSection())
+                    return;
+                if (path === '/host/claim' && !window.confirm(t('office.claimConfirm')))
+                    return;
+                if (path === '/claim' && !window.confirm(t('office.claimCurrent').replace('{name}', () => accountLabel)))
+                    return;
+                const controller = new AbortController();
+                request.current = controller;
+                setBusy(path);
+                const target = { path, catalog: path === '/refresh' || path.startsWith('/models/'), upstream };
+                setNotice(null);
+                const applyStatus = (response, read = false) => {
+                    if (!response?.ok || !Array.isArray(response.accounts) || !Array.isArray(response.models))
+                        throw new Error(t('request.invalidResponse'));
+                    if (!read && target.catalog && response.activeId !== body.id)
+                        throw new Error(t('diag.stale'));
+                    setStatusError(false);
+                    setStatus(previous => ({
+                        lastFailure: read ? undefined : previous?.lastFailure, ...response,
+                        refreshedFrom: !read && path === '/refresh' ? body.updatedAt : undefined,
+                    }));
+                    setReading(previous => previous?.id === response.activeId ? previous : null);
+                };
+                try {
+                    if (upstream) {
+                        const result = await officeProviderAction(path === '/host/credits' ? '/credits' : '/claim', controller.signal);
+                        if (!controller.signal.aborted)
+                            setNotice({ ...target, ...result });
+                        return;
+                    }
+                    const options = { signal: controller.signal };
+                    const response = body ? await postRoute('/officeace' + path, body, options) : await getRoute('/officeace' + path, options);
+                    if (controller.signal.aborted)
+                        return;
+                    if (!response?.ok)
+                        throw new Error(response?.error || t('office.failed'));
+                    if (path === '/test') {
+                        const { id, updatedAt, compatibleCount, modelCount } = response;
+                        if (id !== body.id || updatedAt !== body.updatedAt || !Number.isSafeInteger(modelCount) || modelCount < 1
+                            || !Number.isSafeInteger(compatibleCount) || compatibleCount < 0 || compatibleCount > modelCount) {
+                            throw new Error(t('request.invalidResponse'));
+                        }
+                        setNotice({ ...target, text: t('office.tested').replace('{total}', String(modelCount)).replace('{count}', String(compatibleCount)) });
+                        return response;
+                    }
+                    if (credits) {
+                        const text = officeCreditsMessage(path, response);
+                        // A reward is not a balance. Invalidate the old reading on a
+                        // successful claim and wait for an explicit balance check.
+                        setReading(previous => {
+                            const row = previous?.id === body.id ? previous : { id: body.id };
+                            if (path === '/credits')
+                                return { ...row, credit: response.credits };
+                            return response.already ? row : { id: body.id, claimedAt: Date.now() };
+                        });
+                        setNotice({ ...target, text });
+                        return response;
+                    }
+                    applyStatus(response, path === '/status');
+                    if (path === '/accounts/save')
+                        setEditing(null);
+                    if (success)
+                        setNotice({ ...target, text: success });
+                    return response;
+                }
+                catch (error) {
+                    if (!controller.signal.aborted) {
+                        if ((target.catalog || path === '/test') && error?.status === 409) {
+                            // Never repeat the original write or probe against a new revision.
+                            let message = t('office.changed');
+                            try {
+                                const latest = await getRoute('/officeace/status', { signal: controller.signal });
+                                if (controller.signal.aborted)
+                                    return;
+                                applyStatus(latest, true);
+                            }
+                            catch {
+                                if (controller.signal.aborted)
+                                    return;
+                                setStatusError(true);
+                                message = t('office.reloadFailed');
+                            }
+                            setNotice({ ...target, text: message, error: true });
+                            return { ok: false, error: message };
+                        }
+                        if (path === '/status')
+                            setStatusError(true);
+                        const text = upstream ? t('office.providerError') : credits ? t('office.creditsFailed')
+                            : path === '/status' && success ? t('office.authRefreshFailed') : String(error.message || t('office.failed'));
+                        if (credits)
+                            setReading(previous => previous && { ...previous, credit: undefined });
+                        const message = body?.apiKey && text.includes(body.apiKey) ? t('office.failed') : text;
+                        setNotice({ ...target, text: message, error: true });
+                        return { ok: false, error: message };
+                    }
+                }
+                finally {
+                    if (request.current === controller) {
+                        request.current = null;
+                        setBusy('');
+                    }
+                }
+            }, [hasProviderSection]);
+            useEffect(() => {
+                void run('/status');
+                return () => { request.current?.abort(); request.current = null; };
+            }, [run]);
+            useEffect(() => {
+                if (tab === 'diagnostics')
+                    void run('/status');
+            }, [tab, run]);
+            const signIn = async (id) => {
+                if (request.current)
+                    return;
+                const controller = new AbortController();
+                const { signal } = controller;
+                request.current = controller;
+                setBusy('/auth/start');
+                setNotice(null);
+                const desktop = window.location?.protocol === 'dsh-app:';
+                let popup = null;
+                if (!desktop) {
+                    try {
+                        popup = window.open('about:blank', '_blank');
+                        if (popup)
+                            popup.opener = null;
+                    }
+                    catch { /* The validated URL remains available as a link. */ }
+                }
+                const closeBlank = () => { try {
+                    if (popup?.location.href === 'about:blank')
+                        popup.close();
+                }
+                catch { } };
+                let sessionId = '';
+                let timer;
+                const cancelSession = () => {
+                    closeBlank();
+                    clearInterval(timer);
+                    if (sessionId)
+                        void postRoute('/officeace/auth/cancel', { sessionId }).catch(() => { });
+                };
+                signal.addEventListener('abort', cancelSession, { once: true });
+                const stop = (key) => {
+                    if (request.current !== controller || signal.aborted)
+                        return;
+                    controller.abort();
+                    request.current = null;
+                    setBusy('');
+                    setLogin(null);
+                    setNotice({ catalog: false, error: key !== 'auth.cancelled', text: t(key) });
+                };
+                const cancel = () => stop('auth.cancelled');
+                const fail = (code) => {
+                    // Do not echo upstream messages, URLs, or authorization state.
+                    switch (code) {
+                        case 'no_subscription': return stop('office.noSubscription');
+                        case 'different_account': return stop('office.differentAccount');
+                        case 'unsupported_gateway': return stop('office.unsupportedGateway');
+                        case 'timeout': return stop('auth.timeout');
+                        default: return stop('auth.failed');
+                    }
+                };
+                setLogin({ url: '', blocked: false, cancel });
+                try {
+                    // Read even a late start reply so a cancelled/unmounted page can
+                    // release the session without ever opening its authorization URL.
+                    const result = await postRoute('/officeace/auth/start', id ? { id } : {});
+                    if (typeof result?.sessionId === 'string' && result.sessionId.length <= 256)
+                        sessionId = result.sessionId;
+                    if (signal.aborted) {
+                        cancelSession();
+                        return;
+                    }
+                    if (result?.ok !== true || !sessionId || typeof result.opened !== 'boolean')
+                        return fail(result?.code);
+                    const expiresAt = Math.min(Date.now() + 600000, Number.isFinite(result.expiresAt) ? result.expiresAt : Infinity);
+                    if (Date.now() >= expiresAt)
+                        return fail('timeout');
+                    const url = officeLoginUrl(result.loginUrl);
+                    let blocked = false;
+                    try {
+                        if (result.opened)
+                            closeBlank();
+                        else if (popup && !popup.closed)
+                            popup.location.href = url;
+                        else {
+                            window.open(url, '_blank', 'noopener,noreferrer');
+                            blocked = !desktop;
+                        }
+                    }
+                    catch {
+                        blocked = true;
+                        closeBlank();
+                    }
+                    setLogin({ url, blocked, cancel });
+                    let polling = false;
+                    const poll = async () => {
+                        if (signal.aborted || request.current !== controller)
+                            return;
+                        if (Date.now() >= expiresAt)
+                            return fail('timeout');
+                        if (polling)
+                            return;
+                        polling = true;
+                        try {
+                            const reply = await postRoute('/officeace/auth/poll', { sessionId }, { signal });
+                            if (signal.aborted)
+                                return;
+                            if (reply?.ok !== true || !['pending', 'complete'].includes(reply.stage)) {
+                                return fail(reply?.code);
+                            }
+                            if (reply.stage === 'pending')
+                                return;
+                            clearInterval(timer);
+                            signal.removeEventListener('abort', cancelSession);
+                            request.current = null;
+                            setLogin(null);
+                            void run('/status', undefined, t('office.authorized'));
+                        }
+                        catch (error) {
+                            fail(error?.code);
+                        }
+                        finally {
+                            polling = false;
+                        }
+                    };
+                    timer = setInterval(poll, 2000);
+                }
+                catch (error) {
+                    fail(error?.code);
+                }
+            };
+            const active = status?.accounts.find(account => account.id === status.activeId);
+            const linked = status?.accounts.some(account => account.kind === 'host');
+            const gateways = status?.accounts.some(account => account.kind === 'gateway');
+            const formOpen = editing !== null;
+            const providerActions = active?.kind === 'host' && status.hostAvailable && hasProviderSection();
+            const edit = (account) => { setEditing(account); setNotice(null); };
+            const accountsPanel = status && h(OfficeAccountsTab, {
+                status, active, linked, gateways, busy, notice, editing, login, formOpen, providerActions,
+                edit, run, signIn, credit, checkedIn, close, navigate,
+            });
+            const modelAccount = formOpen ? undefined : active;
+            const modelsPanel = status && h(ModelsTab, {
+                key: modelAccount?.id ?? 'setup', models: officeCatalog(status, modelAccount), accountLabel: modelAccount?.label,
+                draftStore, active: tab === 'models', onRefresh: () => run('/status'),
+                office: {
+                    account: modelAccount, busy, run, refreshedFrom: status.refreshedFrom,
+                    initialNotice: notice?.catalog && notice.error ? { kind: 'error', text: notice.text } : null,
+                    unavailable: modelAccount?.kind === 'host' && !status.hostAvailable,
+                    setup: modelAccount ? null : {
+                        message: t(formOpen ? 'office.finishEdit' : 'office.noAccount'), manage: () => navigate('account'),
+                    },
+                    onTestStart: () => {
+                        setReading(previous => previous && { ...previous, credit: undefined });
+                        setNotice(previous => previous?.path === '/credits' || previous?.path === '/host/credits' ? null : previous);
+                    },
+                },
+            });
+            const refresh = () => run('/status');
+            const pending = status ? {} : { error: notice?.text, retry: refresh };
+            return h(SettingsTabs, { tab, setTab, tabButtons, tabs: [
+                    { id: 'account', count: status?.accounts.length ?? null, content: accountsPanel, ...pending },
+                    { id: 'models', count: status?.models.length ?? null, content: modelsPanel, ...pending },
+                    { id: 'activity', count: null, content: h(ActivityTab, { office: true, active: tab === 'activity',
+                            onReview: reviewActivity, onClear: () => {
+                                setSelectedHistory(null);
+                                setStatus(current => current && { ...current, lastFailure: undefined });
+                            } }) },
+                    { id: 'diagnostics', count: null, ...pending, content: status && h(OfficeDiagnostics, { active: tab === 'diagnostics', status,
+                            account: active, statusError, busy, navigate, refresh, run, notice, credit, selectedHistory, onClearHistory: () => setSelectedHistory(null) }) },
+                ] });
+        }
         // ── the settings page ──────────────────────────────────────────────────
-        function SettingsPage({ close } = {}) {
-            const [tab, setTab] = useState('account');
+        function useSettingsNavigation(tab, setTab) {
+            const tabButtons = useRef({});
             const [selectedHistory, setSelectedHistory] = useState(null);
+            const navigate = id => { setTab(id); tabButtons.current[id]?.focus(); };
+            useEffect(() => {
+                if (tab !== 'diagnostics')
+                    setSelectedHistory(null);
+            }, [tab]);
+            const reviewActivity = entry => {
+                setSelectedHistory(activityIssue({
+                    action: entry.action, at: entry.at, reason: entry.details?.reason, phase: entry.details?.phase,
+                }));
+                navigate('diagnostics');
+            };
+            return { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory };
+        }
+        function SettingsTabs({ tab, setTab, tabs, tabButtons }) {
+            const panelId = React.useId();
+            return h(React.Fragment, null, h('div', { role: 'tablist', className: 'dcad-tabs', 'aria-label': t('nav.label') }, ...tabs.map(({ id, count }, index) => h('button', {
+                key: id,
+                type: 'button',
+                role: 'tab',
+                id: `${panelId}-tab-${id}`,
+                ref: (button) => { tabButtons.current[id] = button; },
+                'aria-selected': tab === id,
+                'aria-controls': `${panelId}-panel-${id}`,
+                tabIndex: tab === id ? 0 : -1,
+                className: `dcad-tab${tab === id ? ' dcad-tab-on' : ''}`,
+                onClick: () => setTab(id),
+                onFocus: (event) => event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+                onKeyDown: (event) => {
+                    let nextIndex;
+                    switch (event.key) {
+                        case 'ArrowRight':
+                            nextIndex = (index + 1) % tabs.length;
+                            break;
+                        case 'ArrowLeft':
+                            nextIndex = (index - 1 + tabs.length) % tabs.length;
+                            break;
+                        case 'Home':
+                            nextIndex = 0;
+                            break;
+                        case 'End':
+                            nextIndex = tabs.length - 1;
+                            break;
+                        default: return;
+                    }
+                    event.preventDefault();
+                    const next = tabs[nextIndex].id;
+                    setTab(next);
+                    tabButtons.current[next]?.focus();
+                },
+            }, h('span', { className: 'dcad-tab-content' }, h(SettingsTabIcon, { kind: id }), h('span', null, t(`tab.${id}`)), count !== null ? h('span', { className: 'dcad-tab-count' }, String(count)) : null)))),
+            // Keep the panels mounted so navigation preserves edits and filters.
+            ...tabs.map(({ id, content, error, retry }) => {
+                return h('div', { key: id, role: 'tabpanel', id: `${panelId}-panel-${id}`, 'aria-labelledby': `${panelId}-tab-${id}`, hidden: tab !== id, tabIndex: 0 }, !content && id === 'diagnostics' ? h(DiagnosticsHeading) : null, content ?? h(Pending, { error, onRetry: retry }), content && error ? h('div', { className: 'dcad-section-error' }, h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error), h('button', { type: 'button', className: 'dcad-btn', onClick: retry }, t('common.retry'))) : null);
+            }));
+        }
+        function CodeArtsSettings({ close, tab, setTab, draftStore }) {
+            const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab);
             const [data, setData] = useState({});
             const [errors, setErrors] = useState({});
             const requests = useRef(new Map());
-            const draftStore = useRef(new Map());
-            const tabButtons = useRef({});
-            const panelId = React.useId();
             const loadRoute = useCallback(async (path, background = false, creditTarget = null) => {
                 const previous = requests.current.get(path);
                 if (previous && background)
@@ -4012,7 +5166,6 @@ window.__ModuleLoader__.load({
                 const timer = setInterval(() => void loadRoute('/models', true), 1200);
                 return () => clearInterval(timer);
             }, [models?.loading, loadRoute]);
-            const navigate = id => { setTab(id); tabButtons.current[id]?.focus(); };
             const onActivated = useCallback(result => {
                 if (result.routing)
                     setData(current => ({ ...current, '/accounts': switchedPool(current['/accounts'], result) }));
@@ -4020,21 +5173,13 @@ window.__ModuleLoader__.load({
             useEffect(() => {
                 if (tab === 'diagnostics')
                     void loadRoute('/status', true);
-                else
-                    setSelectedHistory(null);
             }, [tab, loadRoute]);
-            const reviewActivity = entry => {
-                const issue = safeLastFailure({ at: entry.at, reason: entry.details?.reason, phase: entry.details?.phase });
-                const action = STRINGS['activity.action.' + entry.action] ? entry.action : null;
-                setSelectedHistory(issue && { ...issue, action });
-                navigate('diagnostics');
-            };
             const tabs = [
                 { id: 'account', count: Array.isArray(pool?.accounts) ? pool.accounts.length : null, paths: ['/accounts'], content: pool && h(AccountTab, { status, pool, checkin, account, models, close, navigate, onActivated, onChanged: loadAll }) },
                 { id: 'models', count: Array.isArray(models?.models) ? models.models.length : null, paths: ['/models'], content: models && h(ModelsTab, { key: models.scope ?? 'unscoped', models, accountLabel, draftStore, onRefresh: refreshModels, onSaved: loadModels, active: tab === 'models' }) },
                 { id: 'activity', count: null, paths: [], content: h(ActivityTab, { active: tab === 'activity', onReview: reviewActivity, onClear: () => loadRoute('/status') }) },
                 { id: 'diagnostics', count: null, paths: ['/status', '/account'], content: status && h(DiagnosticsTab, {
-                        active: tab === 'diagnostics', status, statusError: errors['/status'], account, pool, checkin, accountError: errors['/account'], poolError: errors['/accounts'], navigate, onRefresh: loadAll,
+                        active: tab === 'diagnostics', status, statusError: errors['/status'], account, pool, models: errors['/models'] ? null : models, checkin, accountError: errors['/account'], poolError: errors['/accounts'], navigate, onRefresh: loadAll,
                         onActivated, selectedHistory, onClearHistory: () => setSelectedHistory(null),
                         onReadCredit: async (id, fromPool) => {
                             if (!fromPool)
@@ -4058,47 +5203,92 @@ window.__ModuleLoader__.load({
                         },
                     }) },
             ];
-            return h('div', { className: 'dcad-page dcad-settings' }, h('header', { className: 'dcad-brand' }, h('div', { className: 'dcad-brand-main' }, h('img', { className: 'dcad-brand-icon', src: NAV_ICON, alt: '' }), h('div', { className: 'dcad-brand-copy' }, h('h1', { className: 'dcad-brand-title' }, t('brand.title')), h('p', { className: 'dcad-brand-subtitle' }, t('brand.subtitle')))), h('div', { className: 'dcad-brand-actions' }, h('a', { className: 'dcad-brand-encourage', href: 'https://github.com/Jensen0925/dsh-codearts-dock', target: '_blank', rel: 'noopener noreferrer' }, t('brand.encourage'), h('span', { className: 'dcad-brand-star', 'aria-hidden': true }, '★')), h('span', { className: 'dcad-brand-version' }, t('brand.version')))), h('div', { role: 'tablist', className: 'dcad-tabs', 'aria-label': t('nav.label') }, ...tabs.map(({ id, count }, index) => h('button', {
-                key: id,
-                type: 'button',
-                role: 'tab',
-                id: `${panelId}-tab-${id}`,
-                ref: (button) => { tabButtons.current[id] = button; },
-                'aria-selected': tab === id,
-                'aria-controls': `${panelId}-panel-${id}`,
-                tabIndex: tab === id ? 0 : -1,
-                className: `dcad-tab${tab === id ? ' dcad-tab-on' : ''}`,
-                onClick: () => setTab(id),
-                onFocus: (event) => event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-                onKeyDown: (event) => {
-                    let nextIndex;
-                    switch (event.key) {
-                        case 'ArrowRight':
-                            nextIndex = (index + 1) % tabs.length;
-                            break;
-                        case 'ArrowLeft':
-                            nextIndex = (index - 1 + tabs.length) % tabs.length;
-                            break;
-                        case 'Home':
-                            nextIndex = 0;
-                            break;
-                        case 'End':
-                            nextIndex = tabs.length - 1;
-                            break;
-                        default: return;
+            return h(SettingsTabs, { tab, setTab, tabButtons, tabs: tabs.map(({ paths, ...panel }) => ({
+                    ...panel,
+                    error: paths.map(path => errors[path]).filter(Boolean).join('；'),
+                    retry: () => Promise.all(paths.filter(path => !data[path] || errors[path]).map(path => loadRoute(path))),
+                })) });
+        }
+        // The shell passes only the section id. Consume the requested tab after
+        // mounting, and expire it if the shell could not complete the jump.
+        let openModels;
+        function ProviderModelSummary({ provider, subscribe, onManage }) {
+            const office = provider === OFFICEACE_PROVIDER_ID;
+            const [models, setModels] = useState(undefined);
+            useEffect(() => {
+                let request;
+                let retry;
+                const load = async () => {
+                    clearTimeout(retry);
+                    request?.abort();
+                    request = new AbortController();
+                    const { signal } = request;
+                    try {
+                        const value = await getRoute(office ? '/officeace/status' : '/models', { signal });
+                        if (signal.aborted)
+                            return;
+                        if (value?.ok !== true || !Array.isArray(value.models) || !value.models.every(model => typeof model?.id === 'string')
+                            || (value.enabledIds != null && !Array.isArray(value.enabledIds))) {
+                            setModels(null);
+                            return;
+                        }
+                        if (office) {
+                            const account = value.accounts?.find(row => row.id === value.activeId);
+                            const unavailable = !account || account.kind === 'host' && !value.hostAvailable;
+                            setModels({ ...officeCatalog(value, account), unavailable });
+                        }
+                        else
+                            setModels(value);
+                        // Finishing a sync with an identical roster emits no change event.
+                        if (value.loading)
+                            retry = setTimeout(load, 1200);
                     }
-                    event.preventDefault();
-                    const next = tabs[nextIndex].id;
-                    setTab(next);
-                    tabButtons.current[next]?.focus();
-                },
-            }, h('span', { className: 'dcad-tab-content' }, h(SettingsTabIcon, { kind: id }), h('span', null, t(`tab.${id}`)), count !== null ? h('span', { className: 'dcad-tab-count' }, String(count)) : null)))),
-            // Keep the panels mounted so navigation preserves edits and filters.
-            ...tabs.map(({ id, paths, content }) => {
-                const error = paths.map((path) => errors[path]).filter(Boolean).join('；');
-                const retry = () => Promise.all(paths.filter((path) => !data[path] || errors[path]).map((path) => loadRoute(path)));
-                return h('div', { key: id, role: 'tabpanel', id: `${panelId}-panel-${id}`, 'aria-labelledby': `${panelId}-tab-${id}`, hidden: tab !== id, tabIndex: 0 }, content ?? h(Pending, { error, onRetry: retry }), content && error ? h('div', { className: 'dcad-section-error' }, h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error), h('button', { type: 'button', className: 'dcad-btn', onClick: retry }, t('common.retry'))) : null);
-            }));
+                    catch {
+                        if (!signal.aborted)
+                            setModels(null);
+                    }
+                };
+                const unsubscribe = subscribe(provider, () => { setModels(undefined); void load(); });
+                void load();
+                return () => {
+                    unsubscribe?.();
+                    clearTimeout(retry);
+                    request.abort();
+                };
+            }, [subscribe, provider, office]);
+            const summary = () => {
+                if (models === undefined || models?.loading)
+                    return t('start.syncing');
+                if (!models || models.unavailable)
+                    return t('models.providerUnavailable');
+                if (models.providerEnabled === false)
+                    return t('start.disabled');
+                if (models.source === 'fallback')
+                    return t('start.unconfirmed');
+                const selected = models.enabledIds == null ? null : new Set(models.enabledIds);
+                const enabled = models.models.filter(model => selected === null || selected.has(model.id));
+                const compatible = enabled.filter(modelCompatible).length;
+                return [
+                    t('models.providerCount').replace('{enabled}', String(enabled.length)).replace('{total}', String(models.models.length)),
+                    compatible === enabled.length ? null : t('models.chatCount').replace('{count}', String(compatible)),
+                    models.source === 'cache' ? t('models.sourceCache') : null,
+                    models.error ? t('models.refreshFailed') : null,
+                ].filter(Boolean).join(' · ');
+            };
+            return h('div', { className: 'dcad-catalog-meta' }, h('span', { role: 'status' }, summary()), h('button', { type: 'button', className: 'dcad-btn-xs', onClick: onManage }, t('diag.models')));
+        }
+        function SettingsPage({ close, hasProviderSection, updateNotice }) {
+            const requested = openModels && Date.now() < openModels.until ? openModels.provider : null;
+            const [office, setOffice] = useState(requested === OFFICEACE_PROVIDER_ID);
+            // A channel switch keeps the current view. Only drafts and account data
+            // are scoped to the provider, even if both use the same model IDs.
+            const [tab, setTab] = useState(requested ? 'models' : 'account');
+            useEffect(() => { openModels = undefined; }, []);
+            const draftStore = useRef(new Map());
+            const officeDraftStore = useRef(new Map());
+            return h('div', { className: 'dcad-page dcad-settings' }, h('header', { className: 'dcad-brand' }, h('div', { className: 'dcad-brand-main' }, h('img', { className: 'dcad-brand-icon', src: NAV_ICON, alt: '' }), h('div', { className: 'dcad-brand-copy' }, h('h1', { className: 'dcad-brand-title' }, t('brand.title')), h('p', { className: 'dcad-brand-subtitle' }, t('brand.subtitle')))), h('div', { className: 'dcad-brand-actions' }, updateNotice, h(ProjectStarLink))), h('div', { role: 'group', className: 'dcad-filter-group dcad-channels', 'aria-label': t('channel.label') }, h('button', { type: 'button', className: 'dcad-filter dcad-channel', 'aria-pressed': !office, onClick: () => setOffice(false) }, t('channel.codearts')), h('button', { type: 'button', className: 'dcad-filter dcad-channel', 'aria-pressed': office, onClick: () => setOffice(true) }, t('channel.officeace'))),
+            // Mount one channel at a time. Its request and polling effects end on switch.
+            office ? h(OfficeAceSettings, { close, hasProviderSection, tab, setTab, draftStore: officeDraftStore }) : h(CodeArtsSettings, { close, tab, setTab, draftStore }));
         }
         // ── the composer chip ──────────────────────────────────────────────────
         /**
@@ -4565,7 +5755,7 @@ window.__ModuleLoader__.load({
         const name = 'dsh-codearts-dock-client';
         const inject = ['slots'];
         /**
-         * Register both surfaces.
+         * Register the client surfaces.
          *
          * Every registration is installed through `ctx.slots.inject`, so the Host
          * disposes it when the owning declaration collapses, and re-installs it
@@ -4608,6 +5798,69 @@ window.__ModuleLoader__.load({
                     };
                 }, 'dsh-codearts-dock: stylesheet');
             }
+            // The installed Host stores registration options under StoredEntry.options.
+            // Probe the ledger on demand so missing slots or unloaded plugins are safe.
+            const hasProviderSection = () => {
+                try {
+                    const sections = ctx.slots.entriesOfSlot?.('settings.section') ?? ctx.slots.entries?.('settings.section');
+                    return sections?.some(entry => (entry?.options?.id ?? entry?.id) === 'officeace') === true;
+                }
+                catch {
+                    return false;
+                }
+            };
+            // Observe only the Plugins panel's existing checks. Never initiate registry
+            // lookups from settings. Older hosts may not expose this optional store.
+            function pluginManagerStore() {
+                try {
+                    const panels = ctx.slots.entriesOfSlot?.('main') ?? ctx.slots.entries?.('main');
+                    const panel = panels?.find(entry => entry?.options?.key === 'plugins' && entry.module === '@deepseek-ai/dsh-client-ui-plugin-manager');
+                    return panel?.inject?.()?.hooks?.pluginManager;
+                }
+                catch {
+                    return undefined;
+                }
+            }
+            function UpdateNotice({ close }) {
+                const name = 'dsh-codearts-dock';
+                const [store, setStore] = useState(pluginManagerStore);
+                useEffect(() => {
+                    try {
+                        return ctx.slots.subscribe?.('main', () => setStore(pluginManagerStore()));
+                    }
+                    catch { /* No live panel changes. */ }
+                }, []);
+                const subscribe = useCallback(listener => {
+                    try {
+                        return store?.subscribe?.(listener) ?? (() => { });
+                    }
+                    catch {
+                        return () => { };
+                    }
+                }, [store]);
+                const version = useSyncExternalStore(subscribe, () => {
+                    try {
+                        return availableUpdate(store?.getSnapshot()?.versions?.[name]);
+                    }
+                    catch {
+                        return '';
+                    }
+                });
+                if (!version)
+                    return null;
+                const props = { className: 'dcad-brand-update', title: `v${version}` };
+                let manager;
+                try {
+                    manager = ctx.get?.('pluginNavigation');
+                }
+                catch { /* A read-only shell can still show the notice. */ }
+                if (typeof manager?.openBundle !== 'function')
+                    return h('span', props, t('brand.update'));
+                return h('button', { ...props, type: 'button', onClick: () => {
+                        manager.openBundle(name);
+                        close?.();
+                    } }, t('brand.update'));
+            }
             // The page and its glyph come from ONE callback: the section's
             // declaration is what makes the glyph addressable, and registering both
             // here means neither can outlive the other. The glyph is decoration — a
@@ -4620,7 +5873,7 @@ window.__ModuleLoader__.load({
                         id: 'dsh-codearts-dock',
                         order: 36,
                         label: () => t('nav.label'),
-                    }, SettingsPage),
+                    }, props => h(SettingsPage, { ...props, hasProviderSection, updateNotice: h(UpdateNotice, { close: props.close }) })),
                 ];
                 try {
                     const iconInject = ctx.slots.inject('settings.section.icon', () => {
@@ -4823,6 +6076,33 @@ window.__ModuleLoader__.load({
                     // A navigation failure must not break the composer row.
                 }
             };
+            // This keyed slot is owned by the native Models section. Its dispatch
+            // key is the settings namespace, not the provider route. Older shells
+            // can omit the declaration without affecting Dock's own section.
+            const subscribeModels = (target, reload) => {
+                try {
+                    return softGet('remote')?.$on?.('llm/models-updated', (provider) => {
+                        if (provider === target)
+                            reload();
+                    });
+                }
+                catch {
+                    // The initial read and navigation also work without pushed updates.
+                    return undefined;
+                }
+            };
+            const manageModels = (provider) => {
+                openModels = { provider, until: Date.now() + 2000 };
+                openSettings();
+            };
+            ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register({ name: 'settings.models.provider-card', key: 'dsh-codearts-dock' }, ({ provider }) => {
+                if (!provider || provider.active === false)
+                    return null;
+                const id = provider.provider;
+                if (id !== OFFICEACE_PROVIDER_ID && id !== PROVIDER_ID)
+                    return null;
+                return h(ProviderModelSummary, { key: id, provider: id, subscribe: subscribeModels, onManage: () => manageModels(id) });
+            }));
             // Follow the model service's lifecycle so a cached slot injection cannot
             // permanently miss a directory that starts after this plugin.
             ctx.inject(['modelDirectories'], (scope) => scope.slots.inject('conversation.input.right', () => scope.slots.register({

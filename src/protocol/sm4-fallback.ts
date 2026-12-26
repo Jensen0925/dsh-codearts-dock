@@ -88,6 +88,9 @@ export function encryptFallback(key: Uint8Array, iv: Uint8Array, plaintext: Uint
 }
 
 export function decryptFallback(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array, tag: Uint8Array, aad: Uint8Array) {
+  if (key.length !== 16) throw new Error('SM4 key must be 16 bytes')
+  if (iv.length !== 12) throw new Error('SM4-GCM IV must be 12 bytes')
+  if (tag.length !== 16) throw new Error('SM4-GCM tag must be 16 bytes')
   const { h, mask, counter } = parameters(key, iv)
   const expected = ghash(h, aad, ciphertext)
   for (let i = 0; i < 16; i++) expected[i] ^= mask[i]

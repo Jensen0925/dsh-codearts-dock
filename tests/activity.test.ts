@@ -77,7 +77,7 @@ test('loading filters malformed records and caller fields and rejects corrupt or
   const path = join(scratch, 'read-validation.json')
   const valid = { id: randomUUID(), at: 1, action: 'account.check', category: 'account', status: 'warning', details: { reason: 'network', total: 3, ak: 'OFFLINE_SECRET' } }
   writeFileSync(path, JSON.stringify([
-    null, valid, { ...valid, id: 'RAW_ACCOUNT_NAME' },
+    null, valid, { ...valid, id: valid.id.toUpperCase() }, { ...valid, id: 'RAW_ACCOUNT_NAME' },
     { ...valid, id: randomUUID(), action: 'arbitrary' },
     { ...valid, id: randomUUID(), category: 'system' },
     { ...valid, id: randomUUID(), status: 'invalid' },

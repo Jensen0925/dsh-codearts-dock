@@ -4,9 +4,9 @@
 
 # CodeArts Dock · 码道驿站
 
-**Bring Huawei Cloud CodeArts models into DeepSeek Harness.**
+**Use Huawei Cloud CodeArts in DeepSeek Harness, with optional OfficeAce support.**
 
-Browser sign-in · Account pool & automatic switching · Model settings & tests · Credits & automatic check-ins
+Separate CodeArts and OfficeAce settings · Model tests · Streaming and tool calls
 
 <sub>An unofficial third-party plugin with no affiliation with Huawei, DeepSeek, or the operators of DeepSeek Harness.</sub>
 
@@ -32,6 +32,18 @@ Browser sign-in · Account pool & automatic switching · Model settings & tests 
 
 Available capabilities depend on the selected model.
 
+### Optional OfficeAce connection (2.0 beta)
+
+Open **Settings → CodeArts Dock → OfficeAce → Accounts** and select **Authorize in browser** to sign in with Huawei Cloud. **No additional plugin or API key is required.** After your first connection, select **Manage models** to review the catalog. You can also select **Manage models** on the OfficeAce card in **Settings → Models**.
+
+CodeArts and OfficeAce share four tabs. Switching providers keeps the current tab open. Each provider has its own model drafts and activity history.
+
+- **Accounts** lets you switch accounts and rename accounts managed by Dock. Expand **Add an account** to connect another account. You can check credits and check in manually for the current built-in account.
+- **Models** shows what changed after a catalog refresh. New models start unchecked. Credit multipliers appear only when the provider reports them. Adjust image input, reasoning, and context length within each model’s limits. Parameters are read-only for a linked Harness provider. Choose **Save model settings** to apply your selection to the OfficeAce group in chat or **Discard** to revert it. **Single and batch model tests send real requests and may consume credits or incur charges.**
+- **Activity and Diagnostics** are separate for each provider. Select **View diagnostics** on a failed action to check the current account, refresh credits for a built-in account, sync the catalog, or copy a redacted report.
+
+OfficeAce and CodeArts require separate authorization. Each service determines your available credits. This unofficial beta integration may break if upstream interfaces change. Existing Harness `officeace` connections and custom gateways remain supported. **Temporary Huawei Cloud credentials, renewal credentials, and custom gateway keys are stored locally in plain text.** See the [setup guide](docs/USAGE.md#接入果办-officeace) and [security notes](SECURITY.md#果办-officeace) in Chinese.
+
 <p align="center">
   <img src="docs/assets/market-overview.png" width="960" alt="CodeArts Dock overview: manage CodeArts accounts, credits, and models in DeepSeek Harness" />
 </p>
@@ -42,7 +54,7 @@ Available capabilities depend on the selected model.
 
 ## Install & update
 
-You need **DeepSeek Harness** with support for third-party bundles, plus an account with the relevant CodeArts service enabled and permission to make model calls. See [compatibility](docs/compatibility.md) (Chinese) for runtime requirements.
+You need **DeepSeek Harness** with support for third-party bundles and an account authorized to call models on your chosen service. See [compatibility](docs/compatibility.md) (Chinese) for runtime requirements.
 
 ### Install in Harness
 
@@ -88,6 +100,8 @@ Install through Harness; running `npm install` in an arbitrary directory will no
 
 ## Quick start
 
+The steps below cover CodeArts. For OfficeAce only, follow the [OfficeAce setup guide](docs/USAGE.md#接入果办-officeace) (Chinese).
+
 ### 1. Add an account
 
 Open **Settings → CodeArts Dock → Accounts**. **Browser authorization** is selected by default on first use. Click **Authorize in browser** and sign in on the official Huawei Cloud page. If you already have accounts, first click **Add an account**. The plugin verifies the connection before adding the account. Authorizing the same account again updates its credentials.
@@ -108,6 +122,8 @@ If there are no selectable models, open **Manage models**, select at least one m
 
 ## Features
 
+The features below cover CodeArts. For built-in OfficeAce accounts, switch accounts and check in manually. CodeArts automatic switching, scheduled check-ins, and bulk claims apply only to CodeArts accounts.
+
 ### See your credits and switch accounts while chatting
 
 - **Credit alerts** show expiring credits across accounts. Low balance alerts are off by default. Set a local threshold on the Accounts tab or enter 0 to disable it. An alert never switches accounts.
@@ -124,6 +140,7 @@ Your manual selection survives restarts. Automatic switching is off by default. 
 
 - **Model filters** help you find models by name, ID, enabled status, or image and reasoning support. Sort by name or credit multiplier.
 - **Model settings** let you adjust image input, whether reasoning can be turned off, the default reasoning level, and context length directly in each model’s row. Preview how many models will appear in chat after saving. Drafts stay separate for each account and gateway while the settings page is open. Save before closing it.
+- **Manage models in Harness** from **Settings → Models → CodeArts Dock → Manage models** on versions with native provider cards. Harness saves CodeArts model choices and overrides per account and gateway in the current profile’s `cordis.patch.yml`. Changes take effect immediately. The gateway supplies the full catalog dynamically. See [storage and migration](docs/USAGE.md#本机配置与旧版迁移) (Chinese).
 - **Test enabled models** lets you review the account, model list, and request count before sending text requests. Choose compatible enabled models in the filtered results or across the catalog. Review failures and retry just those models.
 - **Test model** immediately sends one short text request. The result shows availability and response time or explains why the request failed. Tests may consume credits.
 
@@ -182,7 +199,7 @@ The current version no longer offers model presets or restore options for config
 
 ## Data and credentials
 
-Account credentials are stored locally in plain text. To migrate devices, click **Export** on the accounts page, review the full account list and confirm. **Exports contain plaintext keys or sign-in credentials.** Keep them private. Model requests and the necessary authentication information are sent to the configured gateway and authentication services. Use only trusted gateway addresses. See the [security notes](SECURITY.md) (Chinese) for storage locations, network boundaries, and diagnostic data handling.
+Account credentials are stored locally in plain text. To migrate CodeArts accounts, click **Export** on the CodeArts accounts page, review the full account list and confirm. **Exports contain plaintext keys or sign-in credentials.** Keep them private. Authorize your OfficeAce accounts separately on the new device. Model requests and the necessary authentication information are sent to the configured gateway and authentication services. Use only trusted gateway addresses. See the [security notes](SECURITY.md) (Chinese) for storage locations, network boundaries, and diagnostic data handling.
 
 Activity history does not store keys or conversation content. When opening an [issue](https://github.com/Jensen0925/dsh-codearts-dock/issues), include the Harness version, plugin version, reproduction steps, and redacted diagnostics. Review screenshots and logs before sharing them. Report security issues through the [private reporting channel](SECURITY.md#报告安全问题) (Chinese).
 
