@@ -5,6 +5,7 @@ import { waitWithSignal } from '../adapter.js'
 import { readResponseText } from '../http-response.js'
 import { InputError } from '../preferences.js'
 import { canonicalUri, formatSdkDate } from '../protocol/sign.js'
+import { businessFailure } from './contract.js'
 
 type SubscriptionToken = Token & { projectId?: string }
 const SUBSCRIPTION = 'https://officeace.cn-southwest-2.huaweicloud-agentarts.com/v1/subscription'
@@ -38,9 +39,7 @@ function subscriptionRequest(token: SubscriptionToken, claim: boolean) {
 }
 
 function checkResult(value: any) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || value.error || value.ok === false || value.success === false
-    || [value.code, value.error_code].some(code => code != null && ![0, '0', 200, '200', 'SUCCESS', 'success'].includes(code))
-    || typeof value.status === 'string' && /^(fail|failed|failure|error|partial_success)$/i.test(value.status.trim())) {
+  if (businessFailure(value)) {
     throw new InputError('果办未返回有效的积分操作结果，请核对授权和订阅状态')
   }
 }
@@ -54,11 +53,14 @@ async function subscription(token: SubscriptionToken, claim: boolean, caller: Ab
     const options = {
       ...init, signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
     } as const
-    const response: Response = await waitWithSignal(fetch(url, options), signal)
-    if (!response.ok || response.redirected) {
-      void response.body?.cancel().catch(() => {})
-      throw new Error()
-    }
+    const response: Response = await waitWithSignal(fetch(url, options).then(response => {
+      // A transport may still deliver the response after our waiter has left.
+      if (signal.aborted || !response.ok || response.redirected) {
+        void response.body?.cancel().catch(() => {})
+        throw new Error()
+      }
+      return response
+    }), signal)
     const text = await readResponseText(response, 1024 * 1024, signal)
     result = claim && !text.trim() ? { bonus_skus: [] } : JSON.parse(text)
   } catch {
@@ -90,9 +92,10 @@ export async function readOfficeCredits(token: SubscriptionToken, signal: AbortS
   const now = Date.now()
   let credits = 0
   let found = false
-  function count(total: unknown, used: unknown, expiry: unknown) {
+  function count(total: unknown, used: unknown, ...expiries: unknown[]) {
     found = true
-    if (expiry != null && expiry !== '') {
+    for (const expiry of expiries) {
+      if (expiry == null || expiry === '') continue
       const time = typeof expiry === 'string' ? Date.parse(expiry) : NaN
       if (!Number.isFinite(time)) throw new InputError('果办返回的积分有效期无效，请稍后重新查询')
       if (time <= now) return
@@ -100,9 +103,10 @@ export async function readOfficeCredits(token: SubscriptionToken, signal: AbortS
     credits += Math.max(0, points(total) - points(used))
   }
   for (const plan of rows(result.skus ?? [])) {
+    if (plan.status === 'UNSUBSCRIBED') continue
     for (const quota of rows(plan.quotas ?? [])) {
       if (quota.sku_attr_code === 'officeace_points') {
-        count(quota.sku_value, quota.current_value, quota.expired_time ?? plan.expired_time)
+        count(quota.sku_value, quota.current_value, plan.expired_time, quota.expired_time)
       }
     }
   }
@@ -117,6 +121,10 @@ export async function readOfficeCredits(token: SubscriptionToken, signal: AbortS
 export async function claimOfficeCredits(token: SubscriptionToken, signal: AbortSignal): Promise<{ claimed: number; already: boolean }> {
   const result = await subscription(token, true, signal)
   const bonuses = rows(result.bonus_skus)
-  const claimed = bonuses.reduce((total, bonus) => total + points(bonus.points), 0)
-  return { claimed: points(claimed), already: bonuses.length === 0 }
+  let claimed = 0
+  for (const bonus of bonuses) {
+    checkResult(bonus)
+    claimed += points(bonus.points)
+  }
+  return { claimed: points(claimed), already: claimed === 0 }
 }

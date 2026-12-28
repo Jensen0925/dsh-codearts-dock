@@ -1,11 +1,12 @@
 /** Exercise the actual Dock routes with isolated accounts and no upstream traffic. */
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterAll, afterEach, beforeEach, test, vi } from 'vitest'
+import type { ActivityRecord } from '../src/activity.js'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dock-officeace-'))
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), homedir: () => process.env.APPDATA! }))
@@ -130,6 +131,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const cleanup of cleanups) await cleanup()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 afterAll(() => {
   vi.unstubAllEnvs()
@@ -380,6 +382,12 @@ test('OfficeAce keeps declared capabilities separate from per-account choices in
   assert.equal(test.ok, true)
   assert.equal(calls.at(-1)?.body.reasoning_effort, 'none')
   assert.deepEqual(test.models[0].overrides, overrides)
+  const defaults = await app.request('/models/test', { id, modelId: model, overrides: {} })
+  assert.equal(defaults.ok, true)
+  assert.equal(calls.at(-1)?.body.reasoning_effort, 'none')
+  assert.deepEqual(defaults.models[0].overrides, overrides)
+  assert.equal((await app.request('/models/test', { id, modelId: model })).ok, true)
+  assert.equal(calls.at(-1)?.body.reasoning_effort, 'high')
   const count = calls.length
   assert.equal((await app.stream({ reasoningEffort: 'off' })).at(-1).reason.kind, 'error')
   assert.equal(calls.length, count)
@@ -499,6 +507,16 @@ test('OfficeAce keeps an explicit empty selection and clears old diagnostics whe
   assert.equal(replaced.changes, null)
   assert.equal(replaced.lastRequest, undefined)
   assert.deepEqual(replaced.enabledIds, ['fresh'])
+})
+
+test('a directory model that becomes compatible is not newly enabled by a refresh', async () => {
+  const app = mount()
+  const first = await app.add()
+  respond = () => Response.json({ data: roster.map(row => row.id === 'short' ? { ...row, context_window: 131072 } : row) })
+  const refreshed = await app.request('/refresh', { id: first.activeId })
+  assert.equal(refreshed.models.find(row => row.id === 'short').compatible, true)
+  assert.deepEqual(refreshed.enabledIds, first.enabledIds)
+  assert.equal(refreshed.selectionIsDefault, false)
 })
 
 test('gateway chat preserves tools, reasoning, usage and account ownership across switches', async () => {
@@ -868,10 +886,18 @@ test('browser sign-in without a host plugin supports discovery, chat, credits an
   assert.equal(chunks.at(-1).reason.kind, 'stop')
   assert.ok(!JSON.stringify(chunks).includes('private-fixture-'))
   assert.equal((await app.request('/credits', { id })).credits, 85)
+  assert.equal((await app.request('/credits', { id, background: true })).credits, 85)
+  const beforeClaim = (await app.request('/status')).accounts[0]
+  assert.equal(beforeClaim.claimedAt, undefined)
   assert.ok(!cloud.urls.some(url => url.endsWith('/claim')))
+  const started = Date.now()
   const claimed = await app.request('/claim', { id })
   assert.equal(claimed.claimed, 50)
   assert.equal(claimed.already, false)
+  const afterClaim = (await app.request('/status')).accounts[0]
+  assert.ok(afterClaim.claimedAt >= started && afterClaim.claimedAt <= Date.now())
+  assert.equal(claimed.claimedAt, afterClaim.claimedAt)
+  assert.deepEqual(afterClaim, { ...beforeClaim, claimedAt: afterClaim.claimedAt })
   assert.equal(cloud.urls.filter(url => url.endsWith('/claim')).length, 1)
   const { records } = await app.request('/activities')
   assert.deepEqual(records.map(row => row.action), ['checkin.manual', 'account.check', 'models.test', 'catalog.refresh', 'credentials.save'])
@@ -885,6 +911,7 @@ test('browser sign-in without a host plugin supports discovery, chat, credits an
   cloud.urls.length = 0
   const restarted = mount()
   assert.equal((await restarted.request('/status')).activeId, id)
+  assert.deepEqual((await restarted.request('/status')).accounts[0], afterClaim)
   assert.deepEqual((await restarted.discover()).map(m => m.id), [model])
   assert.deepEqual(cloud.urls, [])
   assert.equal((await restarted.stream()).at(-1).reason.kind, 'stop')
@@ -892,6 +919,66 @@ test('browser sign-in without a host plugin supports discovery, chat, credits an
   assert.equal((await restarted.request('/accounts/remove', { id })).activeId, null)
   assert.deepEqual([...restarted.adapters.keys()], ['codearts-dock'])
   assert.doesNotMatch(readFileSync(file, 'utf8'), /private-fixture-/)
+})
+
+const legacyClaimAt = Date.parse('2026-12-27T16:02:00Z')
+const legacyClaim = { at: legacyClaimAt, action: 'checkin.manual', status: 'success', details: { claimed: 1 } } as const
+const legacySkip = { at: legacyClaimAt + 1000, action: 'checkin.manual', status: 'success', details: { skipped: 1 } } as const
+
+async function legacyOfficeCheckin(rows: ReadonlyArray<Omit<ActivityRecord, 'id' | 'category'>>, multiple = false) {
+  vi.setSystemTime(new Date('2026-12-27T15:45:00Z'))
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  if (multiple) {
+    cloud.account = 'private-fixture-account-000002'
+    assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  }
+  const { accounts } = await app.request('/status')
+  assert.equal(accounts.length, multiple ? 2 : 1)
+  assert.ok(accounts.every(account => account.kind === 'native' && account.claimedAt === undefined))
+  const { records } = await app.request('/activities')
+  await app.dispose()
+  const oldRecords = rows.map(row => ({ ...row, id: randomUUID(), category: row.action === 'checkin.manual' ? 'checkin' : 'account' }))
+  writeFileSync(historyFile, JSON.stringify([...oldRecords, ...records].sort((a, b) => b.at - a.at)))
+  // Same UTC date on both sides of midnight in Beijing.
+  vi.setSystemTime(new Date('2026-12-27T16:05:00Z'))
+  const fetch = vi.fn(() => { throw new Error('Unexpected network request while restoring check-in history') })
+  vi.stubGlobal('fetch', fetch)
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/activities')).records.slice(0, oldRecords.length), oldRecords.sort((a, b) => b.at - a.at))
+  return { app: restarted, fetch, id: accounts[0].id }
+}
+
+test('an unambiguous legacy OfficeAce reward restores the original check-in time across restarts', async () => {
+  const { app, fetch, id } = await legacyOfficeCheckin([legacyClaim, legacySkip])
+  const { accounts } = await app.request('/status')
+  assert.equal(accounts[0].id, id)
+  assert.equal(accounts[0].claimedAt, legacyClaimAt)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).accounts[0].claimedAt, legacyClaimAt)
+  assert.deepEqual((await app.request('/activities')).records.slice(0, 2).map(row => row.details), [{ skipped: 1 }, { claimed: 1 }])
+  assert.equal((await app.request('/activities/clear', {})).ok, true)
+  await app.dispose()
+  const restarted = mount(false)
+  assert.equal((await restarted.request('/status')).accounts[0].claimedAt, legacyClaimAt)
+  assert.equal(fetch.mock.calls.length, 0)
+})
+
+test.each([
+  { scenario: 'a later account removal', rows: [legacyClaim, { ...legacySkip, action: 'account.remove', details: {} }] },
+  { scenario: 'a later authorization', rows: [legacyClaim, { ...legacySkip, action: 'credentials.save', details: {} }] },
+  { scenario: 'a same-millisecond later account removal', rows: [{ ...legacyClaim, action: 'account.remove', details: {} }, legacyClaim] },
+  { scenario: 'multiple native accounts', rows: [legacyClaim], multiple: true },
+  { scenario: 'the previous day in Beijing', rows: [{ ...legacyClaim, at: Date.parse('2026-12-27T15:59:59Z') }] },
+  { scenario: 'only a skipped claim', rows: [legacySkip] },
+  { scenario: 'only a failed claim', rows: [{ ...legacyClaim, status: 'error' as const }] },
+])('legacy OfficeAce check-in is not restored for $scenario', async ({ rows, multiple }) => {
+  const { app, fetch } = await legacyOfficeCheckin(rows, multiple)
+  const { accounts } = await app.request('/status')
+  assert.equal(accounts.length, multiple ? 2 : 1)
+  assert.ok(accounts.every(account => account.claimedAt === undefined))
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).accounts.every(account => account.claimedAt === undefined))
+  assert.equal(fetch.mock.calls.length, 0)
 })
 
 test('a native OfficeAce connection check revalidates service access without chat, rewards, or catalog writes', async () => {
@@ -997,8 +1084,10 @@ test('cancelling or unloading a pending login prevents late authorization and to
     await entered.promise
     if (unload) await app.dispose()
     else assert.equal((await app.request('/auth/cancel', session)).ok, true)
-    code.resolve(Response.json({ code: 'private-fixture-code' }))
+    const cancel = vi.fn()
+    code.resolve(new Response(new ReadableStream({ cancel })))
     assert.equal((await poll).ok, false)
+    await vi.waitFor(() => assert.equal(cancel.mock.calls.length, 1))
     if (!unload) {
       assert.equal((await app.request('/auth/poll', session)).ok, false)
       assert.deepEqual((await app.request('/activities')).records, [])
@@ -1119,10 +1208,45 @@ test('the current OfficeAce user can only submit one check-in at a time', async 
   assert.equal((await app.request('/claim', { id })).status, 409)
   result.resolve(Response.json({ bonus_skus: [] }))
   assert.equal((await first).already, true)
+  assert.equal((await app.request('/status')).accounts[0].claimedAt, undefined)
   assert.equal(claims, 1)
   const claimsHistory = (await app.request('/activities')).records.filter(row => row.action === 'checkin.manual')
   assert.deepEqual(claimsHistory.map(row => row.status), ['success', 'error'])
   assert.deepEqual(claimsHistory[0].details, { skipped: 1 })
+})
+
+test('a check-in belongs to its original account after a switch and a new login', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  const signIn = async () => {
+    assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+    return (await app.request('/status')).activeId
+  }
+  const first = await signIn()
+  cloud.account = 'private-fixture-account-000002'
+  const second = await signIn()
+  const entered = deferred<void>()
+  const result = deferred<Response>()
+  const upstream = globalThis.fetch
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== officeOrigin + '/v1/subscription/bonus/claim') return upstream(url, init)
+    entered.resolve()
+    return result.promise
+  })
+  const claim = app.request('/claim', { id: second })
+  await entered.promise
+  assert.equal((await app.request('/accounts/activate', { id: first })).activeId, first)
+  result.resolve(Response.json({ bonus_skus: [{ points: 50 }] }))
+  assert.equal((await claim).status, 409)
+  const { accounts, activeId } = await app.request('/status')
+  assert.equal(activeId, first)
+  assert.equal(accounts[0].claimedAt, undefined)
+  assert.ok(accounts[1].claimedAt > 0)
+  const claimRecord = (await app.request('/activities')).records.find(row => row.action === 'checkin.manual')
+  assert.equal(claimRecord?.status, 'success')
+  assert.deepEqual(claimRecord?.details, { claimed: 1 })
+  assert.equal(await signIn(), second)
+  assert.equal((await app.request('/status')).accounts[1].claimedAt, accounts[1].claimedAt)
 })
 
 test('one login can be polled concurrently but consumes a code only once and accepts its assigned gateway', async () => {
@@ -1172,4 +1296,182 @@ test('renaming an OfficeAce account keeps the active account, catalog and creden
   assert.equal(result.models[0].id, model)
   await restarted.stream()
   assert.equal(calls.at(-1)?.key, 'Bearer ' + fakeKey)
+})
+
+test('renewing either connection preserves the previous selection even when it was implicit', async () => {
+  const app = mount()
+  const { activeId: id } = await app.add()
+  respond = () => Response.json({ data: [...roster, { id: 'added' }] })
+  const renewed = await app.request('/accounts/save', { id, label: 'renewed', baseUrl, apiKey: 'updated-key' })
+  assert.deepEqual(renewed.enabledIds, [model, 'without-context'])
+  const cloud = nativeCloud()
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const native = (await app.request('/status')).activeId
+  cloud.models.push({ id: 'new-native' })
+  assert.equal((await app.request('/auth/poll', await cloud.start(app, native))).stage, 'complete')
+  assert.deepEqual((await app.request('/status')).enabledIds, [model])
+})
+
+test('OfficeAce handles decimal token strings and accepts the same model IDs for discovery and overrides', async () => {
+  const app = mount()
+  const longId = 'm'.repeat(256)
+  respond = () => Response.json({ data: [
+    { id: 'small', context_window: '131071' },
+    { id: longId, context_length: ' 131072 ', max_output_tokens: '64' },
+    { id: longId + 'x' },
+  ] })
+  const initial = await app.add()
+  assert.deepEqual(initial.enabledIds, [longId])
+  assert.equal(initial.models[1].maxOutput, 64)
+  const saved = await app.request('/models/select', {
+    id: initial.activeId, enabledIds: [longId], overrides: { [longId]: { context: 131072 } },
+  })
+  assert.equal(saved.ok, true, saved.error)
+  await app.dispose()
+  assert.deepEqual((await mount().request('/status')).models, saved.models)
+})
+
+test('stale OfficeAce account forms cannot overwrite new credentials, labels or selection', async () => {
+  const app = mount()
+  const first = await app.add()
+  const { id, updatedAt, label } = first.accounts[0]
+  await app.request('/accounts/rename', { id, label: 'new label' })
+  const edit = { id, baseUrl, label: 'stale', apiKey: 'stale-key', updatedAt }
+  for (const path of ['/accounts/save', '/accounts/rename']) {
+    assert.equal((await app.request(path, { ...edit, previousLabel: label })).status, 409)
+  }
+  const saved = await app.request('/models/select', { id, enabledIds: [], updatedAt })
+  for (const path of ['/accounts/save', '/accounts/rename', '/accounts/activate', '/accounts/remove']) {
+    assert.equal((await app.request(path, edit)).status, 409)
+  }
+  assert.equal(calls.length, 1)
+  assert.deepEqual((await app.request('/status')).accounts, saved.accounts)
+})
+
+test('a late refresh failure cannot become the diagnostic of a replacement gateway', async () => {
+  const app = mount()
+  const { activeId: id } = await app.add()
+  const gate = deferred<Response>()
+  const entered = deferred<void>()
+  respond = () => { entered.resolve(); return gate.promise }
+  const refresh = app.request('/refresh', { id })
+  await entered.promise
+  respond = () => Response.json({ data: roster })
+  assert.ok((await app.request('/accounts/save', { id, baseUrl, label: 'updated', apiKey: 'new-key' })).ok)
+  gate.resolve(Response.json({ error: { code: 'unauthorized' } }, { status: 401 }))
+  assert.equal((await refresh).ok, false)
+  assert.equal((await app.request('/status')).lastError, undefined)
+})
+
+test('OfficeAce does not overwrite a configuration replaced since this instance loaded', async () => {
+  const app = mount()
+  const { activeId: id } = await app.add()
+  const other = mount()
+  await other.request('/accounts/remove', { id })
+  const latest = readFileSync(file, 'utf8')
+  assert.equal((await app.request('/models/select', { id, enabledIds: [] })).ok, false)
+  assert.equal(readFileSync(file, 'utf8'), latest)
+})
+
+test('starting a new browser flow immediately retires the previous attempt while still waiting for state', async () => {
+  const app = mount()
+  const cloud = nativeCloud()
+  const session = await cloud.start(app)
+  const gate = deferred<Response>()
+  const entered = deferred<void>()
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== claw + '/auth/state') return original(url, init)
+    entered.resolve()
+    return gate.promise
+  })
+  const next = app.request('/auth/start', {})
+  await entered.promise
+  const stale = await app.request('/auth/poll', session)
+  gate.resolve(Response.json({ state: 'next-state' }))
+  assert.equal((await next).ok, true)
+  assert.equal(stale.ok, false)
+  assert.ok(!cloud.urls.includes(exchange))
+  assert.equal(existsSync(file), false)
+})
+
+test('a refresh response omitting unchanged token fields keeps the previous refresh token and project id', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  await app.dispose()
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  const token = saved.accounts[0].grant.token
+  token.expiration = new Date(Date.now() - 1000).toISOString()
+  token.projectId = 'fixture-project-id'
+  writeFileSync(file, JSON.stringify(saved))
+  const restarted = mount()
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== exchange) return original(url, init)
+    return Response.json({ credentials: {
+      access_key_id: 'renewed-ak', secret_access_key: 'renewed-sk',
+      security_token: 'renewed-token', expiration: new Date(Date.now() + 3600_000).toISOString(),
+    } })
+  })
+  assert.equal((await restarted.request('/credits', { id })).credits, 85)
+  const next = JSON.parse(readFileSync(file, 'utf8')).accounts[0].grant.token
+  assert.equal(next.refreshToken, 'private-fixture-refresh')
+  assert.equal(next.projectId, 'fixture-project-id')
+  await restarted.dispose()
+})
+
+test('a near-expiry token rotation does not invalidate the refresh or test that triggered it', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  await app.dispose()
+  const restartNearExpiry = async () => {
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    const old = saved.accounts[0].grant.token
+    saved.accounts[0].grant.token.expiration = new Date(Date.now() + 60_000).toISOString()
+    writeFileSync(file, JSON.stringify(saved))
+    const restarted = mount()
+    const original = globalThis.fetch
+    let exchanges = 0
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (url !== exchange) return original(url, init)
+      exchanges++
+      return Response.json({ credentials: {
+        access_key_id: 'renewed-ak', secret_access_key: 'renewed-sk',
+        security_token: old.securityToken, expiration: new Date(Date.now() + 3600_000).toISOString(),
+      }, refresh_token: 'renewed-refresh' })
+    })
+    return { restarted, exchanges: () => exchanges }
+  }
+
+  const refreshRun = await restartNearExpiry()
+  const refreshed = await refreshRun.restarted.request('/refresh', { id })
+  assert.equal(refreshed.ok, true, refreshed.error)
+  assert.equal(refreshRun.exchanges(), 1)
+  await refreshRun.restarted.dispose()
+
+  const testRun = await restartNearExpiry()
+  const { accounts } = await testRun.restarted.request('/status')
+  const tested = await testRun.restarted.request('/test', { id, updatedAt: accounts[0].updatedAt })
+  assert.equal(tested.ok, true, tested.error)
+  assert.equal(testRun.exchanges(), 1)
+  await testRun.restarted.dispose()
+})
+
+test('OfficeAce state carries a monotonic revision that survives restart', async () => {
+  const app = mount()
+  const first = await app.add()
+  const before = JSON.parse(readFileSync(file, 'utf8')).revision
+  assert.ok(Number.isSafeInteger(before) && before > 0)
+  await app.request('/models/select', { id: first.activeId, enabledIds: [] })
+  const after = JSON.parse(readFileSync(file, 'utf8')).revision
+  assert.equal(after, before + 1)
+  await app.dispose()
+  const restarted = mount()
+  assert.equal((await restarted.request('/status')).activeId, first.activeId)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).revision, after)
+  await restarted.dispose()
 })

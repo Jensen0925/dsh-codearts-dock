@@ -3,10 +3,8 @@ import { GatewayError } from '../gateway.js'
 import { readResponseText, ResponseSizeError } from '../http-response.js'
 import { accountSwitchReason } from '../pool.js'
 import { parseStreamEvent, SseDecoder } from '../protocol/sse.js'
-import {
-  CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerRetryCode, readProviderFailure,
-  type ProviderFailure,
-} from '../provider-errors.js'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerRetryCode, readProviderFailure } from '../provider-errors.js'
+import { catalogFailure, catalogRows } from './contract.js'
 
 const MAX_CATALOG_BYTES = 8 * 1024 * 1024
 const MAX_CHAT_BYTES = 32 * 1024 * 1024
@@ -93,12 +91,17 @@ type ChatEvent = {
   stepFinish?: string
   done?: boolean
   error?: string
-  errorCode?: string
-  errorType?: string
 }
 
 /** Classify the original facts locally, then return only fixed diagnostics. */
-function providerError(failure: ProviderFailure, status?: number) {
+function providerError(value: unknown, status?: number) {
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value) } catch { /* Plain text error. */ }
+  }
+  const failure = readProviderFailure(value)
+  const envelope = value as { scope?: unknown; error?: { scope?: unknown } } | null
+  const scopes = [envelope?.error?.scope, envelope?.scope].filter(scope => scope != null)
+    .map(scope => typeof scope === 'string' ? scope.trim().toLowerCase() : '')
   const http = status ? `（HTTP ${status}）` : ''
   const error = (message: string, code: string, retryable = false) =>
     new OfficeAceError(message + http, { status, code, retryable })
@@ -110,14 +113,21 @@ function providerError(failure: ProviderFailure, status?: number) {
     return error('果办模型的上下文长度超出限制', CONTEXT_WINDOW_EXCEEDED_CODE)
   }
   const quota = facts.some(value => value && /^(insufficient_quota|payment_required|billing_hard_limit_reached)$/.test(value))
-  const reason = accountSwitchReason({ ...failure, status, providerType: failure.type, providerCode: quota ? 'INSUFFICIENT_BALANCE' : undefined })
+  const transient = providerRetryCode(failure)
+  // A compatible gateway can require a paid plan for a particular model.
+  // Do not let the shared pool's generic 402 fallback replay that request.
+  const limitStatus = status ?? (transient === 'RATE_LIMITED' ? 429 : undefined)
+  const reason = scopes.every(scope => ['account', 'user', 'tenant'].includes(scope)) && accountSwitchReason({
+    ...failure, scope: scopes[0], status: limitStatus === 402 ? undefined : limitStatus,
+    providerType: failure.type, providerCode: quota ? 'INSUFFICIENT_BALANCE' : undefined,
+  })
   if (reason === 'insufficient' || reason === 'rate_limited') {
     const denied = reason === 'insufficient' ? error('果办账号额度不足', 'INSUFFICIENT_QUOTA')
       : error('果办账号请求频率过高', 'RATE_LIMITED', true)
     denied.switchAccount = true
     return denied
   }
-  const transient = providerRetryCode(failure)
+  if (status === 402) return error('果办网关要求付费，请检查套餐与模型权限', 'INVALID_REQUEST')
   if (status === 429 || transient === 'RATE_LIMITED') return error('果办网关限流，请稍后重试', 'RATE_LIMITED', true)
   if (status === 404) return error('果办接口或模型不存在，请检查 API 根地址和模型名称', 'INVALID_REQUEST')
   if ((status ?? 0) >= 500 || transient === 'PROVIDER_ERROR') return error('果办服务暂时不可用', 'PROVIDER_ERROR', true)
@@ -165,11 +175,16 @@ function parseFrame(block: string): ChatEvent {
   const payload = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
   const isError = lines.some(line => /^event:\s*error\s*$/.test(line))
   if (!payload && !isError && lines.every(line => /^(?::|event:|id:|retry:|data:|$)/.test(line))) return {}
+  const data = payload || block.trim()
+  let event: ChatEvent
   try {
-    return parseStreamEvent(payload || block.trim(), isError ? 'error' : '') as ChatEvent
+    event = parseStreamEvent(data, isError ? 'error' : '') as ChatEvent
   } catch {
     throw invalidResponse('果办对话流包含无效的数据帧')
   }
+  // The shared stream event omits scope. Read it only on the error path.
+  if (event.error) throw providerError(data)
+  return event
 }
 
 function encodeChat(request: ChatRequest) {
@@ -256,7 +271,7 @@ export class OfficeAceClient {
       let text = ''
       try { text = await op.wait(readResponseText(response, 64 * 1024, op.signal), idle) }
       catch { op.signal.throwIfAborted() }
-      throw providerError(readProviderFailure(text), response.status)
+      throw providerError(text, response.status)
     }
     return response
   }
@@ -268,15 +283,9 @@ export class OfficeAceClient {
       const text = await readResponseText(response, MAX_CATALOG_BYTES, op.signal)
       let catalog
       try { catalog = JSON.parse(text) } catch { throw invalidResponse('果办模型目录不是有效的 JSON') }
-      const code = catalog?.error_code ?? catalog?.code
-      if (catalog?.error || catalog?.ok === false || catalog?.success === false ||
-        (code != null && !['0', '200', '', 'SUCCESS'].includes(String(code).toUpperCase()))) {
-        throw providerError(readProviderFailure(catalog))
-      }
-      const rows = catalog?.data ?? (this.#native ? catalog?.models : undefined)
-      if (!Array.isArray(rows) || !rows.every(model => model && typeof model === 'object' && !Array.isArray(model))) {
-        throw invalidResponse('果办网关未返回有效的模型目录')
-      }
+      if (catalogFailure(catalog)) throw providerError(catalog)
+      const rows = catalogRows(catalog, this.#native)
+      if (!rows) throw invalidResponse('果办网关未返回有效的模型目录')
       return rows
     } catch (error) {
       throw op.failure(error)
@@ -306,6 +315,7 @@ export class OfficeAceClient {
     const frames = new SseDecoder()
     let bytes = 0
     let hasOutput = false
+    let hasTool = false
     let finished = false
     let drainUntil = Infinity
     let eof = false
@@ -334,9 +344,13 @@ export class OfficeAceClient {
         for (const block of blocks) {
           op.signal.throwIfAborted()
           const event = parseFrame(block)
-          if (event.error) throw providerError({ message: event.error, code: event.errorCode, type: event.errorType })
-          if (event.finish === 'error' || event.stepFinish === 'error') throw invalidResponse('果办网关报告对话失败')
-          if (event.text?.trim() || event.toolCalls?.some(call => typeof call?.function?.name === 'string' && call.function.name.trim())) hasOutput = true
+          const finish = event.finish ?? event.stepFinish
+          if (finish && /^(error|failure|failed|aborted|cancelled|canceled)$/i.test(finish)) throw invalidResponse('果办网关报告对话失败')
+          if (event.toolCalls?.some(call => typeof call?.function?.name === 'string' && call.function.name.trim())) hasTool = true
+          if (event.text?.trim() || hasTool) hasOutput = true
+          if (event.finish && /^(tool_calls|tool-calls|function_call)$/.test(event.finish) && !hasTool) {
+            throw invalidResponse('果办网关声明了工具调用完成，但未返回工具调用')
+          }
           if ((event.done || event.finish) && !hasOutput) throw invalidResponse('果办回复未包含正文或工具调用')
           if (event.done) return
           if (finished && (event.text || event.reasoning || event.toolCalls || event.finish || event.stepFinish)) {

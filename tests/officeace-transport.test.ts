@@ -162,6 +162,32 @@ test('OfficeAce rejects truncated streams, damaged frames, extra output and inva
   await assert.rejects(collect(redirected.streamChat(chat)), /重定向/)
 })
 
+test('OfficeAce cannot treat explicit failures as valid catalog or chat results', async () => {
+  for (const metadata of [{ code: 403, error_code: 0 }, { code: [] }, { status: 'FAILED' }, { status: 'PARTIAL_SUCCESS' }]) {
+    await assert.rejects(simulate(JSON.stringify({ ...metadata, data: [{ id: chat.model }] })).listModels(), GatewayError)
+  }
+  for (const finish of ['failed', 'ERROR', 'cancelled', 'aborted', 'tool_calls']) {
+    await assert.rejects(collect(simulate(delta({ content: 'partial' }, finish)).streamChat(chat)), { code: 'INVALID_RESPONSE' })
+  }
+})
+
+test('OfficeAce only switches on account-specific failures, including scoped HTTP and SSE errors', async () => {
+  for (const [status, body, expected] of [
+    [402, {}, false],
+    [402, { error: { code: 'subscription_required' } }, false],
+    [402, { error: { code: 'insufficient_quota', scope: 'model' } }, false],
+    [429, { scope: 'global', error: { code: 'account_rate_limit_exceeded' } }, false],
+    [429, { scope: 'model', error: { scope: 'account', code: 'rate_limit_exceeded' } }, false],
+    [429, { error: { scope: 'account', code: 'rate_limit_exceeded' } }, true],
+    [402, { error: { code: 'insufficient_quota' } }, true],
+    [402, { error: { code: 'payment_required' } }, true],
+  ] as const) {
+    const check = (error: unknown) => error instanceof GatewayError && canSwitchAccount(error) === expected
+    await assert.rejects(simulate(JSON.stringify(body), status).listModels(), check)
+    if ('error' in body) await assert.rejects(collect(simulate(frame(body)).streamChat(chat)), check)
+  }
+})
+
 test('OfficeAce limits response size, declines unserializable inputs and releases late responses', async () => {
   let calls = 0
   let cancelled = 0

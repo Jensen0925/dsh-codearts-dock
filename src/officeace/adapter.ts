@@ -2,14 +2,16 @@ import type { GenerateOptions, LlmRuntime, StreamChunk } from '@deepseek-ai/dsh-
 import { GatewayAdapter, cancellableEvents, waitWithSignal } from '../adapter.js'
 import { GatewayError } from '../gateway.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE } from '../provider-errors.js'
-import { InputError } from '../preferences.js'
+import { InputError, StateConflictError } from '../preferences.js'
 import { OfficeAceClient, canSwitchAccount } from './transport.js'
 import type { OfficeAuthorization } from './auth.js'
 import { HOST_PROVIDER, OFFICEACE, compatible, findVisibleModel, modelsFrom, visibleModels, type Account, type Model, type OfficeAceStore } from './store.js'
 
 export type Host = Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo' | 'stream'>
 export function hasHost(llm: Host) {
-  return llm.listProviders?.().some(entry => entry.id === HOST_PROVIDER) ?? false
+  // Optional provider discovery must not block native and gateway accounts.
+  try { return llm.listProviders().some(entry => entry.id === HOST_PROVIDER) }
+  catch { return false }
 }
 
 function unavailable() {
@@ -17,6 +19,7 @@ function unavailable() {
 }
 
 export async function loadHostCatalog(llm: Host, signal: AbortSignal, previous?: Model[]) {
+  signal.throwIfAborted()
   if (!hasHost(llm)) throw unavailable()
   const rows = await waitWithSignal(llm.listModels(HOST_PROVIDER), signal)
   signal.throwIfAborted()
@@ -63,7 +66,8 @@ type GatewayAccount = Extract<Account, { kind: 'gateway' }>
 
 /** Never send the same conversation to a different gateway or to the host
  * provider on failure. Only an explicit account-level rejection permits retry. */
-function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, auth: OfficeAuthorization, onSwitch?: (error: unknown) => void) {
+function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, auth: OfficeAuthorization,
+  onSwitch?: (error: unknown) => void, onRequest?: (accountId: string) => void) {
   const snapshot = store.state
   const active = store.active
   if (active?.kind === 'native') {
@@ -74,6 +78,7 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
         return { source: 'officeace', accountId: active.id, client: {
           streamChat(request: Parameters<OfficeAceClient['streamChat']>[0]) {
             if (store.active !== active || active.grant.token !== token) throw routeError()
+            onRequest?.(active.id)
             return client.streamChat(request)
           },
         } }
@@ -91,12 +96,15 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
       && (!primary.supportsImages || item.supportsImages)
       && primary.strengths.every(level => item.strengths.includes(level))
   }) : []
-  const connection = (account: GatewayAccount) => ({
+  const connection = (account: GatewayAccount, cause?: unknown) => ({
     source: 'officeace', accountId: account.id,
     client: {
       streamChat(request: Parameters<OfficeAceClient['streamChat']>[0]) {
-        // Image encoding may have yielded while this account was replaced.
-        if (store.active !== active || !store.state.accounts.includes(account)) throw routeError()
+        // Encoding attachments can yield after a backup is selected. Recheck
+        // the opt-in and account snapshot before recording or sending a retry.
+        if (store.active !== active || (account !== active && store.revision !== snapshot.revision)) throw routeError()
+        if (account !== active) onSwitch?.(cause)
+        onRequest?.(account.id)
         return new OfficeAceClient(account).streamChat(request)
       },
     },
@@ -104,10 +112,9 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
   return {
     resolve: () => connection(active),
     next(error: unknown) {
-      if (signal.aborted || store.state !== snapshot || !canSwitchAccount(error)) return
+      if (signal.aborted || store.revision !== snapshot.revision || !canSwitchAccount(error)) return
       const next = backups.shift()
-      if (next) onSwitch?.(error)
-      return next && connection(next)
+      return next && connection(next, error)
     },
   }
 }
@@ -117,8 +124,13 @@ const routeError = () => new GatewayError('果办账号或模型已变化，请�
 /** The host owns its authorization and native chunks. A gateway uses the same
  * message / tool / usage conversion as CodeArts, with an independent client. */
 export class OfficeAceAdapter extends GatewayAdapter {
-  private generation = 0
-  invalidateHost() { this.generation++ }
+  private hostGeneration = new AbortController()
+  get hostSignal() { return this.hostGeneration.signal }
+  invalidateHost() {
+    const previous = this.hostGeneration
+    this.hostGeneration = new AbortController()
+    previous.abort()
+  }
 
   constructor(
     private readonly llm: Host,
@@ -134,8 +146,7 @@ export class OfficeAceAdapter extends GatewayAdapter {
     super({
       identity: OFFICEACE, signal: owner, attachments,
       catalog: { visible, find: (id: string) => findVisibleModel(store.active, id) },
-      accountPool: { bind: (signal: AbortSignal, model: string) => bindGateway(store, signal, model, auth, onSwitch) },
-      onRequest: ({ accountId }) => { if (accountId) onRequest?.(accountId) },
+      accountPool: { bind: (signal: AbortSignal, model: string) => bindGateway(store, signal, model, auth, onSwitch, onRequest) },
     })
   }
 
@@ -152,58 +163,66 @@ export class OfficeAceAdapter extends GatewayAdapter {
   }
 
   override async resolveModel(provider: string, id: string, signal?: AbortSignal): Promise<any> {
+    signal?.throwIfAborted()
+    this.owner.throwIfAborted()
     const account = this.account(provider, id)
     if (account.kind !== 'host') return super.resolveModel(provider, id)
-    const current = this.generation
-    const live = signal ? AbortSignal.any([signal, this.owner]) : this.owner
-    live.throwIfAborted()
+    const generation = this.hostSignal
+    const live = AbortSignal.any(signal ? [signal, this.owner, generation] : [this.owner, generation])
     let info
     try {
       info = await waitWithSignal(this.llm.resolveModelInfo(HOST_PROVIDER, id, live), live)
     } catch {
-      live.throwIfAborted()
+      signal?.throwIfAborted()
+      this.owner.throwIfAborted()
       throw routeError()
     }
-    if (current !== this.generation || account !== this.store.active) throw routeError()
+    if (generation.aborted || account !== this.store.active) throw routeError()
+    live.throwIfAborted()
     if (!compatible(modelsFrom([{ ...info, id }])[0])) throw routeError()
     return { ...info, provider }
   }
 
   override async prepareCall(provider: string, id: string, signal?: AbortSignal) {
     const account = this.account(provider, id)
-    const generation = this.generation
+    const generation = this.hostSignal
     const model = await this.resolveModel(provider, id, signal)
     return {
       model,
       stream: (options: GenerateOptions) => {
         if (this.store.active !== account || provider !== options.provider || id !== options.model) throw routeError()
-        return this.dispatch(options, account, generation)
+        // Dispatch is lazy. A caller may reuse its options before the first pull.
+        return this.dispatch({ ...options }, account, generation)
       },
     }
   }
 
   override stream(options: GenerateOptions) {
     const account = this.account(options.provider, options.model)
-    return this.dispatch(options, account, this.generation)
+    return this.dispatch({ ...options }, account, this.hostSignal)
   }
 
-  private async *dispatch(options: GenerateOptions, account: Account, generation: number): AsyncGenerator<any> {
+  private async *dispatch(options: GenerateOptions, account: Account, generation: AbortSignal): AsyncGenerator<any> {
     const signal = options.signal ? AbortSignal.any([options.signal, this.owner]) : this.owner
     let hasOutput = false
+    let preparingHost = account.kind === 'host'
     try {
       signal.throwIfAborted()
       if (account.kind === 'host') {
-        if (generation !== this.generation || !hasHost(this.llm)) throw routeError()
-        const live = await waitWithSignal(this.llm.listModels(HOST_PROVIDER), signal)
-        if (generation !== this.generation || !live.some(m => m.id === options.model)) throw routeError()
+        if (generation.aborted || !hasHost(this.llm)) throw routeError()
+        // Invalidate pending lookups on provider reload, not streams already dispatched.
+        const live = await waitWithSignal(this.llm.listModels(HOST_PROVIDER), AbortSignal.any([signal, generation]))
+        if (generation.aborted || !live.some(m => m.id === options.model)) throw routeError()
       }
       signal.throwIfAborted()
       if (this.store.active !== account) throw routeError()
+      preparingHost = false
       const events = account.kind === 'host'
         ? cancellableEvents(this.llm.stream({ ...options, provider: HOST_PROVIDER, signal }), signal)
         : super.stream(options)
       if (account.kind === 'host') this.onRequest?.(account.id)
       for await (const chunk of events) {
+        if (account.kind === 'host') signal.throwIfAborted()
         if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') hasOutput = true
         if (chunk.type === 'finish' && !signal.aborted) {
           if (chunk.reason.kind === 'error') this.report(account, chunk.reason.failure, hasOutput ? 'partial' : 'before_output')
@@ -219,8 +238,11 @@ export class OfficeAceAdapter extends GatewayAdapter {
           }
         }
         yield chunk
+        if (chunk.type === 'finish') return
       }
+      if (account.kind === 'host') throw new InputError('果办对话流未返回完成信号')
     } catch (error) {
+      if (preparingHost && generation.aborted && !signal.aborted) throw routeError()
       if (!signal.aborted) this.report(account, error, hasOutput ? 'partial'
         : account.kind === 'native' && error instanceof InputError ? 'credentials' : 'before_output')
       if (account.kind !== 'host' || signal.aborted) throw error
@@ -230,18 +252,26 @@ export class OfficeAceAdapter extends GatewayAdapter {
 }
 
 /** Test exactly the selected account. No pool, fallback or automatic retry. */
-export async function testOfficeModel(llm: Host, account: Account, model: Model, signal: AbortSignal, auth: OfficeAuthorization) {
+export async function testOfficeModel(llm: Host, account: Account, model: Model, signal: AbortSignal, auth: OfficeAuthorization, store: OfficeAceStore) {
   const { id } = model
+  const maxTokens = Math.min(model.maxOutput ?? 128, 128)
+  const checkAccount = () => {
+    signal.throwIfAborted()
+    if (store.active !== account) throw new StateConflictError('果办账号或模型已变化，请重新测试')
+  }
+  checkAccount()
   const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'Reply with OK.' }] }]
   let hasText = false
   let complete = false
   if (account.kind === 'host') {
     if (!hasHost(llm)) throw unavailable()
     if (!(await waitWithSignal(llm.listModels(HOST_PROVIDER), signal)).some(model => model.id === id)) throw routeError()
-    signal.throwIfAborted()
-    const events: AsyncIterable<StreamChunk> = llm.stream({ provider: HOST_PROVIDER, model: id, messages, signal, maxTokens: 128 })
+    checkAccount()
+    const events: AsyncIterable<StreamChunk> = llm.stream({ provider: HOST_PROVIDER, model: id, messages, signal, maxTokens })
     for await (const chunk of cancellableEvents(events, signal)) {
       if (chunk.type === 'text-delta' && chunk.text.trim()) hasText = true
+      if (chunk.type === 'block-end' && chunk.block.type === 'text' && chunk.block.text.trim()) hasText = true
+      if (chunk.type === 'tool-call-delta' || chunk.type === 'block-end' && chunk.block.type === 'tool-call') break
       if (chunk.type === 'finish') {
         complete = chunk.reason.kind === 'stop' || chunk.reason.kind === 'max-tokens'
         break
@@ -249,11 +279,13 @@ export async function testOfficeModel(llm: Host, account: Account, model: Model,
     }
   } else {
     const client = account.kind === 'native' ? (await auth.access(account, signal)).client : new OfficeAceClient(account)
+    checkAccount()
     for await (const event of client.streamChat({
-      model: id, messages: [{ role: 'user', content: 'Reply with OK.' }], maxTokens: Math.min(model.maxOutput ?? 128, 128),
+      model: id, messages: [{ role: 'user', content: 'Reply with OK.' }], maxTokens,
       reasoningEffort: model.defaultStrength, signal,
     })) {
       if (event.text?.trim()) hasText = true
+      if (event.toolCalls?.length || event.finish && !['stop', 'length', 'max-tokens', 'max_tokens'].includes(event.finish)) break
       if (event.done) complete = true
     }
   }

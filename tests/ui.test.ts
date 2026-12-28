@@ -40,6 +40,7 @@ function harness(surface = 'settings', rootProps = {}, host: {
 } = {}) {
   const postResponses = new Map<string, unknown>()
   const confirmations: string[] = []
+  const backgroundCredits: (Write & { signal?: AbortSignal })[] = []
   const controls = { confirmAnswer: true, now: Date.now(), popupBlocked: false, hostProtocol: 'http:', hostName: 'localhost' }
   const browserOpens: Array<{ url: string; target?: string; features?: string }> = []
   const externalUrls: string[] = []
@@ -137,8 +138,11 @@ function harness(surface = 'settings', rootProps = {}, host: {
       const path = url.replace('/plugins/dsh-codearts-dock', '')
       if (options.method === 'POST') {
         const body = JSON.parse(options.body ?? '{}')
-        writes.push({ path, body })
-        posted.push({ path, options })
+        if (path === '/officeace/credits' && body.background === true) backgroundCredits.push({ path, body, signal: options.signal })
+        else {
+          writes.push({ path, body })
+          posted.push({ path, options })
+        }
         const reply = postResponses.get(path)
         const result = await (typeof reply === 'function' ? reply(body) : reply ?? { ok: true, enabled: 1 })
         if (result instanceof Response) return result
@@ -264,7 +268,7 @@ function harness(surface = 'settings', rootProps = {}, host: {
     for (const listener of windowListeners.get('storage') ?? []) listener({ key, storageArea: host.localStorage })
   }
   const focus = () => { for (const listener of windowListeners.get('focus') ?? []) listener({}) }
-  return { render, mountComposer, dispatchStorage, focus, findAll, one, text, settle, fail, pending, writes, posted, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
+  return { render, mountComposer, dispatchStorage, focus, findAll, one, text, settle, fail, pending, writes, posted, backgroundCredits, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
 }
 
 async function flushSettings(instance, responses) {
@@ -418,7 +422,6 @@ test('OfficeAce and CodeArts share activity filters, diagnostic readings, recove
   await code.settle('/status', status)
   await office.settle('/officeace/status', officeSignedIn)
   assert.equal(office.writes.length, 0)
-  assert.match(office.text(office.panel()), /当前账号积分待查询/)
   office.postResponses.set('/officeace/credits', { ok: true, credits: 12 })
   await office.click('刷新积分')
   assert.doesNotMatch(office.text(office.panel()), /当前账号积分待查询/)
@@ -561,13 +564,25 @@ test('OfficeAce activity remains accessible without a status snapshot and diagno
   app.unmount()
 })
 
-test('OfficeAce and CodeArts use the same first-run account card, primary sign-in action and account-switching help', async () => {
+test('OfficeAce and CodeArts share first-run sign-in and secret controls with provider-specific fields', async () => {
   const app = openOfficeSettings()
   await app.settle('/officeace/status', officeEmpty)
   const entry = () => app.one(node => node.props.id === 'dcad-add-account', app.panel())
   const layout = () => app.findAll(node => typeof node.type === 'string', entry())
     .map(node => [node.type, node.props.className, node.props.role, node.props['aria-pressed'], node.props['aria-describedby']])
   const browser = () => app.one(node => node.props.className === 'dcad-auth-pending', entry())
+  const checkSecret = async (method: string, label: string) => {
+    await app.click(method)
+    assert.equal(app.button(method).props['aria-pressed'], true)
+    assert.equal(app.input(label).props.type, 'password')
+    assert.equal(app.button('显示').props['aria-controls'], app.input(label).props.id)
+    await app.click('显示')
+    assert.equal(app.input(label).props.type, 'text')
+    assert.equal(app.button('隐藏').props['aria-pressed'], true)
+    await app.click('浏览器授权')
+    await app.click(method)
+    assert.equal(app.input(label).props.type, 'password', 'reopening the credential method masks the secret again')
+  }
   assert.equal(entry().props.open, true)
   assert.match(app.text(browser()), /单独授权果办.*非官方插件.*打开浏览器授权.*添加其他账号.*打开华为云登录页/)
   const signIn = app.one(node => node.type === 'a', browser())
@@ -575,41 +590,63 @@ test('OfficeAce and CodeArts use the same first-run account card, primary sign-i
   assert.equal(signIn.props.rel, 'noopener noreferrer')
   assert.equal(app.button('打开浏览器授权').props['aria-describedby'], 'dcad-auth-switch-hint')
   const office = layout()
+  await checkSecret('添加兼容网关', 'API Key')
+  assert.equal(app.findAll(node => node.type === 'input' && node.props['aria-label'] === 'Access Key ID', entry()).length, 0)
   await app.click('码道 CodeArts')
   await flushSettings(app, { '/status': { ok: true }, '/accounts': { ok: true, accounts: [] },
     '/account': { ok: false }, '/models': { source: 'gateway', models: [] } })
   assert.equal(entry().props.open, true)
   assert.deepEqual(layout(), office)
   assert.equal(app.one(node => node.type === 'a', browser()).props.href, signIn.props.href)
+  await checkSecret('AK / SK', 'Secret Access Key')
+  assert.ok(app.input('Access Key ID'))
+  assert.equal(app.findAll(node => node.type === 'input' && node.props['aria-label'] === 'API Key', entry()).length, 0)
   assert.equal(app.writes.length, 0)
   app.unmount()
 })
 
-test('OfficeAce shares the account pool, five-column rows, toolbar and collapsible sign-in controls with CodeArts', async () => {
+test('OfficeAce native accounts omit extra guidance while preserving the shared account layout and actions', async () => {
   const app = openOfficeSettings()
   await app.settle('/officeace/status', { ...officeSignedIn, accounts: [officeGateway, officeNative] })
-  const pool = app.one(node => node.props.className === 'dcad-pool', app.panel())
-  assert.deepEqual(pool.props.children.filter(Boolean).map(node => node.props.id ?? node.props.className), [
-    'dcad-pool-card-head', 'dcad-pool-routing-hint', 'dcad-pool-modebar', 'dcad-credit-alerts', 'dcad-pool-toolbar', 'dcad-pool-table',
+  const pool = () => app.one(node => node.props.className === 'dcad-pool', app.panel())
+  const poolSections = () => pool().props.children.filter(Boolean).map(node => node.props.id ?? node.props.className)
+  const tabs = () => app.findAll(node => node.props.role === 'tab').map(node =>
+    [app.text(node), node.props['aria-selected'], node.props.tabIndex])
+  const officeTabs = tabs()
+  assert.deepEqual(poolSections(), [
+    'dcad-pool-card-head', 'dcad-credit-alerts', 'dcad-pool-toolbar', 'dcad-pool-table',
   ])
-  assert.match(app.text(pool), /新请求首选 果办 A.*仅当前账号/)
-  assert.doesNotMatch(app.text(pool), /每天自动签到|北京时间 09:00/)
-  const toolbar = app.one(node => node.props.className === 'dcad-pool-toolbar', pool)
-  assert.deepEqual(app.findAll(node => node.type === 'button', toolbar).map(node => app.text(node)), ['查询积分', '手动签到', '测试连接'])
-  const rows = app.findAll(node => node.props.className?.startsWith('dcad-pool-row'), pool)
-  assert.deepEqual(rows.map(row => row.props.key), [officeNative.id, officeGateway.id])
-  assert.deepEqual(rows[0].props.children.filter(Boolean).map(node => node.props.className), [
+  assert.doesNotMatch(app.text(pool()), /新请求首选|切换规则|所有对话共享首选账号|积分与签到|操作范围|仅当前账号/)
+  const gatewaySwitch = app.one(node => node.props.role === 'switch' && node.props['aria-label'] === '账号池自动切换', pool())
+  assert.match(gatewaySwitch.props.title, /仅适用于兼容网关账号/)
+  assert.equal(gatewaySwitch.props['aria-describedby'], undefined)
+  const checkinSwitch = () => app.findAll(node => node.props.role === 'switch' && node.props['aria-label'] === '每天自动签到', pool())
+  assert.equal(checkinSwitch().length, 0)
+  const toolbar = () => app.one(node => node.props.className === 'dcad-pool-toolbar', pool())
+  const toolbarButtons = () => app.findAll(node => node.type === 'button', toolbar()).map(node => app.text(node))
+  assert.deepEqual(toolbarButtons(), ['手动签到', '测试连接'])
+  const rows = () => app.findAll(node => node.props.className?.startsWith('dcad-pool-row'), pool())
+  const rowColumns = () => rows().map(row => row.props.children.filter(Boolean).map(node => node.props.className.split(' ')[0]))
+  const columns = rowColumns()
+  assert.deepEqual(rows().map(row => row.props.key), [officeNative.id, officeGateway.id])
+  assert.deepEqual(columns[0], [
     'dcad-pool-col-account', 'dcad-pool-probe', 'dcad-pool-credits-row', 'dcad-pool-probe-cell', 'dcad-pool-col-actions',
   ])
   const actions = row => app.one(node => node.props.className === 'dcad-pool-col-actions', row)
-  assert.deepEqual(rows.map(row => app.findAll(node => node.type === 'button', actions(row)).map(node => app.text(node))), [
-    ['重新授权', '切换', '移除'], ['编辑账号', '切换', '移除'],
+  assert.deepEqual(rows().map(row => app.findAll(node => node.type === 'button', actions(row)).map(node => app.text(node))), [
+    ['切换', '移除'], ['编辑账号', '切换', '移除'],
   ])
-  assert.deepEqual(rows.map(row => app.one(node => node.type === 'button' && app.text(node) === '切换', row).props.disabled), [true, false])
+  const switchDisabled = () => rows().map(row => app.one(node => node.type === 'button' && app.text(node) === '切换', row).props.disabled)
+  assert.deepEqual(switchDisabled(), [true, false])
   const add = () => app.one(node => node.props.id === 'dcad-add-account', app.panel())
-  assert.equal(add().props.open, false)
-  await app.click('添加账号')
-  assert.equal(add().props.open, true)
+  const toggleAccountEntry = async () => {
+    assert.equal(add().props.open, false)
+    assert.equal(app.button('添加账号').props['aria-controls'], add().props.id)
+    await app.click('添加账号')
+    assert.equal(add().props.open, true)
+    assert.equal(app.button('添加账号').props['aria-expanded'], true)
+  }
+  await toggleAccountEntry()
   assert.equal(app.button('浏览器授权').props['aria-pressed'], true)
   await app.click('添加兼容网关')
   assert.equal(app.button('添加兼容网关').props['aria-pressed'], true)
@@ -617,6 +654,30 @@ test('OfficeAce shares the account pool, five-column rows, toolbar and collapsib
   assert.equal(app.findAll(node => node.type === 'form' && node.props.className === 'dcad-form', app.panel()).length, 0)
   await app.click('添加账号')
   assert.equal(add().props.open, false)
+
+  await app.click('码道 CodeArts')
+  await flushSettings(app, {
+    '/status': { ok: true, settings: { dailyCheckinEnabled: false } },
+    '/models': { ...initialModels, models: initialModels.models.slice(0, 1) },
+    '/account': { ok: true, source: 'file', accountId: 'primary', credit: { remain: 12 } },
+    '/accounts': { ok: true, activeId: 'primary', accounts: [
+      { id: 'primary', label: '主账号', active: true },
+      { id: 'backup', label: '备用账号', active: false },
+    ] },
+  })
+  assert.deepEqual(tabs(), officeTabs)
+  assert.equal(app.panel().props.id, app.tab('account').props['aria-controls'])
+  assert.deepEqual(poolSections(), [
+    'dcad-pool-card-head', 'dcad-pool-routing-hint', 'dcad-pool-modebar', 'dcad-credit-alerts', 'dcad-pool-toolbar', 'dcad-pool-table',
+  ])
+  assert.deepEqual(rowColumns(), columns)
+  assert.deepEqual(switchDisabled(), [true, false])
+  assert.equal(checkinSwitch().length, 1)
+  assert.equal(checkinSwitch()[0].props['aria-checked'], false)
+  assert.deepEqual(toolbarButtons(), ['检查全部账号', '一键签到', '测试连接'])
+  await toggleAccountEntry()
+  assert.equal(app.button('浏览器授权').props['aria-pressed'], true)
+  assert.equal(app.button('AK / SK').props['aria-pressed'], false)
   assert.equal(app.writes.length, 0)
   app.unmount()
 })
@@ -649,7 +710,8 @@ test('OfficeAce keeps switching progress, failure and confirmation on the select
   await app.settle('/officeace/status', status)
   const row = account => app.one(node => node.props.key === account.id && node.props.className?.startsWith('dcad-pool-row'), app.panel())
   const toggle = account => app.one(node => node.type === 'button' && app.text(node) === '切换', row(account))
-  assert.match(app.text(app.panel()), /新请求首选 果办 A.*全局最近请求 · 果办 B/)
+  assert.match(app.text(app.panel()), /全局最近请求 · 果办 B/)
+  assert.doesNotMatch(app.text(app.panel()), /新请求首选|切换规则/)
   assert.equal(toggle(officeHost).props.disabled, true)
   assert.equal(app.button('断开连接').props.disabled, false)
   const path = '/officeace/accounts/activate'
@@ -660,7 +722,7 @@ test('OfficeAce keeps switching progress, failure and confirmation on the select
   assert.equal(toggle(second).props['aria-busy'], true)
   assert.match(app.text(row(second)), /正在切换/)
   assert.doesNotMatch(app.text(row(officeNative)), /正在切换/)
-  assert.equal(app.button('查询积分').props.disabled, true)
+  assert.equal(app.button('手动签到').props.disabled, true)
   finish!({ ok: false, error: '账号不可用' })
   await switching
   app.render()
@@ -674,7 +736,7 @@ test('OfficeAce keeps switching progress, failure and confirmation on the select
   assert.equal(toggle(second).props.disabled, true)
   assert.equal(toggle(officeNative).props.disabled, false)
   assert.doesNotMatch(app.text(row(officeNative)), /已切换到|账号不可用/)
-  assert.deepEqual(app.writes, Array(2).fill({ path, body: { id: second.id } }))
+  assert.deepEqual(app.writes, Array(2).fill({ path, body: { id: second.id, updatedAt: second.updatedAt } }))
   app.unmount()
 })
 
@@ -683,7 +745,8 @@ test('OfficeAce shows low-credit alerts only for checked balances and keeps its 
   const app = openOfficeSettings({ localStorage: {
     getItem: key => settings.get(key) ?? null, setItem: (key, value) => settings.set(key, value),
   } })
-  await app.settle('/officeace/status', officeSignedIn)
+  await app.settle('/officeace/status', { ...officeSignedIn, refreshIntervalMs: 120000 })
+  await new Promise(setImmediate)
   const alerts = () => app.one(node => node.props.className === 'dcad-credit-alerts', app.panel())
   assert.equal(app.input('提醒阈值（积分）').props.value, '0')
   app.field('提醒阈值（积分）', '50')
@@ -694,15 +757,22 @@ test('OfficeAce shows low-credit alerts only for checked balances and keeps its 
   assert.doesNotMatch(app.text(alerts()), /账号余额偏低/)
   assert.deepEqual(app.writes, [])
   app.postResponses.set('/officeace/credits', { ok: true, credits: 41 })
-  await app.click('查询积分')
+  const poll = app.intervalDelays.findIndex((delay, i) => delay === 120000 && !app.clearedIntervals.includes(i + 1))
+  assert.notEqual(poll, -1)
+  app.intervals[poll]()
+  await new Promise(setImmediate)
+  app.render()
   assert.match(app.text(alerts()), /1 个账号余额偏低/)
   app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 23 })
   app.go('models')
   await app.click('测试模型')
+  app.postResponses.set('/officeace/credits', { ok: false, error: 'PRIVATE' })
   app.go('account')
+  await new Promise(setImmediate)
+  app.render()
   assert.doesNotMatch(app.text(alerts()), /账号余额偏低/)
-  assert.doesNotMatch(app.text(app.panel()), /当前账号剩余 41 积分/)
-  assert.equal(app.text(app.one(node => node.props.className === 'dcad-account-credits', app.panel())), '待查询')
+  assert.doesNotMatch(app.text(app.panel()), /PRIVATE/)
+  assert.match(app.text(app.panel()), /41上次结果/)
   app.unmount()
 })
 
@@ -722,9 +792,11 @@ test('OfficeAce native and gateway accounts share the name dialog, keep the draf
     assert.equal(app.input('账号名称').props.value, ' 新名称 ')
     app.postResponses.set(path, { ...status, accounts: [{ ...status.accounts[0], label: '新名称' }] })
     await app.submit()
-    assert.deepEqual(latest(app.writes), { path, body: { id: status.activeId, label: '新名称' } })
+    assert.deepEqual(latest(app.writes), { path, body: {
+      id: status.activeId, updatedAt: status.accounts[0].updatedAt, previousLabel: status.accounts[0].label, label: '新名称',
+    } })
     assert.equal(app.findAll(node => node.type === 'dialog').length, 0)
-    assert.match(app.text(app.panel()), /新请求首选 新名称.*账号名称已更新/)
+    assert.equal(app.text(app.one(node => node.props.className === 'dcad-pool-account-name', app.panel())), '新名称')
     assert.equal(app.text(app.one(node => node.props.className === 'dcad-pool-feedback', app.panel())), '账号名称已更新')
     app.unmount()
   }
@@ -762,7 +834,7 @@ test('OfficeAce links only an available Harness provider and disconnects without
   app.controls.confirmAnswer = true
   app.postResponses.set('/officeace/accounts/remove', { ...officeEmpty, hostAvailable: true })
   await app.click('断开连接')
-  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: host.id } })
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: host.id, updatedAt: host.updatedAt } })
   assert.equal(app.button('连接 Harness 已授权的果办').props.disabled, false)
   app.unmount()
 })
@@ -836,20 +908,21 @@ test('OfficeAce login always uses Dock and refuses unknown sign-in or nested aut
   app.unmount()
 })
 
-test('OfficeAce reauthorization, cancellation, timeout and removal affect only the requested native account', async () => {
+test('OfficeAce starts authorization through Add an account and supports cancellation, timeout and removal', async () => {
   const app = openOfficeSettings()
   app.controls.popupBlocked = true
   await app.settle('/officeace/status', officeSignedIn)
   app.postResponses.set('/officeace/auth/start', officeLogin)
-  await app.click('重新授权')
-  assert.deepEqual(latest(app.writes), { path: '/officeace/auth/start', body: { id: officeNative.id } })
+  await app.click('添加账号')
+  await app.click('打开浏览器授权')
+  assert.deepEqual(latest(app.writes), { path: '/officeace/auth/start', body: {} })
   assert.match(app.text(app.render()), /浏览器未自动打开.*重新打开授权页/)
   await app.click('取消授权')
   assert.deepEqual(latest(app.writes), { path: '/officeace/auth/cancel', body: { sessionId: officeLogin.sessionId } })
   assert.match(app.text(app.render()), /已取消本次授权/)
   assert.doesNotMatch(app.text(app.render()), /重新打开授权页/)
   const cancelledPoll = latest(app.intervals)
-  await app.click('重新授权')
+  await app.click('打开浏览器授权')
   await cancelledPoll()
   assert.equal(latest(app.writes).path, '/officeace/auth/start')
   app.controls.now += 600001
@@ -859,7 +932,7 @@ test('OfficeAce reauthorization, cancellation, timeout and removal affect only t
   app.postResponses.set('/officeace/accounts/remove', officeEmpty)
   await app.click('移除')
   assert.match(latest(app.confirmations), /「果办 A」.*删除本机保存的果办授权信息/)
-  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: officeNative.id } })
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: officeNative.id, updatedAt: officeNative.updatedAt } })
   app.unmount()
 })
 
@@ -910,6 +983,7 @@ test('OfficeAce reports only known login errors across JSON and HTTP failure res
   const app = openOfficeSettings()
   app.controls.hostProtocol = 'dsh-app:'
   await app.settle('/officeace/status', officeSignedIn)
+  await app.click('添加账号')
   for (const [code, expected] of [
     ['no_subscription', /尚未获得果办模型权限/],
     ['different_account', /与原果办账号不一致/],
@@ -921,12 +995,12 @@ test('OfficeAce reports only known login errors across JSON and HTTP failure res
     const result = { ok: false, code, error: 'PRIVATE ' + officeLogin.loginUrl }
     app.postResponses.set('/officeace/auth/start', officeLogin)
     app.postResponses.set('/officeace/auth/poll', Response.json(result, { status: code === 'different_account' ? 409 : 400 }))
-    await app.click('重新授权')
+    await app.click('打开浏览器授权')
     await latest(app.intervals)()
     assert.match(app.text(app.render()), expected)
     assert.doesNotMatch(app.text(app.render()), /PRIVATE|重新打开授权页/)
     app.postResponses.set('/officeace/auth/start', result)
-    await app.click('重新授权')
+    await app.click('打开浏览器授权')
     assert.match(app.text(app.render()), expected)
     assert.doesNotMatch(app.text(app.render()), /PRIVATE|重新打开授权页/)
   }
@@ -935,37 +1009,127 @@ test('OfficeAce reports only known login errors across JSON and HTTP failure res
 
 test('OfficeAce native credits and check-in target only the current account, even with a linked provider', async () => {
   const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
-  await app.settle('/officeace/status', { ...officeSignedIn, hostAvailable: true, accounts: [officeNative, officeHost] })
+  const second = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, hostAvailable: true, accounts: [officeNative, second, officeHost] }
+  app.controls.now = Date.parse('2026-01-02T15:59:59Z')
   app.postResponses.set('/officeace/credits', { ok: true, credits: 10.25, account: 'PRIVATE' })
-  await app.click('查询积分')
-  assert.deepEqual(latest(app.writes), { path: '/officeace/credits', body: { id: officeNative.id } })
-  assert.match(app.text(app.render()), /当前账号剩余 10.25 积分/)
+  await app.settle('/officeace/status', status)
+  await new Promise(setImmediate)
+  app.render()
+  assert.deepEqual(latest(app.backgroundCredits).body, { id: officeNative.id, background: true })
   const balances = () => app.findAll(node => node.props.className === 'dcad-account-credits', app.panel()).map(node => app.text(node))
-  assert.deepEqual(balances(), ['10.25', '—'])
-  assert.doesNotMatch(app.text(app.render()), /PRIVATE|Harness 果办积分/)
+  const badges = () => app.findAll(node => node.props.className?.startsWith('dcad-checkin-badge'), app.panel()).map(node => app.text(node))
+  assert.deepEqual(balances(), ['10.25', '—', '—'])
+  assert.deepEqual(badges(), ['未签到', '未签到'])
+  assert.doesNotMatch(app.text(app.render()), /PRIVATE|Harness 果办积分|查询积分|未读取/)
+  assert.equal(app.findAll(node => node.type === 'button' && app.text(node) === '重新授权', app.panel()).length, 0)
   app.controls.confirmAnswer = false
   await app.click('手动签到')
   assert.match(latest(app.confirmations), /当前果办账号「果办 A」/)
-  assert.equal(app.writes.length, 1)
+  assert.equal(app.writes.length, 0)
   app.controls.confirmAnswer = true
-  app.postResponses.set('/officeace/claim', { ok: true, already: false, claimed: 16 })
-  app.controls.now = Date.parse('2026-01-02T15:59:59Z')
+  app.postResponses.set('/officeace/claim', { ok: true, already: false, claimed: 16, claimedAt: app.controls.now })
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 26.25 })
   await app.click('手动签到')
+  await new Promise(setImmediate)
+  app.render()
   assert.deepEqual(latest(app.writes), { path: '/officeace/claim', body: { id: officeNative.id } })
-  assert.match(app.text(app.render()), /签到成功，已领取 16 积分/)
-  assert.deepEqual(balances(), ['待查询', '—'])
-  assert.equal(app.findAll(node => node.props.className === 'dcad-checkin-badge dcad-checkin-done', app.panel()).length, 1)
+  assert.match(app.text(app.panel()), /签到成功，已领取 16 积分/)
+  assert.deepEqual(balances(), ['26.25', '—', '—'])
+  assert.deepEqual(badges(), ['✓已签到', '未签到'])
+  assert.equal(app.button('已签到').props.disabled, true)
+  const refresh = app.click('刷新')
+  await app.settle('/officeace/status', { ...status, accounts: [{ ...officeNative, claimedAt: app.controls.now }, second, officeHost] })
+  await refresh
+  assert.deepEqual(badges(), ['✓已签到', '未签到'])
   app.controls.now += 1000
   app.render()
-  assert.equal(app.findAll(node => node.props.className === 'dcad-checkin-badge dcad-checkin-done', app.panel()).length, 0)
-  assert.equal(app.writes.length, 2)
+  assert.deepEqual(badges(), ['未签到', '未签到'])
   app.postResponses.set('/officeace/claim', { ok: true, already: true, claimed: 0 })
   await app.click('手动签到')
-  assert.match(app.text(app.render()), /今日已签到/)
-  app.postResponses.set('/officeace/credits', { ok: true, credits: 'PRIVATE' })
-  await app.click('查询积分')
-  assert.match(app.text(app.render()), /未能获取果办积分结果/)
+  assert.match(app.text(app.render()), /暂无可领取的奖励/)
+  assert.deepEqual(badges(), ['未签到', '未签到'])
   assert.doesNotMatch(app.text(app.render()), /PRIVATE/)
+  assert.equal(app.writes.length, 2)
+  app.unmount()
+})
+
+test('OfficeAce discards an old account balance response after switching accounts', async () => {
+  const app = openOfficeSettings()
+  const second = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, accounts: [officeNative, second] }
+  let finishOld: (body: any) => void
+  app.postResponses.set('/officeace/credits', ({ id }) => id === officeNative.id
+    ? new Promise(resolve => { finishOld = resolve })
+    : { ok: true, credits: 27 })
+  await app.settle('/officeace/status', status)
+  const firstRead = latest(app.backgroundCredits)
+  assert.equal(firstRead.body.id, officeNative.id)
+  app.postResponses.set('/officeace/accounts/activate', { ...status, activeId: second.id })
+  const row = app.one(node => node.props.key === second.id && node.props.className?.startsWith('dcad-pool-row'), app.panel())
+  await app.one(node => node.type === 'button' && app.text(node) === '切换', row).props.onClick()
+  app.render()
+  await new Promise(setImmediate)
+  assert.equal(firstRead.signal?.aborted, true)
+  assert.equal(latest(app.backgroundCredits).body.id, second.id)
+  finishOld!({ ok: true, credits: 12 })
+  await new Promise(setImmediate)
+  app.render()
+  const balances = app.findAll(node => node.props.className === 'dcad-account-credits', app.panel())
+  assert.deepEqual(balances.map(app.text), ['27', '—'])
+  app.unmount()
+})
+
+test('OfficeAce refreshes the active account on a balance conflict from another window', async () => {
+  const app = openOfficeSettings()
+  const second = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, accounts: [officeNative, second] }
+  app.postResponses.set('/officeace/credits', Response.json({ ok: false }, { status: 409 }))
+  await app.settle('/officeace/status', status)
+  await new Promise(setImmediate)
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 45, claimedAt: app.controls.now })
+  await app.settle('/officeace/status', { ...status, activeId: second.id })
+  await new Promise(setImmediate)
+  app.render()
+  assert.deepEqual(app.backgroundCredits.map(item => item.body.id), [officeNative.id, second.id])
+  assert.equal(app.button('已签到').props.disabled, true)
+  assert.deepEqual(app.findAll(node => node.props.className === 'dcad-account-credits', app.panel()).map(app.text), ['45', '—'])
+  app.unmount()
+})
+
+test('OfficeAce ignores a delayed background conflict reload after a foreground rename', async () => {
+  const app = openOfficeSettings()
+  app.postResponses.set('/officeace/credits', Response.json({ ok: false }, { status: 409 }))
+  await app.settle('/officeace/status', officeSignedIn)
+  await new Promise(setImmediate)
+  assert.equal(latest(app.pending).path, '/officeace/status')
+  await app.click('修改名称')
+  app.field('账号名称', '新名称')
+  app.postResponses.set('/officeace/accounts/rename', { ...officeSignedIn, accounts: [{ ...officeNative, label: '新名称' }] })
+  await app.submit()
+  await app.settle('/officeace/status', officeSignedIn)
+  assert.equal(app.text(app.one(node => node.props.className === 'dcad-pool-account-name')), '新名称')
+  app.unmount()
+})
+
+test('OfficeAce waits for the account view to resume before checking a late reward balance', async () => {
+  const app = openOfficeSettings()
+  let finish: (body: any) => void
+  app.postResponses.set('/officeace/claim', new Promise(resolve => { finish = resolve }))
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 50 })
+  await app.settle('/officeace/status', officeSignedIn)
+  await new Promise(setImmediate)
+  const claim = app.click('手动签到')
+  app.go('models')
+  finish!({ ok: true, already: false, claimed: 10 })
+  await claim
+  assert.equal(app.backgroundCredits.length, 1)
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 60 })
+  app.go('account')
+  await new Promise(setImmediate)
+  app.render()
+  assert.equal(app.backgroundCredits.length, 2)
+  assert.equal(app.text(app.one(node => node.props.className === 'dcad-account-credits')), '60')
   app.unmount()
 })
 
@@ -990,7 +1154,8 @@ test('OfficeAce credit summary counts only valid readings and never exposes upst
   const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
   await app.settle('/officeace/status', officeLinked)
   const read = async accounts => {
-    const pending = app.click('查询积分')
+    const pending = app.click('刷新')
+    await app.settle('/officeace/status', officeLinked)
     const { path, options } = latest(app.pending)
     assert.equal(path, '/api/officeace/credits')
     assert.equal(options.method, 'GET')
@@ -1080,12 +1245,31 @@ test('OfficeAce gateway saves require a fresh key, never repopulate the saved ke
   assert.equal(app.input('API Key').props.value, 'replacement')
   await app.submit()
   assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/save', body: {
-    id: officeGateway.id, label: 'A', baseUrl: officeGateway.baseUrl, apiKey: 'replacement',
+    id: officeGateway.id, updatedAt: officeGateway.updatedAt, previousLabel: 'A', label: 'A', baseUrl: officeGateway.baseUrl, apiKey: 'replacement',
   } })
   app.postResponses.set('/officeace/accounts/remove', officeEmpty)
   await app.click('移除')
   assert.match(latest(app.confirmations), /「A」.*API Key/)
-  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: officeGateway.id } })
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/remove', body: { id: officeGateway.id, updatedAt: officeGateway.updatedAt } })
+  app.unmount()
+})
+
+test('OfficeAce closes a stale gateway editor and reloads without replaying the write', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeReady)
+  await app.click('编辑账号')
+  app.field('API Key', 'replacement')
+  app.postResponses.set('/officeace/accounts/save', Response.json({ ok: false }, { status: 409 }))
+  const save = app.submit()
+  await new Promise(setImmediate)
+  await app.settle('/officeace/status', { ...officeReady, accounts: [{ ...officeGateway, updatedAt: 2, label: '新网关' }] })
+  await save
+  assert.match(app.text(app.panel()), /请核对后再操作/)
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'API Key').length, 0)
+  assert.equal(app.writes.length, 1)
+  await app.click('编辑账号')
+  assert.equal(app.input('账号名称').props.value, '新网关')
+  assert.equal(app.input('API Key').props.value, '')
   app.unmount()
 })
 
@@ -1167,6 +1351,31 @@ test('OfficeAce previews and retries batch tests with unsaved capabilities and s
   app.unmount()
 })
 
+test('OfficeAce tests an unsaved reset to the default context with other overrides intact', async () => {
+  const app = openOfficeSettings()
+  const overrides = { context: 262144, defaultStrength: 'max' }
+  await app.settle('/officeace/status', {
+    ...officeSignedIn, models: [{ ...officeReasoner, ...overrides, overrides }],
+  })
+  app.go('models')
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
+  assert.equal(context().props.value, 262144)
+  context().props.onChange({ target: { value: '' } })
+  app.render()
+  assert.equal(context().props.value, '')
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+
+  app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 50 })
+  await app.click('测试模型')
+  assert.deepEqual(app.writes, [{
+    path: '/officeace/models/test',
+    body: { id: officeNative.id, updatedAt: officeNative.updatedAt, modelId: officeModel.id,
+      overrides: { context: null, defaultStrength: 'max' } },
+  }])
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+  app.unmount()
+})
+
 test('OfficeAce linked accounts share the model panel but leave capability controls to the upstream provider', async () => {
   const app = openOfficeSettings()
   await app.settle('/officeace/status', { ...officeLinked, models: [officeReasoner] })
@@ -1178,6 +1387,44 @@ test('OfficeAce linked accounts share the model panel but leave capability contr
   assert.equal(settings.length, 4)
   assert.ok(settings.every(node => node.props.disabled))
   assert.match(app.text(app.panel()), /模型参数由原 Harness 提供方管理/)
+  app.unmount()
+})
+
+test('OfficeAce saves an empty model selection and can restore the full catalog', async () => {
+  const app = openOfficeSettings()
+  const initial = { ...officeReady, enabledIds: [officeModel.id], selectionIsDefault: true }
+  await app.settle('/officeace/status', initial)
+  app.go('models')
+  app.input(officeModel.name).props.onChange({ target: { checked: false } })
+  app.render()
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+  assert.equal(app.button('测试启用模型').props.disabled, true)
+  assert.doesNotMatch(app.text(app.panel()), /至少启用一个模型/)
+
+  const account = { ...officeGateway, updatedAt: 2 }
+  app.postResponses.set('/officeace/models/select', {
+    ...initial, accounts: [account], enabledIds: [], selectionIsDefault: false,
+    models: [{ ...officeModel, enabled: false }],
+  })
+  await app.click('保存模型配置')
+  assert.deepEqual(latest(app.writes), {
+    path: '/officeace/models/select',
+    body: { id: officeGateway.id, updatedAt: officeGateway.updatedAt, enabledIds: [], overrides: {} },
+  })
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+  assert.equal(app.input(officeModel.name).props.checked, false)
+
+  app.input(officeModel.name).props.onChange({ target: { checked: true } })
+  app.render()
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+  app.postResponses.set('/officeace/models/select', { ...initial, accounts: [{ ...account, updatedAt: 3 }] })
+  await app.click('保存模型配置')
+  assert.deepEqual(latest(app.writes), {
+    path: '/officeace/models/select',
+    body: { id: account.id, updatedAt: account.updatedAt, enabledIds: null, overrides: {} },
+  })
+  assert.equal(app.input(officeModel.name).props.checked, true)
+  assert.equal(app.button('保存模型配置').props.disabled, true)
   app.unmount()
 })
 
@@ -1199,7 +1446,7 @@ test('OfficeAce switches accounts and keeps model tests, filters and selection s
   app.postResponses.set('/officeace/accounts/activate', second)
   await app.one(node => node.type === 'button' && app.text(node) === '切换' && !node.props.disabled, app.panel()).props.onClick()
   app.render()
-  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/activate', body: { id: other.id } })
+  assert.deepEqual(latest(app.writes), { path: '/officeace/accounts/activate', body: { id: other.id, updatedAt: other.updatedAt } })
   app.go('models')
   assert.equal(app.text(app.tab('models')), '模型3')
   assert.equal(app.input('Short').props.disabled, true)
@@ -1217,7 +1464,7 @@ test('OfficeAce switches accounts and keeps model tests, filters and selection s
   assert.equal(app.input('Coder').props.checked, true)
   app.postResponses.set('/officeace/models/test', { ...selected, elapsedMs: 400 })
   await app.click('测试模型')
-  assert.deepEqual(latest(app.writes), { path: '/officeace/models/test', body: { id: other.id, updatedAt: other.updatedAt, modelId: 'coder' } })
+  assert.deepEqual(latest(app.writes), { path: '/officeace/models/test', body: { id: other.id, updatedAt: other.updatedAt, modelId: 'coder', overrides: {} } })
   assert.match(app.text(app.render()), /可用（0.40s）/)
   app.postResponses.set('/officeace/models/test', { ok: false, error: '该账号无权使用此模型' })
   await app.click('测试模型')
@@ -1324,6 +1571,60 @@ test('OfficeAce reload shows catalog changes, keeps valid edits and only sorts b
   await app.click('保存模型配置')
   assert.deepEqual(latest(app.writes), { path: '/officeace/models/select',
     body: { id: officeNative.id, updatedAt: 2, enabledIds: ['reasoner'], overrides: { reasoner: { context: 262144 } } } })
+  app.unmount()
+})
+
+test('OfficeAce follows new defaults for reverted controls while preserving unrelated drafts', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', { ...officeSignedIn, models: [officeReasoner] })
+  app.go('models')
+  const control = (label: string) => app.one(node => node.props['aria-label'] === label + ' — Reasoner', app.panel())
+  control('上下文长度').props.onChange({ target: { value: '262144' } })
+  for (const value of ['max', 'high']) {
+    control('默认推理强度').props.onChange({ target: { value } })
+    app.render()
+  }
+  const updated = { ...officeSignedIn, accounts: [{ ...officeNative, updatedAt: 2 }],
+    models: [{ ...officeReasoner, defaultStrength: 'max', declaredDefaultStrength: 'max' }] }
+  app.postResponses.set('/officeace/refresh', updated)
+  await app.click('重读模型目录')
+  assert.equal(control('默认推理强度').props.value, 'max')
+  assert.equal(control('上下文长度').props.value, 262144)
+  app.postResponses.set('/officeace/models/select', updated)
+  await app.click('保存模型配置')
+  assert.deepEqual(latest(app.writes).body.overrides, { reasoner: { context: 262144 } })
+  app.unmount()
+})
+
+test('OfficeAce keeps the original draft when the refreshed snapshot is incomplete', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', { ...officeSignedIn, models: [officeReasoner] })
+  app.go('models')
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
+  context().props.onChange({ target: { value: '262144' } })
+  app.render()
+  for (const invalid of [{ accounts: [] }, { models: [null] }, { enabledIds: {} }, { models: [officeModel, officeModel] }]) {
+    app.postResponses.set('/officeace/refresh', { ...officeSignedIn, ...invalid })
+    await app.click('重读模型目录')
+    assert.match(app.text(app.panel()), /无效响应/)
+    assert.equal(context().props.value, 262144)
+    assert.equal(app.button('保存模型配置').props.disabled, false)
+  }
+  app.unmount()
+})
+
+test('OfficeAce stops a conflicting batch and keeps the warning across an account switch', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', { ...officeSignedIn, models: [officeReasoner, { ...officeModel, id: 'other' }] })
+  app.go('models')
+  app.postResponses.set('/officeace/models/test', Response.json({ ok: false }, { status: 409 }))
+  await app.click('测试启用模型')
+  const batch = app.click('开始测试')
+  await new Promise(setImmediate)
+  await app.settle('/officeace/status', officeReady)
+  await batch
+  assert.match(app.text(app.panel()), /测试账号 · A.*测试已停止/)
+  assert.equal(app.writes.length, 1)
   app.unmount()
 })
 
@@ -2927,7 +3228,8 @@ test('low-credit alerts are opt-in, local and skip stale or unknown balances', a
   const disabled = harness()
   await flushSettings(disabled, responses)
   change('10', disabled)
-  assert.match(disabled.text(alerts(disabled)), /1 个账号余额偏低.*只在当前窗口有效/)
+  assert.match(disabled.text(alerts(disabled)), /只在当前窗口有效/)
+  assert.match(disabled.text(alerts(disabled)), /1 个账号余额偏低/)
 })
 
 test('activity loads on demand, filters, retries without losing history, and confirms clearing', async () => {

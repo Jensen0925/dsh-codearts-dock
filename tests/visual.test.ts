@@ -277,7 +277,7 @@ check('account rows expose manual switch buttons', () => {
 
 check('automatic check-in uses a compact settings bar with expandable details', () => {
   has('.dcad-pool-modebar{display:flex;flex-wrap:wrap;align-items:center;', 'the compact settings block can wrap on narrow screens')
-  has('.dcad-pool-modebar details[open]{flex:1 1 100%}', 'expanded guidance uses the available width')
+  has('.dcad-pool-modebar details[open]{flex:1 1 100%;order:1}', 'expanded guidance uses the available width below the controls')
   has('width:38px;height:22px', 'reference switch geometry')
   has('top:3px;left:3px;width:16px;height:16px', 'reference thumb geometry')
   has('.dcad-switch-on::after{transform:translateX(16px);', 'thumb travel matches the compact track')
@@ -304,14 +304,14 @@ check('a model row carries its own selection and capability switches', () => {
   // The row is where a user decides what this provider may send, so the controls
   // live on the row: selection checkbox, image, and "can disable thinking".
   assert.ok(source.includes('dcad-model-check'), 'per-row selection checkbox')
-  assert.ok(source.includes("setOverride(model.id, { images:"), 'per-row image switch')
-  assert.ok(source.includes("setOverride(model.id, { allowOff:"), 'per-row thinking switch')
+  assert.match(source, /onChange:\s*\(event\)\s*=>\s*setOverride\(model, \{ images: event\.target\.checked \}\)/, 'per-row image switch')
+  assert.match(source, /onChange:\s*\(event\)\s*=>\s*setOverride\(model, \{ allowOff: event\.target\.checked \}\)/, 'per-row thinking switch')
   assert.ok(source.includes('dcad-model-off'), 'an unticked model recedes but stays visible')
 })
 
-check('an unticked model leaves the picker, a reset restores everything', () => {
-  // `null` is "offer everything" and is NOT the same as an empty array, which
-  // would empty the picker with no way back.
+check('an unticked CodeArts model leaves the picker, a reset restores everything', () => {
+  // `null` restores the full CodeArts catalog. Its save route requires at
+  // least one compatible selection when the list is set explicitly.
   const host = readSource('../src/index.js')
   assert.ok(host.includes("route('/models/select'"), 'a save route exists')
   const features = readSource('../src/features.js')
@@ -474,7 +474,7 @@ check('the default thinking level is chosen, not captioned', () => {
   // is a decision the user makes per model, and the picker cannot express a
   // per-model default on its own.
   assert.ok(source.includes("className: 'dcad-effort-select'"), 'a select, not a label')
-  assert.ok(source.includes("setOverride(model.id, { defaultStrength:"), 'it writes the override')
+  assert.match(source, /onChange:\s*\(event\)\s*=>\s*setOverride\(model, \{ defaultStrength: event\.target\.value \}\)/, 'it writes the override')
   assert.ok(source.includes('dcad-effort'), 'and carries the inline effort styling')
 })
 

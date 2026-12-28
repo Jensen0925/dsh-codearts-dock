@@ -38,7 +38,7 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
     bundle: true, write: false, format: 'iife', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'silent',
   })
-  const preferences = { dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] }
+  const preferences = { dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [], refreshIntervalMs: 300000 }
   let activeId = 'demo-personal'
   let undo = null, undoSequence = 0
   const routing = () => ({
@@ -59,7 +59,40 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
   ].map(model => ({ ...model, maxOutput: 32768, declaredImages: model.supportsImages, defaults: { context: model.context }, overrides: {} }))
   const accountRows = () => accounts.map(account => ({ ...account, active: account.id === activeId }))
   const modelData = () => ({ ok: true, source: 'gateway', refreshedAt: demoNow, enabledIds, models })
+
+  // Match the catalog size while keeping the two providers' demo state independent.
+  const officeModels = models.map(({ promo, ...model }) => ({ ...model, compatible: true, enabled: enabledIds.includes(model.id) }))
+  const officeAccounts: { id: string; label: string; credits: number; claimedAt?: number }[] = [
+    { id: 'office-personal', label: '个人账号', credits: 8250, claimedAt: demoNow - 600000 },
+    { id: 'office-backup', label: '开发备用', credits: 4200 },
+  ]
+  let officeActive = officeAccounts[0]
+  const officeStatus = () => ({
+    ok: true, activeId: officeActive.id, autoSwitch: false, hostAvailable: false, models: officeModels,
+    refreshIntervalMs: preferences.refreshIntervalMs,
+    accounts: officeAccounts.map(({ id, label, claimedAt }) => ({ id, label, kind: 'native', baseUrl: '', updatedAt: demoNow, modelCount: officeModels.length, claimedAt })),
+    lastRequest: { source: 'native', accountId: officeAccounts[0].id, at: demoNow - 120000 },
+  })
   const routes = {
+    'GET /officeace/status': officeStatus,
+    'GET /officeace/activities': () => ({ ok: true, limit: 200, records: [] }),
+    'POST /officeace/accounts/activate': body => {
+      const account = officeAccounts.find(row => row.id === body.id)
+      if (!account) return { ok: false, error: 'Unknown demo account' }
+      officeActive = account
+      return officeStatus()
+    },
+    'POST /officeace/credits': ({ id }) => id === officeActive.id
+      ? { ok: true, credits: officeActive.credits, claimedAt: officeActive.claimedAt } : { ok: false, error: 'Unknown demo account' },
+    'POST /officeace/claim': ({ id }) => {
+      if (id !== officeActive.id) return { ok: false, error: 'Unknown demo account' }
+      if (officeActive.claimedAt) return { ok: true, already: true, claimed: 0, claimedAt: officeActive.claimedAt }
+      officeActive.claimedAt = demoNow
+      officeActive.credits += 20
+      return { ok: true, already: false, claimed: 20, claimedAt: officeActive.claimedAt }
+    },
+    'POST /officeace/test': () => ({ ok: true, id: officeActive.id, updatedAt: demoNow, modelCount: officeModels.length, compatibleCount: officeModels.length }),
+    'POST /officeace/refresh': officeStatus,
     'GET /status': () => ({ ok: true, settings: preferences, credential: { configured: true, source: 'local', savedAk: true, savedSk: true }, catalog: { source: 'gateway', models: models.length, refreshedAt: demoNow }, registration: { configSchema: true } }),
     'GET /models': modelData,
     'GET /account': () => ({ ok: true, accountId: activeId, source: 'local', ...accountRows().find(account => account.active) }),

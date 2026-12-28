@@ -731,6 +731,7 @@ export function apply(ctx, config = {}) {
       const issue = officeActivity.read().find(row => row.status !== 'success')
       return {
         ...office.status(),
+        refreshIntervalMs: settings.refreshIntervalMs,
         lastFailure: issue && {
           action: issue.action, at: issue.at, reason: issue.details.reason, phase: issue.details.phase,
         },

@@ -106,6 +106,8 @@ window.__ModuleLoader__.load({
             'request.tooLarge': ['响应过大，请缩小操作范围', 'Response is too large. Please reduce the operation scope.'],
             'request.invalidResponse': ['服务返回了无效响应', 'The server returned an invalid response.'],
             'pool.autoSwitch': ['自动切换', 'Automatic switching'],
+            'pool.rewards': ['积分与签到', 'Credits and check-in'],
+            'pool.scopeInfo': ['操作范围', 'Scope'],
             'pool.autoSwitchLabel': ['账号池自动切换', 'Automatic account switching'],
             'pool.memberCount': ['已入池 {selected} / {total}', '{selected} / {total} in pool'],
             'pool.member': ['将{name}加入自动切换账号池', 'Include {name} in the automatic account pool'],
@@ -147,6 +149,10 @@ window.__ModuleLoader__.load({
             'auth.keys': ['AK / SK', 'AK / SK'],
             'auth.browser': ['浏览器授权', 'Browser authorization'],
             'auth.hint': ['在华为云官方页面登录并授权，返回后会验证连接并自动添加账号。', 'Sign in and authorize on the official Huawei Cloud page. The connection is verified before the account is added.'],
+            'auth.safety': [
+                '驿站是非官方插件。请仅登录本人有权使用的账号，授权信息将以明文保存在宿主本机。',
+                'Dock is an unofficial plugin. Only sign in with an account you are authorized to use. Authorization data is saved in plain text on this host.',
+            ],
             'auth.open': ['打开浏览器授权', 'Authorize in browser'],
             'auth.openSignIn': ['打开华为云登录页', 'Open Huawei Cloud sign-in page'],
             'auth.switchAccountHint': ['授权会沿用浏览器中已登录的华为云账号。如需添加其他账号，请打开华为云登录页，在华为云页面手动退出当前账号并登录其他账号，再返回插件重新授权。', 'Authorization uses the Huawei Cloud account already signed in to your browser. To add another account, open the Huawei Cloud sign-in page, manually sign out on the Huawei Cloud website and sign in to another account, then return to the plugin and authorize again.'],
@@ -376,20 +382,14 @@ window.__ModuleLoader__.load({
             'office.custom': ['自备网关', 'Custom gateway'],
             'office.start': ['连接华为云果办', 'Connect to Huawei Cloud OfficeAce'],
             'office.choose': ['回到对话，从模型选择器的「果办 OfficeAce」分组选择模型。', 'Return to chat and choose a model under OfficeAce.'],
-            'office.nativeRewards': ['积分与签到', 'Credits and check-in'],
-            'office.scopeInfo': ['操作范围', 'Scope'],
-            'office.nativeScope': ['仅当前账号 · 手动领取', 'Current account only · Manual check-in'],
-            'office.nativeHint': ['请切换到要操作的账号，再查询积分或手动签到。', 'Switch to the account you want to check before reading credits or claiming rewards.'],
             'office.hostScope': ['原提供方管理的全部账号', 'All accounts at the original provider'],
             'office.gatewayScope': ['计费与额度由网关管理', 'The gateway manages billing and quotas'],
-            'office.balancePending': ['待查询', 'Not checked'],
             'office.catalogAvailable': ['已加载目录', 'Catalog loaded'],
             'office.hostMissing': ['提供方不可用', 'Provider unavailable'],
             'office.link': ['连接 Harness 已授权的果办', 'Connect OfficeAce from Harness'],
             'office.linked': ['已连接 Harness 中的果办', 'Connected to OfficeAce in Harness'],
             'office.managed': ['授权、积分、签到和账号切换由原提供方管理。', 'The original provider manages authorization, credits, check-ins and account switching.'],
             'office.providerTools': ['Harness 果办积分', 'OfficeAce credits in Harness'],
-            'office.reauthorize': ['重新授权', 'Reauthorize'],
             'office.native': ['华为云账号 · 浏览器授权', 'Huawei Cloud account · Browser authorization'],
             'office.authorized': ['果办授权成功，模型目录已更新。', 'OfficeAce authorized. Model catalog updated.'],
             'office.authRefreshFailed': ['果办授权成功，账号列表刷新失败。请点击「刷新」。', 'OfficeAce authorized. Click Refresh to reload the account list.'],
@@ -398,20 +398,17 @@ window.__ModuleLoader__.load({
             'office.unsupportedGateway': ['驿站暂不支持该账号的果办模型网关，未保存本次授权。', 'Dock does not yet support the OfficeAce gateway for this account. This authorization was not saved.'],
             'office.removeNative': ['移除果办账号「{name}」并删除本机保存的果办授权信息？', 'Remove OfficeAce account “{name}” and delete its locally saved authorization data?'],
             'office.sameAccount': [
-                '在华为云官方页面登录并单独授权果办，返回后会自动添加账号并加载模型。可使用与码道相同的华为云账号。',
-                'Sign in on the official Huawei Cloud page and authorize OfficeAce separately to add the account and load its models. You can use the same account as CodeArts.',
-            ],
-            'office.authSafety': [
-                '驿站是非官方插件。请仅登录本人有权使用的果办账号，授权信息将以明文保存在宿主本机。',
-                'Dock is an unofficial plugin. Only sign in with an OfficeAce account you are authorized to use. Authorization data is saved in plain text on this host.',
+                '可用码道的华为云账号单独授权果办，返回后会自动添加账号并加载模型。',
+                'You can use the same Huawei Cloud account as CodeArts. Authorize OfficeAce separately to add the account and load its models.',
             ],
             'office.providerHint': ['以下操作由 Harness 中的果办提供方执行，仅适用于该提供方管理的账号。', 'These actions apply only to accounts managed by the OfficeAce provider in Harness.'],
-            'office.readCredits': ['查询积分', 'Check credits'],
+            'office.currentRewards': ['仅操作当前果办账号', 'Applies to the current OfficeAce account only'],
             'office.claim': ['手动签到', 'Check in'],
             'office.claimCurrent': ['为当前果办账号「{name}」领取今日奖励？', 'Claim today’s reward for the current OfficeAce account “{name}”?'],
-            'office.balance': ['当前账号剩余 {amount} 积分。', 'This account has {amount} credits remaining.'],
+            'office.checkedIn': ['已签到', 'Checked in'],
+            'office.notCheckedIn': ['未签到', 'Not checked in'],
             'office.claimed': ['签到成功，已领取 {amount} 积分。', 'Checked in and claimed {amount} credits.'],
-            'office.already': ['今日已签到或暂无可领取的奖励。', 'Already checked in today or no reward available.'],
+            'office.already': ['暂无可领取的奖励。', 'No reward available.'],
             'office.creditsFailed': ['未能获取果办积分结果，请检查当前账号的授权和活动状态。', 'Could not verify OfficeAce credits. Check account authorization and reward availability.'],
             'office.claimConfirm': [
                 '为 Harness 果办提供方的全部账号（包括已停用账号）领取今日奖励？',
@@ -430,7 +427,7 @@ window.__ModuleLoader__.load({
             'office.unlink': ['断开连接', 'Disconnect'],
             'office.unlinkConfirm': ['断开与 Harness 果办提供方的连接？原提供方的账号和授权会保留。', 'Disconnect OfficeAce in Harness? Accounts and authorization stay with the original provider.'],
             'office.unlinked': ['已断开连接，原提供方的账号和授权仍保留。', 'Disconnected. The original accounts and authorization are unchanged.'],
-            'office.connect': ['连接果办模型网关', 'Connect an OfficeAce gateway'],
+            'office.connect': ['网关使用说明', 'Gateway requirements'],
             'office.requirements': [
                 '使用已获授权的 OpenAI 兼容网关。模型权限和计费由网关决定，果办客户端积分未必适用。',
                 'Use an authorized OpenAI-compatible gateway. The gateway determines model access and billing. OfficeAce app credits may not apply.',
@@ -542,6 +539,10 @@ window.__ModuleLoader__.load({
             'account.refreshing': ['刷新中…', 'Refreshing…'],
             'account.refresh': ['刷新目录与积分', 'Refresh catalog and credit'],
             'account.needBoth': ['Access Key ID 和 Secret Access Key 都要填。', 'Both fields are required.'],
+            'account.keySafety': [
+                '请仅填写本人有权使用的访问密钥。密钥将以明文保存在宿主本机。',
+                'Use only access keys you are authorized to use. Keys are saved in plain text on this host.',
+            ],
             'account.whereToGet': ['怎么拿到 AK/SK', 'Where to get an AK/SK'],
             'account.whereToGetBody': [
                 '华为云控制台 → 右上角账号名 → 我的凭证 → 访问密钥 → 新增访问密钥。下载的 credentials.csv 里 Access Key Id 和 Secret Access Key 对应上面两栏（Secret 只在创建时显示一次）。不需要填 STS。',
@@ -1088,14 +1089,14 @@ window.__ModuleLoader__.load({
                 setSaved(amount);
                 setDraft(undefined);
             };
-            return h('div', { className: 'dcad-credit-alerts' }, external && known.length ? h('span', null, t('credit.externalBalance').replace('{source}', external).replace('{amount}', formatCredits(known[0].credit.remain))) : null, low.length ? h('span', { className: 'dcad-msg-warn', role: 'status', 'aria-live': 'polite' }, t('credit.lowCount').replace('{count}', String(low.length))) : null, expiring.length ? h('span', { className: 'dcad-msg-warn', title: t('pool.expiringHint') }, t('credit.expiringCount').replace('{count}', String(expiring.length)).replace('{amount}', formatCredits(total))) : null, threshold > 0 && !known.length ? h('span', { className: 'dcad-hint', role: 'status' }, t('credit.alertPaused')) : null, h('details', null, h('summary', null, threshold ? t('credit.alertOn').replace('{amount}', formatCredits(threshold)) : t('credit.alertOff')), h('form', { className: 'dcad-row', onSubmit: save, noValidate: true }, h('label', null, t('credit.alertLabel'), h('input', {
+            return h('div', { className: 'dcad-credit-alerts' }, h('details', null, h('summary', null, threshold ? t('credit.alertOn').replace('{amount}', formatCredits(threshold)) : t('credit.alertOff')), h('form', { className: 'dcad-row', onSubmit: save, noValidate: true }, h('label', null, t('credit.alertLabel'), h('input', {
                 className: 'dcad-input', type: 'number', step: '0.01', min: 0, value: draft ?? String(threshold),
                 'aria-label': t('credit.alertLabel'), 'aria-invalid': amount === null,
                 onChange: event => { setDraft(event.target.value); setSaved(undefined); },
             })), h('button', { type: 'submit', className: 'dcad-btn-xs', disabled: amount === null }, t('credit.alertSave'))), h('p', { className: 'dcad-hint' }, t('credit.alertHint')), amount === null ? h('span', { className: 'dcad-danger', role: 'alert' }, t('credit.alertInvalid'))
                 : amount !== threshold ? h('span', { className: 'dcad-hint', role: 'status' }, t('credit.alertDraft'))
                     : store.sessionOnly ? h('span', { role: 'status' }, t('credit.alertSession'))
-                        : saved === threshold ? h('span', { role: 'status' }, t(threshold ? 'credit.alertSaved' : 'credit.alertDisabled')) : null));
+                        : saved === threshold ? h('span', { role: 'status' }, t(threshold ? 'credit.alertSaved' : 'credit.alertDisabled')) : null), external && known.length ? h('span', null, t('credit.externalBalance').replace('{source}', external).replace('{amount}', formatCredits(known[0].credit.remain))) : null, low.length ? h('span', { className: 'dcad-msg-warn', role: 'status', 'aria-live': 'polite' }, t('credit.lowCount').replace('{count}', String(low.length))) : null, expiring.length ? h('span', { className: 'dcad-msg-warn', title: t('pool.expiringHint') }, t('credit.expiringCount').replace('{count}', String(expiring.length)).replace('{amount}', formatCredits(total))) : null, threshold > 0 && !known.length ? h('span', { className: 'dcad-hint', role: 'status' }, t('credit.alertPaused')) : null);
         }
         /**
          * Render a credit balance.
@@ -1196,11 +1197,14 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
 .dcad-pool-member{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#5686fe);cursor:pointer}
 .dcad-pool-member:disabled{cursor:default}
-.dcad-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px}
+.dcad-pool-auto-control{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 .dcad-pool-member-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
 .dcad-auth-methods{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dcad-auth-methods:lang(zh) .dcad-btn-xs[aria-pressed]{min-width:calc(6em + 22px)}
+.dcad-auth-methods .dcad-btn-xs,.dcad-account-tools-bar .dcad-btn{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .dcad-auth-methods .dcad-btn-xs[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#5686fe);color:var(--dsw-alias-brand-primary,#5686fe);background:var(--dcad-accent-bg)}
 .dcad-auth-pending{display:flex;flex-direction:column;gap:12px}
+.dcad-auth-copy{display:flex;flex-direction:column;gap:4px}
 .dcad-link{color:var(--dsw-alias-brand-primary,#5686fe);font-size:12px;line-height:18px;text-decoration:underline;overflow-wrap:anywhere}
 .dcad-auth-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dcad-model-batch{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -1217,12 +1221,18 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-pool-card-title{margin:0;font-size:15px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-pool-actions-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dcad-pool-modebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1,#202126)}
-.dcad-pool-modebar details[open]{flex:1 1 100%}
-.dcad-pool-modebar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:22px}
+.dcad-pool-modebar details[open]{flex:1 1 100%;order:1}
+.dcad-pool-modebar-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:22px;margin-inline-start:auto}
 .dcad-pool-modebar-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-pool-modebar-note{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 .dcad-pool-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dcad-pool-toolbar:lang(zh)>.dcad-btn-xs:first-child:not(:only-child){min-width:calc(6em + 22px)}
+.dcad-pool-toolbar:has(>button:nth-of-type(3)){display:grid;grid-template-columns:repeat(3,max-content);justify-content:start}
+.dcad-pool-toolbar>button{white-space:normal}
+.dcad-pool-toolbar:has(>button:nth-of-type(3))>button:nth-of-type(1){min-width:142px}
+.dcad-pool-toolbar:has(>button:nth-of-type(3))>button:nth-of-type(2){min-width:118px}
+.dcad-pool-toolbar:where(:lang(zh)):has(>button:nth-of-type(3))>button:nth-of-type(1){min-width:94px}
+.dcad-pool-toolbar:where(:lang(zh)):has(>button:nth-of-type(3))>button:nth-of-type(2){min-width:70px}
+.dcad-pool-toolbar>.dcad-hint{grid-column:1/-1}
 .dcad-credit-alerts{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;line-height:20px;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-credit-alerts details{min-width:0;max-width:100%}
 .dcad-credit-alerts summary{cursor:pointer}
@@ -1245,7 +1255,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-diagnostic-recovery .dcad-btn-xs{flex-shrink:0}
 .dcad-account-name-form .dcad-transfer-list{margin:0;overflow-wrap:anywhere}
 .dcad-add-tools .dcad-auth-methods{margin-block:10px 14px}
-.dcad-add-tools .dcad-form + details{margin-top:10px}
 .dcad-add-tools .dcad-auth-pending .dcad-hint,.dcad-start .dcad-hint{color:var(--dsw-alias-label-secondary,#c6c9d0)}
 .dcad-account-tools-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px dashed var(--dsw-alias-border-l2,#3a3d45);border-radius:12px;padding:6px 10px}
 .dcad-add-tools:not([open]){display:none}
@@ -1306,21 +1315,17 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-checkin-details>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
 .dcad-checkin-details-body{max-width:260px;font-size:11px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;margin-top:6px;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-pool-credits-row{
-  grid-area:credits;align-self:center;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 6px;
-  justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
+  grid-area:credits;align-self:center;
   display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;
   justify-content:flex-end;gap:2px 6px;min-width:0;
   justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
 }
 .dcad-pool-credit-label{font-size:12px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
-/* The chip gets its own line rather than sharing the amount's, so the figures
-   stay flush right. */
+/* Keep the amount flush right when the expiry notice needs its own line. */
 .dcad-pool-credits-row .dcad-tag-row{
-  /* Forced onto its own line: flex-wrap alone only wraps when the row is full,
-     and a short balance left the chip sitting beside it, which moved the number
-     off the header's edge. */
-  flex:0 0 100%;display:flex;justify-content:flex-end;margin-top:2px;
+  display:flex;justify-content:flex-end;max-width:100%;
 }
+.dcad-pool-credits-row .dcad-tag{white-space:normal;overflow-wrap:anywhere}
 /* A small state chip on the name line, and a filled pill for "current". */
 .dcad-pool-tag{
   flex:none;padding:1px 7px;border-radius:6px;
@@ -1486,7 +1491,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 }
 .dcad-tab-content{display:inline-flex;align-items:center;gap:10px}
 .dcad-tab-icon{display:block;width:18px;height:18px;flex:none;color:currentColor}
-.dcad-tab-count{font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}
+.dcad-tab-count{min-width:3ch;text-align:start;font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,#999);font-variant-numeric:tabular-nums}
 .dcad-picker-model-label{display:inline-flex;align-items:center;gap:4px;min-width:0}
 .dcad-picker-promo{display:inline-flex;align-items:center;flex:none;padding:0 6px;border:1px solid currentColor;border-radius:999px;font-size:10px;line-height:15px;white-space:nowrap}
 
@@ -1702,8 +1707,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-filter{appearance:none;font:inherit;border:0;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary,#c6c9d0);transition:background .15s,color .15s}
 .dcad-filter:hover:not([aria-pressed="true"]){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,#e6e6e6)}
 .dcad-filter[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#e6e6e6);color:var(--dsw-alias-bg-layer-1,#17181b)}
-.dcad-channels{align-self:flex-start;max-width:100%;flex-wrap:wrap;row-gap:4px}
-.dcad-channels .dcad-channel{padding:5px 14px;font-weight:500;flex:auto}
+.dcad-channels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-self:flex-start;max-width:100%}
+.dcad-channels .dcad-channel{padding:5px 14px;font-weight:500;overflow-wrap:anywhere}
 .dcad-filter:focus-visible,.dcad-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
 .dcad-sort{width:auto;min-width:min(110px,100%);max-width:100%;min-height:32px;font-family:inherit}
 .dcad-catalog-meta{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
@@ -1733,6 +1738,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-danger{color:var(--dsw-alias-state-error-primary,#ef4444)}
 .dcad-pool-row:first-child{border-radius:11px 11px 0 0}
 .dcad-pool-row:last-child{border-radius:0 0 11px 11px}
+.dcad-pool-row:only-child{border-radius:11px}
 .dcad-current-tag{display:inline-flex;font-size:11px;font-weight:500;color:var(--dsw-alias-brand-primary,#5686fe)}
 /* Activity and diagnostics share the same heading and actions. */
 .dcad-diagnostics,.dcad-activity{gap:12px;overflow-wrap:anywhere}
@@ -1779,6 +1785,17 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-summary-item p{overflow-wrap:anywhere}
 .dcad-section-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dcad-section-error .dcad-msg{flex:1;min-width:0}
+/* At desktop widths the balance can share the space above check-in and
+   actions. Reserve the same room for switching with or without a third action. */
+@container dcad-settings (min-width:520px){
+  .dcad-pool-row{
+    grid-template-columns:minmax(100px,1fr) minmax(84px,auto) minmax(180px,min-content);
+    grid-template-areas:"account account credits" "probe checkin actions";
+  }
+  .dcad-pool-row:lang(en){grid-template-columns:minmax(100px,1fr) minmax(84px,auto) minmax(238px,min-content)}
+  .dcad-pool-row .dcad-pool-probe-cell{justify-self:end}
+  .dcad-pool-credits-row .dcad-tag-row{order:-1}
+}
 @container dcad-settings (max-width:640px){
   .dcad-reading{
     grid-template-columns:16px minmax(0,1fr) auto;
@@ -1799,7 +1816,18 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
   }
 }
 
+@container dcad-settings (max-width:500px){
+  .dcad-tab{padding-inline:8px}
+  .dcad-tab-content{gap:6px}
+  .dcad-tab-icon{width:16px;height:16px}
+}
+@container dcad-settings (max-width:450px){
+  .dcad-tabs:lang(en){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dcad-tab:lang(en){white-space:normal;overflow-wrap:anywhere}
+}
 @container dcad-settings (max-width:420px){
+  .dcad-pool-toolbar:has(>button:nth-of-type(3)){grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch}
+  .dcad-pool-toolbar:has(>button:nth-of-type(3))>button:nth-of-type(n){min-width:0;overflow-wrap:anywhere;padding-inline:4px}
   .dcad-reading,.dcad-diag-history,.dcad-diagnostic-recovery,.dcad-diag-files details{padding-inline:12px}
   .dcad-reading{grid-template-areas:"icon title action" ". value value";column-gap:8px}
   .dcad-diag-actions{width:100%}
@@ -1815,16 +1843,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
   .dcad-diag-row{flex-direction:column;gap:4px;align-items:stretch}
   .dcad-diag-label{overflow-wrap:anywhere}
   .dcad-diag-value{text-align:start}
-  .dcad-tab{padding-inline:8px}
-  .dcad-tab-content{gap:6px}
-  .dcad-tab-icon{width:16px;height:16px}
   /* Let the action pair move together when check-in needs the full line. */
   .dcad-pool-row{display:flex;flex-wrap:wrap}
   .dcad-pool-col-account,.dcad-pool-probe,.dcad-pool-credits-row,.dcad-pool-feedback{flex-basis:100%}
   .dcad-pool-account-row{gap:4px 8px}
   .dcad-pool-account-name{white-space:normal;overflow-wrap:anywhere}
   .dcad-pool-credits-row{justify-content:flex-start;text-align:start;overflow-wrap:anywhere}
-  .dcad-pool-credits-row .dcad-tag-row{flex:0 1 auto;justify-content:flex-start;flex-wrap:wrap;margin-top:0}
+  .dcad-pool-credits-row .dcad-tag-row{justify-content:flex-start;flex-wrap:wrap}
   .dcad-pool-col-actions{margin-inline-start:auto;max-width:100%;flex-wrap:wrap}
   .dcad-pool-modebar-row{gap:6px}
   .dcad-model-name{white-space:normal;flex-wrap:wrap;overflow-wrap:anywhere}
@@ -1834,9 +1859,15 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 }
 @container dcad-settings (max-width:360px){
   .dcad-brand-main,.dcad-brand-actions{gap:8px}
+  .dcad-channels .dcad-channel{padding-inline:6px}
+  .dcad-auth-methods:lang(zh) .dcad-btn-xs[aria-pressed]{min-width:0;padding-inline:6px}
   .dcad-tab{padding-inline:5px;font-size:12px}
   .dcad-tab-content{gap:4px}
   .dcad-tab-icon{width:14px;height:14px}
+}
+@container dcad-settings (max-width:300px){
+  .dcad-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dcad-tab{white-space:normal;overflow-wrap:anywhere}
 }
 .dcad-credit-status{display:block;flex-basis:100%;font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#d49937)}
 .dcad-pop-notice{margin:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#d49937)}
@@ -2154,9 +2185,29 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         // Both providers use the same Huawei Cloud browser flow controls. Login
         // sessions and their cancellation remain owned by the respective provider.
         function BrowserAuthorization({ prefix = 'dcad-', hint, browserAuth, actionBusy, startBrowser, cancelBrowser }) {
-            return h('div', { className: 'dcad-auth-pending' }, h('p', { className: 'dcad-hint' }, hint), browserAuth.stage !== 'idle' ? h('p', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null, browserAuth.blocked && browserAuth.url ? h('p', { className: 'dcad-hint' }, t('auth.blocked')) : null, browserAuth.url ? h('a', { className: 'dcad-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null, ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
+            return h('div', { className: 'dcad-auth-pending' }, h('div', { className: 'dcad-auth-copy' }, h('p', { className: 'dcad-hint' }, hint), h('p', { className: 'dcad-hint' }, t('auth.safety'))), browserAuth.stage !== 'idle' ? h('p', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, browserAuth.error || t(`auth.${browserAuth.stage}`)) : null, browserAuth.blocked && browserAuth.url ? h('p', { className: 'dcad-hint' }, t('auth.blocked')) : null, browserAuth.url ? h('a', { className: 'dcad-link', href: browserAuth.url, target: '_blank', rel: 'noopener noreferrer' }, t('auth.reopen')) : null, ['opening', 'waiting_browser', 'exchanging'].includes(browserAuth.stage)
                 ? h('button', { type: 'button', className: 'dcad-btn', onClick: cancelBrowser }, t('auth.cancel'))
                 : h('div', { className: 'dcad-auth-actions' }, h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', disabled: actionBusy, 'aria-describedby': prefix + 'auth-switch-hint', onClick: startBrowser }, t('auth.open'))), h('details', { className: 'dcad-details dcad-auth-more', open: browserAuth.stage === 'waiting_browser' || undefined }, h('summary', null, t('start.other')), h('p', { id: prefix + 'auth-switch-hint', className: 'dcad-hint' }, t(browserAuth.stage === 'waiting_browser' ? 'auth.switchPendingHint' : 'auth.switchAccountHint')), h('a', { className: 'dcad-link', href: 'https://auth.huaweicloud.com/authui/login.html?locale=zh-cn&service=https%3A%2F%2Fwww.huaweicloud.com%2F#/login', target: '_blank', rel: 'noopener noreferrer' }, t('auth.openSignIn'))));
+        }
+        // The form owns the draft. Only the visibility toggle is local to this field.
+        function SecretField({ id, label, expanded = true, disabled, ...input }) {
+            const [showSecret, setShowSecret] = useState(false);
+            useEffect(() => {
+                if (disabled || !expanded)
+                    setShowSecret(false);
+            }, [disabled, expanded]);
+            const toggle = t(showSecret ? 'pool.hideSecret' : 'pool.showSecret');
+            return h('div', { className: 'dcad-form-field' }, h('label', { htmlFor: id }, label), h('span', { className: 'dcad-secret-field' }, h('input', {
+                ...input, id, className: 'dcad-input', type: showSecret ? 'text' : 'password',
+                'aria-label': label, disabled, spellCheck: false, autoCapitalize: 'none',
+            }), h('button', {
+                type: 'button', className: 'dcad-btn-xs', 'aria-controls': id,
+                'aria-pressed': showSecret, 'aria-label': toggle, disabled,
+                onClick: () => setShowSecret(current => !current),
+            }, toggle)));
+        }
+        function AccountCredentialForm({ title, safety, helpTitle, help, onSubmit, submitLabel, canSubmit, disabled, onCancel, children }) {
+            return h('form', { className: 'dcad-form', onSubmit, autoComplete: 'off' }, title ? h('h2', { className: 'dcad-start-title' }, title) : null, children, h('p', { className: 'dcad-hint' }, safety), h('div', { className: 'dcad-pool-actions-group' }, h('button', { type: 'submit', className: 'dcad-btn dcad-btn-primary', disabled: !canSubmit }, submitLabel), onCancel ? h('button', { type: 'button', className: 'dcad-btn', disabled, onClick: onCancel }, t('pool.cancel')) : null), h('details', { className: 'dcad-details' }, h('summary', null, helpTitle), h('p', { className: 'dcad-hint' }, help)));
         }
         function AccountTools({ onChanged, onResult, hasAccounts, updateTarget, onExport, exportBusy, disabled, external, onDismiss = null }) {
             const recovery = Boolean(onDismiss);
@@ -2346,7 +2397,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         flow.starting = false;
                 }
             };
-            const [showSecret, setShowSecret] = useState(false);
             const [ak, setAk] = useState('');
             const [sk, setSk] = useState('');
             const [busy, setBusy] = useState(null);
@@ -2378,7 +2428,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     if (result.ok) {
                         setAk('');
                         setSk('');
-                        setShowSecret(false);
                         setExpanded(false);
                         onResult({ kind: 'success', accountId: result.id, text: result.added ? t('pool.added') : t('pool.updated') });
                         creditsChanged();
@@ -2461,24 +2510,21 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 recoveryHeader: recovery ? h('div', { className: 'dcad-row' }, h('strong', null, updateTarget.label), h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy, onClick: onDismiss }, t('pool.cancel'))) : null,
             }, authMode === 'browser' ? h(BrowserAuthorization, {
                 prefix, hint: t(recovery ? 'diag.repairHint' : 'auth.hint'), browserAuth, actionBusy, startBrowser, cancelBrowser,
-            }) : null, authMode === 'keys' && updateTarget ? h('p', { className: 'dcad-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, authMode === 'keys' ? h('form', { className: 'dcad-form', onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
-                    void add(); } }, h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field', htmlFor: prefix + 'ak2' }, t('account.ak'), h('input', {
+            }) : null, authMode === 'keys' && updateTarget ? h('p', { className: 'dcad-hint' }, t('health.updateHint').replace('{name}', updateTarget.label)) : null, authMode === 'keys' ? h(AccountCredentialForm, {
+                safety: t('account.keySafety'), helpTitle: t('account.whereToGet'), help: t('account.whereToGetBody'),
+                submitLabel: t(busy === 'add' ? 'account.saving' : recovery ? 'health.update' : 'pool.add'),
+                canSubmit: !actionBusy && Boolean(ak.trim() && sk.trim()), disabled: actionBusy,
+                onSubmit: (event) => { event.preventDefault(); if (!actionBusy)
+                    void add(); },
+            }, h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field', htmlFor: prefix + 'ak2' }, t('account.ak'), h('input', {
                 ref: akInput, id: prefix + 'ak2', className: 'dcad-input', value: ak, autoComplete: 'off',
                 placeholder: t('account.placeholderAk'), disabled: actionBusy,
                 'aria-label': t('account.ak'), onChange: (event) => setAk(event.target.value),
-            })), h('label', { className: 'dcad-form-field', htmlFor: prefix + 'sk2' }, t('account.sk'), h('span', { className: 'dcad-secret-field' }, h('input', {
-                id: prefix + 'sk2', className: 'dcad-input', type: showSecret ? 'text' : 'password',
-                value: sk, autoComplete: 'off', placeholder: t('account.placeholderSk'),
-                disabled: actionBusy, 'aria-label': t('account.sk'),
-                onChange: (event) => setSk(event.target.value),
-            }), h('button', {
-                type: 'button', className: 'dcad-btn-xs', 'aria-controls': prefix + 'sk2',
-                'aria-pressed': showSecret, 'aria-label': t(showSecret ? 'pool.hideSecret' : 'pool.showSecret'), disabled: actionBusy,
-                onClick: () => setShowSecret((current) => !current),
-            }, t(showSecret ? 'pool.hideSecret' : 'pool.showSecret'))))), h('div', { className: 'dcad-pool-actions-group' }, h('button', {
-                type: 'submit', className: 'dcad-btn dcad-btn-primary',
-                disabled: actionBusy || !ak.trim() || !sk.trim(),
-            }, busy === 'add' ? t('account.saving') : t(recovery ? 'health.update' : 'pool.add')))) : null, authMode === 'keys' ? h('details', { className: 'dcad-details' }, h('summary', null, t('account.whereToGet')), h('p', { className: 'dcad-hint' }, t('account.whereToGetBody'))) : null), recovery ? null : h('input', {
+            })), h(SecretField, {
+                id: prefix + 'sk2', label: t('account.sk'), value: sk, autoComplete: 'off',
+                expanded, disabled: actionBusy, placeholder: t('account.placeholderSk'),
+                onChange: event => setSk(event.target.value),
+            }))) : null), recovery ? null : h('input', {
                 ref: fileInput, type: 'file', accept: 'application/json,.json,.csv,.txt',
                 className: 'dcad-file-input',
                 onChange: (event) => {
@@ -2573,6 +2619,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             // "there is nothing to say". Every "nothing" state says what it means.
             if (!checkin)
                 return t('pool.checkinUnknown');
+            if (checkin.office)
+                return t(checkin.claimedToday ? 'office.checkedIn' : 'office.notCheckedIn');
             // A failed read is a failure, not "no campaign": misreporting it as one
             // hides the reason and invites a pointless "nothing to sign" conclusion.
             const retry = checkinRetrySummary(checkin, now);
@@ -2605,6 +2653,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         function checkinCellState(checkin, now = Date.now()) {
             if (!checkin)
                 return 'unknown';
+            if (checkin.office)
+                return checkin.claimedToday ? 'done' : 'pending';
             if (checkin.reason)
                 return 'error';
             const retry = checkinRetrySummary(checkin, now);
@@ -2788,15 +2838,18 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const nameOf = id => accounts.find(row => row.id === id)?.label ?? t('pool.unknownAccount');
             const recent = lastRequest?.source === 'env' ? t('pool.environment') : lastRequest?.source === 'codearts' ? t('pool.localClient')
                 : lastRequest?.accountId ? nameOf(lastRequest.accountId) : '';
+            if (view.office && !saving && !recent)
+                return null;
             const headline = saving ? t('pool.autoSaving')
-                : view.environmentFallback ? t('pool.environmentFallback').replace('{account}', view.environmentFallback)
-                    : environment ? t('pool.autoEnvironment')
-                        : !accounts.length ? '' : !preferred ? t(view.memberCount ? 'pool.noReady' : 'pool.autoEmpty')
-                            : t('pool.preferred').replace('{account}', preferred.label) + (enabled ? ' · ' + view.backupLabel : '');
+                : view.office ? ''
+                    : view.environmentFallback ? t('pool.environmentFallback').replace('{account}', view.environmentFallback)
+                        : environment ? t('pool.autoEnvironment')
+                            : !accounts.length ? '' : !preferred ? t(view.memberCount ? 'pool.noReady' : 'pool.autoEmpty')
+                                : t('pool.preferred').replace('{account}', preferred.label) + (enabled ? ' · ' + view.backupLabel : '');
             const excluded = enabled && !environment && accounts.some(row => row.saved && row.needsJoin);
             return h('div', { id: compact ? undefined : 'dcad-pool-routing-hint', className: 'dcad-routing' }, headline ? h('p', { role: 'status', className: view.environmentFallback || (enabled && !environment && (!preferred || view.noBackup)) ? 'dcad-msg-warn' : undefined }, headline) : null, excluded ? h('p', null, t('pool.autoExcluded')) : null, recent ? h('p', { title: formatTime(lastRequest.at) }, t('pool.recent').replace('{account}', recent).replace('{time}', relativeTime(lastRequest.at, now))) : null, lastSwitch && ['selection', 'insufficient', 'rate_limited'].includes(lastSwitch.reason)
                 ? h('p', { title: formatTime(lastSwitch.at) }, t('pool.lastSwitch').replace('{from}', nameOf(lastSwitch.fromId)).replace('{to}', nameOf(lastSwitch.toId)).replace('{reason}', t('pool.reason.' + lastSwitch.reason)), ' · ', relativeTime(lastSwitch.at, now))
-                : null, !compact ? h('details', { className: 'dcad-details', id: 'dcad-pool-routing-description' }, h('summary', null, t('pool.info')), h('p', null, t('pool.rule')), view.office ? (view.gateways ? h('p', null, t('office.auto')) : null) : h(React.Fragment, null, h('p', null, t(enabled ? 'pool.autoOn' : 'pool.autoOff')), h('p', null, t('pool.autoWhat')))) : null);
+                : null, !compact && !view.office ? h('details', { className: 'dcad-details', id: 'dcad-pool-routing-description' }, h('summary', null, t('pool.info')), h('p', null, t('pool.rule')), h('p', null, t(enabled ? 'pool.autoOn' : 'pool.autoOff')), h('p', null, t('pool.autoWhat'))) : null);
         }
         async function requestSwitch(account, undoToken) {
             const body = undoToken ? { undoToken } : { id: account.id, ...(account.needsJoin ? { joinPool: true } : {}) };
@@ -2823,8 +2876,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             return h(React.Fragment, null, h(FeatureNotice, { notice }), notice.undoToken ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: busy,
                 onClick: () => onActivate(selected, notice.undoToken) }, t('pool.undo')) : null);
         }
-        function AccountModeBar({ control, label, note, summary, hint, hintId }) {
-            return h('div', { className: 'dcad-pool-modebar' }, h('div', { className: 'dcad-pool-modebar-row' }, control, h('b', { className: 'dcad-pool-modebar-label' }, label), note ? h('span', { className: 'dcad-pool-modebar-note', role: 'status' }, note) : null), hint ? h('details', { className: 'dcad-details' }, h('summary', null, summary), h('p', { id: hintId, className: 'dcad-pool-modebar-note' }, hint)) : null);
+        function AccountModeBar({ control, label = t('pool.rewards'), note, hint, hintId }) {
+            return h('div', { className: 'dcad-pool-modebar' }, h('b', { className: 'dcad-pool-modebar-label' }, label), hint ? h('details', { className: 'dcad-details' }, h('summary', null, t('pool.scopeInfo')), h('p', { id: hintId, className: 'dcad-pool-modebar-note' }, hint)) : null, h('div', { className: 'dcad-pool-modebar-row' }, h('span', { className: 'dcad-pool-modebar-note', role: 'status' }, note), control));
         }
         function AccountToolbar({ disabled, check, claim, connection, hint }) {
             return h('div', { className: 'dcad-pool-toolbar' }, ...[check, claim, connection].map(action => action ? h('button', {
@@ -2876,29 +2929,32 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 view, now, threshold, anyBusy, rowAction, rowNotice, onActivate, onRename, onRemove,
                 onUpdateCredentials, dailyCheckinEnabled, onRetryCheckin, membership, routingSaving,
                 autoSwitch: routingPreferences.enabled, toggleSwitch, routingDisabled: pool?.routing?.environmentOverride === true,
-            }, h(AccountModeBar, {
-                control: h('button', {
-                    type: 'button', className: `dcad-switch${dailyCheckinEnabled === true ? ' dcad-switch-on' : ''}`,
-                    role: 'switch', 'aria-checked': dailyCheckinEnabled === true, 'aria-busy': dailyCheckinSaving,
-                    'aria-describedby': 'dcad-daily-checkin-hint', disabled: anyBusy || busyId !== null,
-                    'aria-label': t('pool.dailyCheckin'), onClick: () => onDailyCheckinChange(dailyCheckinEnabled !== true),
-                }),
-                label: t('pool.dailyCheckin'), note: dailyCheckinSaving ? t('pool.dailyCheckinSaving') : null,
-                summary: t('start.checkin'), hint: t('pool.dailyCheckinHint'), hintId: 'dcad-daily-checkin-hint',
-            }), accounts.length > 0 ? h(CreditAlerts, { accounts, threshold }) : null, accounts.length > 0 ? h(AccountToolbar, {
-                disabled: anyBusy || busyId !== null, hint: checkinHint,
-                check: { label: busy === 'check-all' ? 'pool.checkAllLoading' : 'pool.checkAll', onClick: onCheckAll },
-                claim: {
-                    label: busy === 'checkin' ? 'pool.checkinClaiming' : allSigned ? 'pool.allSigned' : 'pool.checkinAll',
-                    title: anyClaimable ? t('pool.checkinAllHint') : checkinHint ?? t('pool.checkinNoneToday'),
-                    disabled: !anyClaimable, onClick: onCheckinAll,
+                creditStore: codeArtsThreshold,
+                mode: {
+                    control: h('button', {
+                        type: 'button', className: `dcad-switch${dailyCheckinEnabled === true ? ' dcad-switch-on' : ''}`,
+                        role: 'switch', 'aria-checked': dailyCheckinEnabled === true, 'aria-busy': dailyCheckinSaving,
+                        'aria-describedby': 'dcad-daily-checkin-hint', disabled: anyBusy || busyId !== null,
+                        'aria-label': t('pool.dailyCheckin'), title: t('start.checkin'), onClick: () => onDailyCheckinChange(dailyCheckinEnabled !== true),
+                    }),
+                    note: t(dailyCheckinSaving ? 'pool.dailyCheckinSaving' : 'pool.dailyCheckin'),
+                    hint: t('pool.dailyCheckinHint'), hintId: 'dcad-daily-checkin-hint',
                 },
-                connection: onTest ? { label: busy === 'test' ? 'account.testing' : 'account.test', onClick: onTest } : null,
-            }) : null);
+                toolbar: {
+                    hint: checkinHint,
+                    check: { label: busy === 'check-all' ? 'pool.checkAllLoading' : 'pool.checkAll', onClick: onCheckAll },
+                    claim: {
+                        label: busy === 'checkin' ? 'pool.checkinClaiming' : allSigned ? 'pool.allSigned' : 'pool.checkinAll',
+                        title: anyClaimable ? t('pool.checkinAllHint') : checkinHint ?? t('pool.checkinNoneToday'),
+                        disabled: !anyClaimable, onClick: onCheckinAll,
+                    },
+                    connection: onTest ? { label: busy === 'test' ? 'account.testing' : 'account.test', onClick: onTest } : null,
+                },
+            });
         }
         /** Both channels use the same account controls and table. The channel
          * supplies the actions it can perform and the state of each account. */
-        function AccountPool({ view, now, threshold, anyBusy, rowAction, rowNotice, onActivate, onRename, onRemove, onUpdateCredentials, dailyCheckinEnabled, onRetryCheckin, membership, routingSaving, autoSwitch, toggleSwitch, routingDisabled, children }) {
+        function AccountPool({ view, now, threshold, anyBusy, rowAction, rowNotice, onActivate, onRename, onRemove, onUpdateCredentials, dailyCheckinEnabled, onRetryCheckin, membership, routingSaving, autoSwitch, toggleSwitch, routingDisabled, mode, creditStore, toolbar }) {
             const [editingId, setEditingId] = useState(null);
             const { accounts } = view;
             const editingAccount = accounts.find(account => account.id === editingId);
@@ -2906,8 +2962,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const disabled = anyBusy || busyId !== null;
             return h('div', { className: 'dcad-pool' }, h('div', { className: 'dcad-pool-card-head' }, h('div', { className: 'dcad-pool-head' }, h('h2', { className: 'dcad-pool-card-title' }, t('pool.title')), membership ? h('span', { className: 'dcad-pool-member-count' }, t('pool.memberCount').replace('{selected}', String(membership.members.length)).replace('{total}', String(accounts.length))) : null), toggleSwitch ? h('div', { className: 'dcad-pool-auto-control' }, h('span', null, t('pool.autoSwitch')), h('button', { type: 'button', className: `dcad-switch${autoSwitch ? ' dcad-switch-on' : ''}`, role: 'switch',
                 'aria-label': t('pool.autoSwitchLabel'), 'aria-checked': autoSwitch, 'aria-busy': routingSaving,
-                'aria-describedby': 'dcad-pool-routing-description dcad-pool-routing-hint',
-                disabled: disabled || !accounts.length || routingDisabled === true, onClick: toggleSwitch })) : null), h(RoutingSummary, { view, now, saving: routingSaving }), children, accounts.length === 0
+                'aria-describedby': view.office ? undefined : 'dcad-pool-routing-description dcad-pool-routing-hint',
+                title: view.office ? t('office.auto') : undefined,
+                disabled: disabled || !accounts.length || routingDisabled === true, onClick: toggleSwitch })) : null), h(RoutingSummary, { view, now, saving: routingSaving }), mode ? h(AccountModeBar, mode) : null, creditStore && accounts.length ? h(CreditAlerts, { accounts, threshold, store: creditStore }) : null, accounts.length ? h(AccountToolbar, { ...toolbar, disabled }) : null, accounts.length === 0
                 ? h('p', { className: 'dcad-hint' }, t('pool.empty'))
                 : h('div', { className: 'dcad-pool-table' }, ...view.accounts.map((account) => {
                     const rowBusy = busyId === account.id;
@@ -2933,16 +2990,14 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     // name above is something the user chose. For an unnamed
                     // account `label` IS the masked AK, and printing it twice
                     // in one row just looks like a rendering bug.
-                    account.sourceLabel ? h('span', null, account.sourceLabel) : account.renameable
+                    account.sourceLabel ? h('span', { title: account.sourceTitle }, account.sourceLabel) : account.renameable
                         ? h('span', null, account.akMasked)
                         : account.accountName && account.accountName !== account.label
                             ? h('span', null, account.accountName)
-                            : null, account.error ? h('details', { className: 'dcad-details dcad-account-error' }, h('summary', null, t('health.details')), h('p', null, account.error)) : null), h('div', { className: 'dcad-pool-credits-row' }, h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')), h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : account.creditPlaceholder ?? '—'), isLowCredit(account, threshold) ? h('span', { className: 'dcad-tag dcad-tag-warn' }, t('credit.low')) : null, h(CreditStatus, { account, now }), account.credit?.plan ? h('span', { className: 'dcad-pool-sub' }, account.credit.plan) : null,
+                            : null, account.error ? h('details', { className: 'dcad-details dcad-account-error' }, h('summary', null, t('health.details')), h('p', null, account.error)) : null), h('div', { className: 'dcad-pool-credits-row' }, h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')), h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : '—'), isLowCredit(account, threshold) ? h('span', { className: 'dcad-tag dcad-tag-warn' }, t('credit.low')) : null, h(CreditStatus, { account, now }), account.credit?.plan ? h('span', { className: 'dcad-pool-sub' }, account.credit.plan) : null,
                     // Warn about credits that lapse. The amount is real; the
                     // deadline is not knowable from this gateway, so the chip
                     // states the amount and never a date it would have to invent.
-                    // It sits on its own line so the amount keeps the header's
-                    // right edge.
                     !account.creditStale && account.credit?.expiring > 0
                         ? h('span', { className: 'dcad-tag-row' }, h('span', {
                             className: 'dcad-tag dcad-tag-warn',
@@ -2972,7 +3027,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             ? h('div', { className: 'dcad-pool-feedback' }, h(SwitchNotice, { notice: rowNotice, view, busy: anyBusy || busyId !== null, onActivate }))
                             : null);
                 })), editingAccount ? h(AccountNameDialog, {
-                key: editingAccount.id, account: editingAccount,
+                key: view.office ? JSON.stringify([editingAccount.id, editingAccount.updatedAt, editingAccount.label]) : editingAccount.id,
+                account: editingAccount,
                 busy: anyBusy || busyId !== null,
                 notice: rowNotice?.id === editingAccount.id ? rowNotice : null,
                 onSave: onRename, onClose: () => setEditingId(null),
@@ -3387,6 +3443,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         function declaresImages(model) {
             return (model.declaredImages ?? model.supportsImages) === true;
         }
+        function savedModelSettings(model) {
+            return { images: model.supportsImages, allowOff: model.allowOff !== false, defaultStrength: model.defaultStrength, ...model.overrides };
+        }
         // Reapply edits only after a successful reload of this exact account.
         // A login or an edit from another settings window starts a fresh draft.
         function rebaseOfficeDraft(edits, models, office) {
@@ -3422,7 +3481,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const result = officeAccount
                 ? await postRoute('/officeace/models/test', {
                     id: officeAccount.id, updatedAt: officeAccount.updatedAt, modelId: body.modelId,
-                    ...(Object.keys(body.overrides).length ? { overrides: body.overrides } : {}),
+                    // An empty preview means all upstream defaults. Omitting the field
+                    // would ask the service to reuse the saved overrides.
+                    overrides: body.overrides,
                 }, { signal })
                 : await postRoute('/models/test', body, { signal });
             if (typeof result.ok !== 'boolean')
@@ -3549,7 +3610,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 const patch = overrides[model.id];
                 if (!patch)
                     return false;
-                const saved = { images: model.supportsImages, allowOff: model.allowOff !== false, defaultStrength: model.defaultStrength, ...model.overrides };
+                const saved = savedModelSettings(model);
                 return Object.entries(patch).some(([key, value]) => (value ?? undefined) !== (saved[key] ?? undefined));
             }).map(model => model.id));
             const dirty = changedIds.size > 0;
@@ -3565,6 +3626,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const selectedIds = list.filter((model) => isEnabled(model.id)).map((model) => model.id);
             const selectedCount = selectedIds.length;
             const testableModels = list.filter(model => isEnabled(model.id) && modelCompatible(model));
+            const selectionBlocksSave = !office && testableModels.length === 0;
             // Name and price are part of an explicitly reviewed test roster. A catalog
             // refresh that changes either must invalidate an open confirmation and stop
             // any remaining batch, even though prior per-model connectivity results stay valid.
@@ -3611,8 +3673,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     currentTestConfiguration.current === configuration &&
                     testView.current.active && testView.current.generation === viewGeneration;
                 testRequest.current = controller;
-                // An interrupted request may still use credits. Drop the last manual
-                // reading as soon as a confirmed OfficeAce test begins.
+                // An interrupted request may still use credits.
                 office?.onTestStart();
                 setNotice(null);
                 setBatch(isBatch ? { running: true, stopped: false, completed: 0, total: snapshots.length, failures: [], configuration } : null);
@@ -3641,7 +3702,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                                 stopTests();
                                 setConflictedCatalog(catalog);
                                 setNotice({ kind: 'warn', text: t(office ? 'office.conflict' : 'cap.conflict') });
-                                void onRefresh();
+                                if (office) {
+                                    const reloaded = await onRefresh();
+                                    if (reloaded?.ok === false)
+                                        setNotice({ kind: 'warn', text: t('office.reloadFailed') });
+                                }
+                                else
+                                    void onRefresh();
                                 return;
                             }
                             outcome = { ok: false, error: String(error.message).replace(/\s+/g, ' ').slice(0, 100), elapsedMs: Math.max(0, Date.now() - startedAt) };
@@ -3690,23 +3757,38 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 setNotice(null);
                 setEdits((current) => {
                     const base = current.enabledIds ?? (selectionIsDefault ? list.map((m) => m.id) : (models?.enabledIds ?? []));
-                    return { ...current, enabledIds: next ? [...new Set([...base, id])] : base.filter((entry) => entry !== id) };
+                    const ids = next ? [...new Set([...base, id])] : base.filter((entry) => entry !== id);
+                    const reverted = office && ids.length === savedIds.size && ids.every(entry => savedIds.has(entry));
+                    return { ...current, enabledIds: reverted ? null : ids };
                 });
-            }, [list, models, selectionIsDefault]);
-            const setOverride = useCallback((id, patch) => {
+            }, [list, models, selectionIsDefault, office, savedIds]);
+            const setOverride = useCallback((model, patch) => {
+                const id = model.id;
                 setNotice(null);
                 setTestResults((current) => {
                     const next = { ...current };
                     delete next[id];
                     return next;
                 });
-                setEdits((current) => ({
-                    ...current,
-                    overrides: { ...current.overrides, [id]: { ...(current.overrides[id] ?? {}), ...patch } },
-                }));
-            }, []);
+                setEdits(current => {
+                    const changes = { ...current.overrides[id], ...patch };
+                    // Reverted controls must follow the next catalog's defaults, even
+                    // when a different control on this same model is still unsaved.
+                    if (office) {
+                        const saved = savedModelSettings(model);
+                        for (const key of Object.keys(changes)) {
+                            if ((changes[key] ?? undefined) === (saved[key] ?? undefined))
+                                delete changes[key];
+                        }
+                    }
+                    const overrides = { ...current.overrides, [id]: changes };
+                    if (!Object.keys(changes).length)
+                        delete overrides[id];
+                    return { ...current, overrides };
+                });
+            }, [office]);
             const save = useCallback(async () => {
-                if (editingBlocked || !testableModels.length || busy !== null)
+                if (editingBlocked || selectionBlocksSave || busy !== null)
                     return;
                 setBusy('save');
                 setNotice(null);
@@ -3750,7 +3832,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 finally {
                     setBusy(null);
                 }
-            }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault, testableModels.length, busy, editingBlocked, office]);
+            }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault, selectionBlocksSave, busy, editingBlocked, office]);
             const discard = useCallback(() => {
                 setEdits(current => ({ ...current, enabledIds: null, overrides: {} }));
                 setTestResults({});
@@ -3847,13 +3929,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             checked: images === true,
                             'aria-description': imageHint,
                             disabled: editingBlocked || readOnly || !on || busy !== null || (!declaredImages && !images),
-                            onChange: (event) => setOverride(model.id, { images: event.target.checked }),
+                            onChange: (event) => setOverride(model, { images: event.target.checked }),
                         }), t('models.images')), declaredStrengths.length
                             ? h('label', { className: `dcad-model-flag${allowOff ? ' dcad-model-flag-on' : ''}` }, h('input', {
                                 type: 'checkbox',
                                 checked: allowOff,
                                 disabled: editingBlocked || readOnly || model.declaredAllowOff === false || !on || busy !== null,
-                                onChange: (event) => setOverride(model.id, { allowOff: event.target.checked }),
+                                onChange: (event) => setOverride(model, { allowOff: event.target.checked }),
                             }), t('models.allowOff'))
                             : null)), h('div', { className: 'dcad-model-details' }, h('div', { className: 'dcad-model-meta' }, h('span', { className: 'dcad-num' }, `${t('models.colContext')} ${formatTokens(override.context ?? contextLimit)}`), h('span', { className: 'dcad-num' }, `${t('models.colOutput')} ${formatTokens(model.maxOutput)}`), strengths.length
                             ? h('label', { className: 'dcad-effort' }, h('span', null, t('models.effort')), h('select', {
@@ -3861,14 +3943,14 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                                 value: defaultStrength,
                                 disabled: editingBlocked || readOnly || !on || busy !== null,
                                 'aria-label': `${t('models.effort')} — ${model.name}`,
-                                onChange: (event) => setOverride(model.id, { defaultStrength: event.target.value }),
+                                onChange: (event) => setOverride(model, { defaultStrength: event.target.value }),
                             }, ...strengths.map((level) => h('option', { key: level, value: level }, effortLabel(level)))))
                             : null, !declaredImages && images ? h('span', { className: 'dcad-msg-warn' }, t('models.imageOverride')) : null, declaredImages && !images ? h('span', null, t('models.imageOff')) : null)), h('div', { className: 'dcad-model-tools' }, h('label', { className: 'dcad-model-context' }, h('span', null, t('models.contextLength')), h('select', {
                             className: 'dcad-effort-select',
                             value: override.context ?? '',
                             'aria-label': `${t('models.contextLength')} — ${model.name}`,
                             disabled: editingBlocked || readOnly || busy !== null || !contextSupported || contextLimit === null,
-                            onChange: (event) => setOverride(model.id, { context: event.target.value === '' ? null : Number(event.target.value) }),
+                            onChange: (event) => setOverride(model, { context: event.target.value === '' ? null : Number(event.target.value) }),
                         }, h('option', { value: '' }, contextLimit === null ? t('models.contextDefault') : `${t('models.contextDefault')}（${formatTokens(contextLimit)}）`), ...contextOptions.map(([value, label]) => h('option', { key: value, value }, label)))), h('div', { className: 'dcad-model-tests' }, h('button', {
                             type: 'button', className: 'dcad-btn',
                             'aria-label': `${t('models.test')} — ${model.name}`,
@@ -3885,7 +3967,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             // under the pointer exactly when the user is looking for it.
             h('div', { className: 'dcad-model-actions' }, h('div', { className: 'dcad-save-feedback' }, h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' }, busy === 'save' ? t('account.saving') : setup ? t('models.providerUnavailable') : disconnected ? t('office.unavailable') : resolving ? t('start.syncing') : models.selectionNeedsAccount ? t('models.needsAccount')
                 : incomplete ? t('models.incomplete')
-                    : !testableModels.length ? t(selectedCount ? 'models.noCompatible' : 'models.needOne')
+                    : selectionBlocksSave ? t(selectedCount ? 'models.noCompatible' : 'models.needOne')
                         : dirty ? t('models.changedCount').replace('{count}', String(changedIds.size)) : t('models.clean')), h(FeatureNotice, { notice })), h('div', { className: 'dcad-model-actions-buttons' }, h('button', {
                 type: 'button',
                 className: 'dcad-btn',
@@ -3894,9 +3976,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             }, t('models.discard')), h('button', {
                 type: 'button',
                 className: 'dcad-btn dcad-btn-primary',
-                // Never let the last enabled model be removed: an empty picker
-                // has no model to select and no way back from inside the picker.
-                disabled: !dirty || busy !== null || editingBlocked || testableModels.length === 0,
+                disabled: !dirty || busy !== null || editingBlocked || selectionBlocksSave,
                 onClick: save,
             }, busy === 'save' ? t('account.saving') : t('models.save')))));
         }
@@ -4448,6 +4528,30 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             };
             return h('svg', { className: 'dcad-tab-icon', viewBox: '0 0 24 24', 'aria-hidden': true }, ...(shapes[kind] ?? []));
         }
+        // A partial snapshot must not replace a usable account or its model draft.
+        function validOfficeStatus(value) {
+            if (value?.ok !== true || !Array.isArray(value.accounts) || !Array.isArray(value.models))
+                return false;
+            const ids = new Set();
+            for (const account of value.accounts) {
+                if (typeof account?.id !== 'string' || !account.id || ids.has(account.id)
+                    || !['native', 'gateway', 'host'].includes(account.kind) || typeof account.label !== 'string'
+                    || !Number.isSafeInteger(account.updatedAt))
+                    return false;
+                ids.add(account.id);
+            }
+            if (ids.size ? !ids.has(value.activeId) : value.activeId !== null || value.models.length)
+                return false;
+            const models = new Set();
+            for (const model of value.models) {
+                if (typeof model?.id !== 'string' || !model.id || models.has(model.id) || typeof model.name !== 'string'
+                    || typeof model.enabled !== 'boolean' || typeof model.compatible !== 'boolean'
+                    || [model.strengths, model.declaredStrengths].some(levels => levels != null && !Array.isArray(levels)))
+                    return false;
+                models.add(model.id);
+            }
+            return value.enabledIds == null || Array.isArray(value.enabledIds) && value.enabledIds.every(id => models.has(id));
+        }
         /** Never prefill a saved key. Keep the draft within the form until submission. */
         function OfficeAccountForm({ account, busy, onSave, onCancel }) {
             const [label, setLabel] = useState(account?.label ?? '');
@@ -4459,12 +4563,22 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 if (!canSave)
                     return;
                 setApiKey('');
-                return onSave({ id: account?.id, label: label.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() });
+                return onSave({
+                    ...(account && { id: account.id, updatedAt: account.updatedAt, previousLabel: account.label }),
+                    label: label.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim(),
+                });
             };
-            return h('form', { className: 'dcad-form', onSubmit: submit, autoComplete: 'off' }, h('h2', { className: 'dcad-start-title' }, t(account ? 'office.edit' : 'office.connect')), h('p', { className: 'dcad-hint' }, t('office.requirements')), h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field' }, t('pool.namePlaceholder'), h('input', { className: 'dcad-input', 'aria-label': t('pool.namePlaceholder'), required: true, maxLength: 64, disabled: !!busy,
+            return h(AccountCredentialForm, {
+                title: account ? t('office.edit') : null, safety: t('office.safety'),
+                helpTitle: t('office.connect'), help: t('office.requirements'), onSubmit: submit,
+                submitLabel: t(busy === '/accounts/save' ? 'office.verifying' : 'office.save'),
+                canSubmit: canSave, disabled: !!busy, onCancel,
+            }, h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field' }, t('pool.namePlaceholder'), h('input', { className: 'dcad-input', 'aria-label': t('pool.namePlaceholder'), required: true, maxLength: 64, disabled: !!busy,
                 value: label, onChange: event => setLabel(event.target.value) })), h('label', { className: 'dcad-form-field' }, t('office.baseUrl'), h('input', { className: 'dcad-input', type: 'url', 'aria-label': t('office.baseUrl'), required: true, disabled: !!busy,
-                value: baseUrl, maxLength: 2048, placeholder: 'https://gateway.example.com/v1', spellCheck: false, onChange: event => setBaseUrl(event.target.value) }))), h('div', { className: 'dcad-fields' }, h('label', { className: 'dcad-form-field' }, t('office.key'), h('input', { className: 'dcad-input', type: 'password', autoComplete: 'new-password', 'aria-label': t('office.key'), required: true,
-                value: apiKey, maxLength: 8192, placeholder: account ? t('office.newKey') : '', disabled: !!busy, onChange: event => setApiKey(event.target.value) }))), h('p', { className: 'dcad-hint' }, t('office.safety')), h('div', { className: 'dcad-pool-actions-group' }, h('button', { type: 'submit', className: 'dcad-btn dcad-btn-primary', disabled: !canSave }, t(busy === '/accounts/save' ? 'office.verifying' : 'office.save')), h('button', { type: 'button', className: 'dcad-btn', disabled: !!busy, onClick: onCancel }, t('pool.cancel'))));
+                value: baseUrl, maxLength: 2048, placeholder: 'https://gateway.example.com/v1', spellCheck: false, onChange: event => setBaseUrl(event.target.value) }))), h('div', { className: 'dcad-fields' }, h(SecretField, {
+                id: 'dcad-office-key', label: t('office.key'), value: apiKey, autoComplete: 'new-password', required: true,
+                maxLength: 8192, placeholder: account ? t('office.newKey') : '', disabled: !!busy, onChange: event => setApiKey(event.target.value),
+            })));
         }
         // Map the provider's account-scoped catalog to the same view used by
         // CodeArts. Drafts, batch preview, testing and saving share one panel.
@@ -4478,7 +4592,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 enabledIds: status.enabledIds ?? status.models.filter(row => row.enabled && row.compatible).map(row => row.id),
             };
         }
-        function OfficeAccountsTab({ status, active, linked, gateways, busy, notice, editing, login, formOpen, providerActions, edit, run, signIn, credit, checkedIn, close, navigate }) {
+        const OFFICE_DAY = 86_400_000;
+        const BEIJING_OFFSET = 8 * 3_600_000;
+        const officeCheckinDay = (at) => Math.floor((at + BEIJING_OFFSET) / OFFICE_DAY);
+        function OfficeAccountsTab({ status, active, linked, gateways, busy, notice, editing, login, formOpen, providerActions, edit, run, signIn, reading, refresh, close, navigate }) {
             const [expanded, setExpanded] = useState(false);
             const [targetId, setTargetId] = useState(null);
             const [setup, setSetup] = useState(!status.accounts.length);
@@ -4490,6 +4607,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const threshold = useCreditThreshold(officeThreshold);
             const disabled = !!busy || formOpen;
             const native = active?.kind === 'native';
+            const hasSigned = (account) => account.kind === 'native' && Number.isSafeInteger(account.claimedAt)
+                && account.claimedAt <= now && officeCheckinDay(account.claimedAt) === officeCheckinDay(now);
+            useDeadline(status.accounts.some(hasSigned) ? (officeCheckinDay(now) + 1) * OFFICE_DAY - BEIJING_OFFSET : null);
+            const checkedIn = native && hasSigned(active);
             const accounts = status.accounts.map(account => {
                 const current = status.activeId === account.id;
                 const host = account.kind === 'host';
@@ -4498,13 +4619,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 return {
                     ...account, active: current, role: current ? 'pool.current' : undefined,
                     switchDisabled: current || (host && !status.hostAvailable), switchLabel: t('chip.switchTo').replace('{account}', () => account.label),
-                    managed: host, renameable: !host, editLabel: host ? null : t(local ? 'office.reauthorize' : 'office.edit'),
+                    managed: host, renameable: !host, editLabel: host || local ? null : t('office.edit'),
                     removeLabel: t(host ? 'office.unlink' : 'pool.remove'),
-                    sourceLabel: host ? t('office.host') : local ? t('office.native') : account.baseUrl,
+                    sourceLabel: host ? t('office.host') : local ? t('auth.browser') : account.baseUrl,
+                    sourceTitle: local ? t('office.native') : undefined,
                     healthLabel: host && !status.hostAvailable ? t('office.hostMissing') : local ? catalog : t('office.catalogAvailable'),
-                    credit: current && local && Number.isFinite(credit) ? { remain: credit } : undefined,
-                    creditPlaceholder: current && local ? t('office.balancePending') : undefined,
-                    checkin: current && local && checkedIn ? { claimedToday: true } : undefined,
+                    ...(current && local ? reading : null),
+                    checkin: local ? { office: true, claimedToday: hasSigned(account) } : undefined,
                     checkinManaged: local ? null : catalog,
                 };
             }).sort((a, b) => Number(b.active) - Number(a.active));
@@ -4512,11 +4633,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 const host = account.kind === 'host';
                 const prompt = t(host ? 'office.unlinkConfirm' : account.kind === 'native' ? 'office.removeNative' : 'office.remove');
                 if (window.confirm(prompt.replace('{name}', () => account.label))) {
-                    return run('/accounts/remove', { id: account.id }, t(host ? 'office.unlinked' : 'office.removed'));
+                    return run('/accounts/remove', { id: account.id, updatedAt: account.updatedAt }, t(host ? 'office.unlinked' : 'office.removed'));
                 }
             };
             const open = !accounts.length || expanded || !!login || formOpen;
-            const refresh = () => run('/status');
             const rewards = native || providerActions;
             const target = accounts.find(account => account.id === targetId);
             const rowKind = path => path === '/accounts/activate' ? 'activate' : path === '/accounts/rename' ? 'rename' : null;
@@ -4535,56 +4655,62 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 if (account.switchDisabled || disabled)
                     return;
                 setTargetId(account.id);
-                return run('/accounts/activate', { id: account.id }, t('pool.switched').replace('{account}', () => account.label));
+                return run('/accounts/activate', { id: account.id, updatedAt: account.updatedAt }, t('pool.switched').replace('{account}', () => account.label));
             };
             const rename = async (account, label) => {
                 setTargetId(account.id);
-                return (await run('/accounts/rename', { id: account.id, label: label.trim() }, t('pool.nameSaved')))?.ok === true;
+                return (await run('/accounts/rename', {
+                    id: account.id, updatedAt: account.updatedAt, previousLabel: account.label, label: label.trim(),
+                }, t('pool.nameSaved')))?.ok === true;
             };
             const saveConnection = async (path, body, message) => {
                 const result = await run(path, body, t(message));
                 if (result?.ok)
                     setExpanded(false);
             };
+            const canTest = active && (active.kind !== 'host' || status.hostAvailable);
+            // On first use the auxiliary actions sit beside the sign-in methods.
+            // Once connected, keep them accessible without reopening the form.
+            const toolClass = accounts.length ? 'dcad-btn' : 'dcad-btn-xs';
+            const tools = h(React.Fragment, null, !accounts.length || canTest ? h('button', { type: 'button', className: toolClass, disabled,
+                onClick: refresh }, t(busy === '/status' ? 'office.loading' : 'chip.refresh')) : null, status.hostAvailable && !linked ? h('button', { type: 'button', className: toolClass, disabled,
+                onClick: () => saveConnection('/accounts/connect', {}, 'office.linked') }, t('office.link')) : null);
             return h('div', { className: 'dcad-page', 'aria-busy': !!busy }, h(AccountFeedback, { notice: rowNotice || loginResult ? null : result }), showSetup ? h(StartChat, { models: officeCatalog(status, active), office: true, close, navigate }) : null, accounts.length ? h(AccountPool, {
-                view: { office: true, gateways, accounts, preferred: active, lastRequest: status.lastRequest }, threshold, now, anyBusy: disabled,
+                view: { office: true, accounts, lastRequest: status.lastRequest }, threshold, now, anyBusy: disabled,
                 rowAction, rowNotice, autoSwitch: status.autoSwitch, routingSaving: busy === '/preferences',
                 toggleSwitch: gateways ? () => run('/preferences', { autoSwitch: !status.autoSwitch }, t('account.saved')) : null,
                 onActivate: activate, onRename: rename, onRemove: remove,
-                onUpdateCredentials: account => account.kind === 'native' ? signIn(account.id) : edit(account),
-            }, h(AccountModeBar, {
-                label: t(providerActions ? 'office.providerTools' : 'office.nativeRewards'),
-                note: t(native ? 'office.nativeScope' : active?.kind === 'host' ? 'office.hostScope' : 'office.gatewayScope'),
-                summary: t('office.scopeInfo'),
-                hint: native ? t('office.nativeHint') : active?.kind === 'host' ? t(providerActions ? 'office.providerHint' : 'office.managed') : null,
-            }), native ? h(CreditAlerts, { accounts, threshold, store: officeThreshold }) : null, h(AccountToolbar, {
-                disabled,
-                check: rewards ? {
-                    label: busy.endsWith('/credits') ? 'pool.checkAllLoading' : 'office.readCredits',
-                    onClick: () => native ? run('/credits', { id: active.id }) : run('/host/credits'),
-                } : null,
-                claim: rewards ? {
-                    label: busy.endsWith('/claim') ? 'pool.checkinClaiming' : 'office.claim',
-                    onClick: () => native ? run('/claim', { id: active.id }, '', active.label) : run('/host/claim'),
-                } : null,
-                connection: !active || active.kind === 'host' && !status.hostAvailable
-                    ? { label: busy === '/status' ? 'office.loading' : 'chip.refresh', onClick: refresh }
-                    : { label: busy === '/test' ? 'account.testing' : 'account.test',
-                        onClick: () => run('/test', { id: active.id, updatedAt: active.updatedAt }) },
-            })) : null, linked && !status.hostAvailable ? h('p', { className: 'dcad-hint' }, t('office.unavailable')) : null, status.lastError ? h('p', { role: 'status', className: 'dcad-msg dcad-msg-warn' }, t('office.error'), ' · ', status.lastError) : null, h('div', { className: 'dcad-account-tools' }, accounts.length ? h(AccountToolsBar, { expanded: open, setExpanded, disabled }) : null, h(AccountEntry, {
+                onUpdateCredentials: edit,
+                creditStore: native ? officeThreshold : null,
+                mode: native ? null : {
+                    label: providerActions ? t('office.providerTools') : undefined,
+                    note: t(active?.kind === 'host' ? 'office.hostScope' : 'office.gatewayScope'),
+                    hint: active?.kind === 'host' ? t(providerActions ? 'office.providerHint' : 'office.managed') : null,
+                },
+                toolbar: {
+                    claim: rewards ? {
+                        label: busy.endsWith('/claim') ? 'pool.checkinClaiming' : checkedIn ? 'office.checkedIn' : 'office.claim',
+                        disabled: checkedIn,
+                        title: native ? t('office.currentRewards') : undefined,
+                        onClick: () => native ? run('/claim', { id: active.id }, '', active.label) : run('/host/claim'),
+                    } : null,
+                    connection: !canTest
+                        ? { label: busy === '/status' ? 'office.loading' : 'chip.refresh', onClick: refresh }
+                        : { label: busy === '/test' ? 'account.testing' : 'account.test',
+                            onClick: () => run('/test', { id: active.id, updatedAt: active.updatedAt }) },
+                },
+            }) : null, linked && !status.hostAvailable ? h('p', { className: 'dcad-hint' }, t('office.unavailable')) : null, status.lastError ? h('p', { role: 'status', className: 'dcad-msg dcad-msg-warn' }, t('office.error'), ' · ', status.lastError) : null, h('div', { className: 'dcad-account-tools' }, accounts.length ? h(AccountToolsBar, { expanded: open, setExpanded, disabled }, tools) : null, h(AccountEntry, {
                 expanded: open, setExpanded: next => { if (accounts.length && !formOpen && !login)
                     setExpanded(next); },
                 disabled: !!busy, title: !accounts.length ? t('office.start') : null,
                 alternate: t('office.gateway'), alternateSelected: formOpen,
                 onSelect: gateway => { if (gateway !== formOpen)
                     edit(gateway ? 'add' : null); },
-                extra: h(React.Fragment, null, status.hostAvailable && !linked ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled,
-                    onClick: () => saveConnection('/accounts/connect', {}, 'office.linked') }, t('office.link')) : null, !accounts.length || active && (active.kind !== 'host' || status.hostAvailable)
-                    ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled, onClick: refresh }, t('chip.refresh')) : null),
+                extra: accounts.length ? null : tools,
             }, formOpen ? h(OfficeAccountForm, { account: editing === 'add' ? null : editing, busy,
                 onSave: body => saveConnection('/accounts/save', body, body.id ? 'pool.updated' : 'pool.added'),
                 onCancel: () => edit(null) }) : h(BrowserAuthorization, {
-                hint: t('office.sameAccount') + ' ' + t('office.authSafety'),
+                hint: t('office.sameAccount'),
                 browserAuth: {
                     ...login, stage: login ? login.url ? 'waiting_browser' : 'opening' : loginResult ? notice.error ? 'failed' : 'cancelled' : 'idle',
                     error: loginResult?.text,
@@ -4646,15 +4772,12 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 throw new Error();
             return login.href;
         }
-        function officeCreditsMessage(path, result) {
-            const claim = path === '/claim';
-            const value = claim ? result.claimed : result.credits;
-            if (!Number.isFinite(value) || value < 0 || (claim && typeof result.already !== 'boolean'))
+        function officeBalance(result) {
+            if (result?.ok !== true || !Number.isFinite(result.credits) || result.credits < 0)
                 throw new Error();
-            return t(!claim ? 'office.balance' : result.already ? 'office.already' : 'office.claimed')
-                .replace('{amount}', formatCredits(value));
+            return { remain: result.credits };
         }
-        function OfficeDiagnostics({ active, status, account, statusError, busy, navigate, refresh, selectedHistory, onClearHistory, run, notice, credit }) {
+        function OfficeDiagnostics({ active, status, account, statusError, busy, navigate, refresh, selectedHistory, onClearHistory, run, notice, reading }) {
             const [manualRefresh, setManualRefresh] = useState(false);
             useEffect(() => { setManualRefresh(false); }, [active]);
             const lastFailure = activityIssue(status.lastFailure);
@@ -4666,8 +4789,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const sourceLabel = t(!source ? 'account.sourceNone' : source === 'native' ? 'office.native'
                 : source === 'host' ? 'office.host' : 'office.custom');
             const readCredit = source === 'native';
+            const credit = !reading?.creditStale && reading?.credit?.remain;
             const hasCredit = readCredit && Number.isFinite(credit);
-            const creditFailed = notice?.path === '/credits' && notice.error;
+            const creditFailed = readCredit && (reading?.failed || reading?.creditStale);
             const syncFailed = notice?.path === '/refresh' && notice.error;
             const justSynced = notice?.path === '/refresh' && !notice.error;
             const summary = statusError ? 'diag.statusReadFailed' : !account ? 'office.noAccount'
@@ -4676,8 +4800,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         : available === 0 ? 'office.noSelection' : justSynced ? 'diag.ready' : 'diag.local';
             const timestamp = account?.refreshedAt ?? account?.updatedAt;
             const refreshedAt = Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 8_640_000_000_000_000 ? timestamp : null;
-            // A local snapshot can confirm configuration, never a live balance or subscription.
-            // Only the explicit actions below may query the selected OfficeAce account.
             const action = busy === '/status' ? 'refresh' : busy === '/credits' ? 'credit' : busy === '/refresh' ? 'sync' : busy;
             const update = (kind = 'refresh') => {
                 if (!active || busy)
@@ -4737,14 +4859,90 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const [busy, setBusy] = useState('');
             const [notice, setNotice] = useState(null);
             const [reading, setReading] = useState(null);
-            const current = reading && reading.id === status?.activeId ? reading : null;
-            const credit = current?.credit;
-            // Expire the visual badge at midnight in Beijing without querying the account.
-            const day = 86_400_000, offset = 8 * 3_600_000;
-            const expires = current?.claimedAt == null ? null : (Math.floor((current.claimedAt + offset) / day) + 1) * day - offset;
-            useDeadline(expires);
-            const checkedIn = expires !== null && Date.now() < expires;
             const request = useRef(null);
+            const balanceRequest = useRef(null);
+            const balanceDue = useRef(false);
+            const statusGeneration = useRef(0);
+            const active = status?.accounts.find(account => account.id === status.activeId);
+            const nativeId = active?.kind === 'native' ? active.id : null;
+            const balanceVisible = tab === 'account' || tab === 'diagnostics';
+            const balanceTarget = useRef(null);
+            balanceTarget.current = balanceVisible ? nativeId : null;
+            const current = reading?.id === nativeId ? reading : null;
+            const saveBalance = useCallback((id, credit) => {
+                setReading(previous => ({ ...keepCredit(previous, { id, credit }), failed: !credit }));
+            }, []);
+            const saveCheckin = useCallback((id, claimedAt) => {
+                if (typeof claimedAt !== 'number' || !Number.isSafeInteger(claimedAt) || claimedAt <= 0)
+                    return;
+                setStatus(previous => {
+                    const account = previous?.accounts.find(row => row.id === id);
+                    if (!account || (account.claimedAt ?? 0) >= claimedAt)
+                        return previous;
+                    return { ...previous, accounts: previous.accounts.map(row => row === account ? { ...row, claimedAt } : row) };
+                });
+            }, []);
+            const refreshBalance = useCallback(async (id) => {
+                // A claim can finish after the balance panel has already unmounted.
+                if (id !== balanceTarget.current)
+                    return;
+                if (request.current) {
+                    balanceDue.current = true;
+                    return;
+                }
+                if (balanceRequest.current)
+                    return;
+                balanceDue.current = false;
+                const generation = statusGeneration.current;
+                const controller = new AbortController();
+                balanceRequest.current = controller;
+                try {
+                    const result = await postRoute('/officeace/credits', { id, background: true }, { signal: controller.signal });
+                    if (!controller.signal.aborted) {
+                        saveBalance(id, officeBalance(result));
+                        saveCheckin(id, result.claimedAt);
+                    }
+                }
+                catch (error) {
+                    if (controller.signal.aborted)
+                        return;
+                    saveBalance(id);
+                    // Another window may have switched accounts since the last poll.
+                    if (error?.status === 409 && !request.current && generation === statusGeneration.current) {
+                        try {
+                            const latest = await getRoute('/officeace/status', { signal: controller.signal });
+                            if (controller.signal.aborted || request.current || generation !== statusGeneration.current || !validOfficeStatus(latest))
+                                return;
+                            setStatusError(false);
+                            setStatus(previous => previous?.activeId === id ? latest : previous);
+                            if (latest.activeId !== id)
+                                setReading(previous => previous?.id === id ? null : previous);
+                        }
+                        catch { /* Keep the previous snapshot until the next refresh. */ }
+                    }
+                }
+                finally {
+                    if (balanceRequest.current === controller)
+                        balanceRequest.current = null;
+                }
+            }, [saveBalance, saveCheckin]);
+            const stopBalance = useCallback(() => {
+                balanceDue.current = false;
+                balanceRequest.current?.abort();
+                balanceRequest.current = null;
+            }, []);
+            const refreshIntervalMs = pollInterval(status?.refreshIntervalMs);
+            useEffect(() => {
+                if (!nativeId || !balanceVisible)
+                    return;
+                void refreshBalance(nativeId);
+                const timer = setInterval(() => void refreshBalance(nativeId), refreshIntervalMs);
+                return () => { clearInterval(timer); stopBalance(); };
+            }, [nativeId, tab, refreshIntervalMs, refreshBalance, stopBalance]);
+            useEffect(() => {
+                if (!busy && balanceDue.current && nativeId && balanceVisible)
+                    void refreshBalance(nativeId);
+            }, [busy, nativeId, balanceVisible, refreshBalance]);
             const [login, setLogin] = useState(null);
             // Serialize mutations, including the entire browser flow, so a delayed
             // response cannot restore a prior account's model selection.
@@ -4759,19 +4957,23 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     return;
                 if (path === '/claim' && !window.confirm(t('office.claimCurrent').replace('{name}', () => accountLabel)))
                     return;
+                if (credits)
+                    stopBalance();
+                statusGeneration.current++;
                 const controller = new AbortController();
                 request.current = controller;
                 setBusy(path);
                 const target = { path, catalog: path === '/refresh' || path.startsWith('/models/'), upstream };
                 setNotice(null);
                 const applyStatus = (response, read = false) => {
-                    if (!response?.ok || !Array.isArray(response.accounts) || !Array.isArray(response.models))
+                    if (!validOfficeStatus(response))
                         throw new Error(t('request.invalidResponse'));
                     if (!read && target.catalog && response.activeId !== body.id)
                         throw new Error(t('diag.stale'));
                     setStatusError(false);
                     setStatus(previous => ({
                         lastFailure: read ? undefined : previous?.lastFailure, ...response,
+                        refreshIntervalMs: response.refreshIntervalMs ?? previous?.refreshIntervalMs,
                         refreshedFrom: !read && path === '/refresh' ? body.updatedAt : undefined,
                     }));
                     setReading(previous => previous?.id === response.activeId ? previous : null);
@@ -4799,16 +5001,20 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         return response;
                     }
                     if (credits) {
-                        const text = officeCreditsMessage(path, response);
-                        // A reward is not a balance. Invalidate the old reading on a
-                        // successful claim and wait for an explicit balance check.
-                        setReading(previous => {
-                            const row = previous?.id === body.id ? previous : { id: body.id };
-                            if (path === '/credits')
-                                return { ...row, credit: response.credits };
-                            return response.already ? row : { id: body.id, claimedAt: Date.now() };
-                        });
-                        setNotice({ ...target, text });
+                        if (path === '/credits')
+                            saveBalance(body.id, officeBalance(response));
+                        else {
+                            if (typeof response.already !== 'boolean' || !Number.isFinite(response.claimed) || response.claimed < 0)
+                                throw new Error();
+                            if (!response.already) {
+                                setReading(previous => previous?.id === body.id && previous.credit
+                                    ? { ...previous, creditStale: true } : previous);
+                            }
+                        }
+                        saveCheckin(body.id, response.claimedAt ?? (path === '/claim' && !response.already ? Date.now() : undefined));
+                        const message = path === '/credits' ? t('diag.creditDone') : t(response.already ? 'office.already' : 'office.claimed')
+                            .replace('{amount}', formatCredits(response.claimed));
+                        setNotice({ ...target, text: message });
                         return response;
                     }
                     applyStatus(response, path === '/status');
@@ -4820,7 +5026,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 }
                 catch (error) {
                     if (!controller.signal.aborted) {
-                        if ((target.catalog || path === '/test') && error?.status === 409) {
+                        if ((target.catalog || path === '/test' || path.startsWith('/accounts/') || path === '/credits' || path === '/claim') && error?.status === 409) {
                             // Never repeat the original write or probe against a new revision.
                             let message = t('office.changed');
                             try {
@@ -4828,6 +5034,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                                 if (controller.signal.aborted)
                                     return;
                                 applyStatus(latest, true);
+                                if (path === '/accounts/save' && body.id)
+                                    setEditing(null);
                             }
                             catch {
                                 if (controller.signal.aborted)
@@ -4843,7 +5051,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         const text = upstream ? t('office.providerError') : credits ? t('office.creditsFailed')
                             : path === '/status' && success ? t('office.authRefreshFailed') : String(error.message || t('office.failed'));
                         if (credits)
-                            setReading(previous => previous && { ...previous, credit: undefined });
+                            saveBalance(body.id);
                         const message = body?.apiKey && text.includes(body.apiKey) ? t('office.failed') : text;
                         setNotice({ ...target, text: message, error: true });
                         return { ok: false, error: message };
@@ -4853,9 +5061,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     if (request.current === controller) {
                         request.current = null;
                         setBusy('');
+                        if (path === '/claim' && !controller.signal.aborted)
+                            void refreshBalance(body.id);
                     }
                 }
-            }, [hasProviderSection]);
+            }, [hasProviderSection, refreshBalance, saveBalance, saveCheckin, stopBalance]);
             useEffect(() => {
                 void run('/status');
                 return () => { request.current?.abort(); request.current = null; };
@@ -4864,7 +5074,18 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 if (tab === 'diagnostics')
                     void run('/status');
             }, [tab, run]);
-            const signIn = async (id) => {
+            const refreshStatus = async (success = '', includeHost = false) => {
+                const response = await run('/status', undefined, success);
+                const next = response?.accounts?.find(account => account.id === response.activeId);
+                if (next?.kind === 'native' && next.id === nativeId) {
+                    stopBalance();
+                    void refreshBalance(next.id);
+                }
+                else if (includeHost && next?.kind === 'host' && response.hostAvailable && hasProviderSection()) {
+                    await run('/host/credits');
+                }
+            };
+            const signIn = async () => {
                 if (request.current)
                     return;
                 const controller = new AbortController();
@@ -4920,7 +5141,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 try {
                     // Read even a late start reply so a cancelled/unmounted page can
                     // release the session without ever opening its authorization URL.
-                    const result = await postRoute('/officeace/auth/start', id ? { id } : {});
+                    const result = await postRoute('/officeace/auth/start', {});
                     if (typeof result?.sessionId === 'string' && result.sessionId.length <= 256)
                         sessionId = result.sessionId;
                     if (signal.aborted) {
@@ -4971,7 +5192,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             signal.removeEventListener('abort', cancelSession);
                             request.current = null;
                             setLogin(null);
-                            void run('/status', undefined, t('office.authorized'));
+                            void refreshStatus(t('office.authorized'));
                         }
                         catch (error) {
                             fail(error?.code);
@@ -4986,7 +5207,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     fail(error?.code);
                 }
             };
-            const active = status?.accounts.find(account => account.id === status.activeId);
             const linked = status?.accounts.some(account => account.kind === 'host');
             const gateways = status?.accounts.some(account => account.kind === 'gateway');
             const formOpen = editing !== null;
@@ -4994,12 +5214,17 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const edit = (account) => { setEditing(account); setNotice(null); };
             const accountsPanel = status && h(OfficeAccountsTab, {
                 status, active, linked, gateways, busy, notice, editing, login, formOpen, providerActions,
-                edit, run, signIn, credit, checkedIn, close, navigate,
+                edit, run, signIn, reading: current, refresh: () => refreshStatus('', true), close, navigate,
             });
             const modelAccount = formOpen ? undefined : active;
             const modelsPanel = status && h(ModelsTab, {
                 key: modelAccount?.id ?? 'setup', models: officeCatalog(status, modelAccount), accountLabel: modelAccount?.label,
-                draftStore, active: tab === 'models', onRefresh: () => run('/status'),
+                draftStore, active: tab === 'models', onRefresh: () => {
+                    // A switch to another account remounts ModelsTab during this read.
+                    const reload = run('/status');
+                    setNotice({ path: '/models/test', catalog: true, error: true, text: t('office.conflict') });
+                    return reload;
+                },
                 office: {
                     account: modelAccount, busy, run, refreshedFrom: status.refreshedFrom,
                     initialNotice: notice?.catalog && notice.error ? { kind: 'error', text: notice.text } : null,
@@ -5008,12 +5233,12 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         message: t(formOpen ? 'office.finishEdit' : 'office.noAccount'), manage: () => navigate('account'),
                     },
                     onTestStart: () => {
-                        setReading(previous => previous && { ...previous, credit: undefined });
-                        setNotice(previous => previous?.path === '/credits' || previous?.path === '/host/credits' ? null : previous);
+                        setReading(previous => previous && { ...previous, creditStale: !!previous.credit });
+                        setNotice(previous => previous?.path === '/credits' || previous?.path === '/host/credits' || previous?.path === '/models/test' ? null : previous);
                     },
                 },
             });
-            const refresh = () => run('/status');
+            const refresh = () => refreshStatus();
             const pending = status ? {} : { error: notice?.text, retry: refresh };
             return h(SettingsTabs, { tab, setTab, tabButtons, tabs: [
                     { id: 'account', count: status?.accounts.length ?? null, content: accountsPanel, ...pending },
@@ -5024,7 +5249,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                                 setStatus(current => current && { ...current, lastFailure: undefined });
                             } }) },
                     { id: 'diagnostics', count: null, ...pending, content: status && h(OfficeDiagnostics, { active: tab === 'diagnostics', status,
-                            account: active, statusError, busy, navigate, refresh, run, notice, credit, selectedHistory, onClearHistory: () => setSelectedHistory(null) }) },
+                            account: active, statusError, busy, navigate, refresh, run, notice, reading: current, selectedHistory, onClearHistory: () => setSelectedHistory(null) }) },
                 ] });
         }
         // ── the settings page ──────────────────────────────────────────────────
@@ -5080,7 +5305,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     setTab(next);
                     tabButtons.current[next]?.focus();
                 },
-            }, h('span', { className: 'dcad-tab-content' }, h(SettingsTabIcon, { kind: id }), h('span', null, t(`tab.${id}`)), count !== null ? h('span', { className: 'dcad-tab-count' }, String(count)) : null)))),
+            }, h('span', { className: 'dcad-tab-content' }, h(SettingsTabIcon, { kind: id }), h('span', null, t(`tab.${id}`)), id === 'account' || id === 'models'
+                ? h('span', { className: 'dcad-tab-count' }, count == null ? '' : String(count)) : null)))),
             // Keep the panels mounted so navigation preserves edits and filters.
             ...tabs.map(({ id, content, error, retry }) => {
                 return h('div', { key: id, role: 'tabpanel', id: `${panelId}-panel-${id}`, 'aria-labelledby': `${panelId}-tab-${id}`, hidden: tab !== id, tabIndex: 0 }, !content && id === 'diagnostics' ? h(DiagnosticsHeading) : null, content ?? h(Pending, { error, onRetry: retry }), content && error ? h('div', { className: 'dcad-section-error' }, h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error), h('button', { type: 'button', className: 'dcad-btn', onClick: retry }, t('common.retry'))) : null);
@@ -5233,6 +5459,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             return;
                         }
                         if (office) {
+                            if (!validOfficeStatus(value)) {
+                                setModels(null);
+                                return;
+                            }
                             const account = value.accounts?.find(row => row.id === value.activeId);
                             const unavailable = !account || account.kind === 'host' && !value.hostAvailable;
                             setModels({ ...officeCatalog(value, account), unavailable });

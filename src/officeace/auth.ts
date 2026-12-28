@@ -33,7 +33,7 @@ type Login = {
 /** Expired grants remain readable after a restart so the owner can reauthorize. */
 export function readGrant(value: any): Grant {
   const t = value?.token
-  if (!/^[a-f0-9]{64}$/.test(value?.subject) || !printable(value?.proof, 1024)
+  if (typeof value?.subject !== 'string' || !/^[a-f0-9]{64}$/.test(value.subject) || !printable(value?.proof, 1024)
     || !printable(t?.ak) || !printable(t.sk) || !printable(t.securityToken)
     || !printable(t.expiration, 80) || !Number.isFinite(Date.parse(t.expiration))
     || (t.refreshToken !== '' && !printable(t.refreshToken))
@@ -55,7 +55,13 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, fail
   try {
     live.throwIfAborted()
     const options = { ...init, signal: live, redirect: 'error', credentials: 'omit', cache: 'no-store' } as const
-    const response = await waitWithSignal(fetch(url, options), live)
+    const response = await waitWithSignal(fetch(url, options).then(response => {
+      if (live.aborted) {
+        void response.body?.cancel().catch(() => {})
+        live.throwIfAborted()
+      }
+      return response
+    }), live)
     if (response.redirected || !response.ok || [202, 204].includes(response.status)) {
       void response.body?.cancel().catch(() => {})
       if (poll && !response.redirected && [202, 204, 404].includes(response.status)) return null
@@ -65,7 +71,7 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, fail
     live.throwIfAborted()
     if (!text.trim() && poll) return null
     const dto = JSON.parse(text)
-    if (!dto || typeof dto !== 'object' || Array.isArray(dto) || dto.error || dto.error_code || dto.success === false) throw new InputError(failure)
+    if (!dto || typeof dto !== 'object' || Array.isArray(dto) || dto.error || dto.error_code || dto.success === false || dto.ok === false) throw new InputError(failure)
     return dto
   } catch (error) {
     signal.throwIfAborted()
@@ -74,7 +80,7 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, fail
   }
 }
 
-async function exchange(key: KeyObject, params: Record<string, string>, signal: AbortSignal): Promise<CloudToken> {
+async function exchange(key: KeyObject, params: Record<string, string>, signal: AbortSignal, previous?: CloudToken): Promise<CloudToken> {
   const failure = params.grant_type === 'refresh_token' ? '果办续期失败，请重新登录' : '果办授权验证失败，请重新登录'
   const dto = await request(TOKEN_URL, {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', DPoP: dpopProof(key) },
@@ -82,8 +88,9 @@ async function exchange(key: KeyObject, params: Record<string, string>, signal: 
   }, signal, failure)
   try {
     const token = parseCredentials(dto)
-    const projectId = dto.credentials.project_id || undefined
-    const refreshToken = dto.refresh_token ?? ''
+    // OAuth servers commonly omit fields that did not change on a refresh.
+    const projectId = dto.credentials.project_id || previous?.projectId
+    const refreshToken = dto.refresh_token ?? previous?.refreshToken ?? ''
     if (![token.ak, token.sk, token.securityToken].every(s => printable(s)) || (projectId && !printable(projectId, 256))
       || (refreshToken !== '' && !printable(refreshToken))) throw expired()
     return { ...token, expiration: new Date(token.expiration).toISOString(), projectId, refreshToken }
@@ -142,9 +149,12 @@ export class OfficeAuthorization {
   }
 
   async start(previous: NativeAccount | undefined, signal: AbortSignal) {
+    // A new attempt supersedes the old one immediately, even if obtaining
+    // the next state takes longer than a pending poll or fails altogether.
+    this.#clear()
     this.#starting?.abort()
     const starting = this.#starting = new AbortController()
-    const live = AbortSignal.any([signal, starting.signal])
+    const live = AbortSignal.any([signal, starting.signal, this.owner])
     try {
       const { state } = await request(CLAW + '/auth/state', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
@@ -159,7 +169,6 @@ export class OfficeAuthorization {
       const page = new URL('https://auth.huaweicloud.com/authui/login.html')
       page.searchParams.set('service', authorization.href)
       live.throwIfAborted()
-      this.#clear()
       const id = randomUUID()
       this.#login = { id, previous, state, key: createDpopKey(), verifier, controller: new AbortController(),
         expiresAt: Date.now() + LOGIN_LIFETIME, busy: false }
@@ -226,7 +235,7 @@ export class OfficeAuthorization {
         const original = grant.token
         pending = exchange(proofKey(grant.proof), {
           grant_type: 'refresh_token', refresh_token: original.refreshToken,
-        }, this.owner).then(next => {
+        }, this.owner, original).then(next => {
           this.store.rotate(grant, original, next, this.owner)
         }).finally(() => this.#renewing.delete(grant))
         this.#renewing.set(grant, pending)

@@ -81,6 +81,25 @@ test('an invalid or missing balance is distinct from a zero balance', async () =
   }
 })
 
+test('a point quota cannot outlive its subscription or restore an inactive plan', async () => {
+  const expired_time = '2026-12-26T01:02:03Z'
+  request.mockResolvedValueOnce(Response.json({ skus: [
+    { expired_time, quotas: [{ ...quota, expired_time: '' }, { ...quota, expired_time: '2026-12-27T00:00:00Z' }] },
+    { status: 'UNSUBSCRIBED', quotas: [quota] },
+    { quotas: [quota] },
+  ] }))
+  assert.deepEqual(await readOfficeCredits(token, signal), { credits: 350 })
+})
+
+test('zero or failed awards cannot confirm a successful check-in', async () => {
+  request.mockResolvedValueOnce(Response.json({ bonus_skus: [{ points: '0' }] }))
+  assert.deepEqual(await claimOfficeCredits(token, signal), { claimed: 0, already: true })
+  for (const failure of [{ status: 'FAILED' }, { success: false }, { error_code: 'failed' }]) {
+    request.mockResolvedValueOnce(Response.json({ bonus_skus: [{ points: 10 }, { points: 20, ...failure }] }))
+    await assert.rejects(claimOfficeCredits(token, signal), InputError)
+  }
+})
+
 test('an empty successful claim is distinct from transport, validation or business failures', async () => {
   for (const response of [new Response(null, { status: 204 }), Response.json({ bonus_skus: [] })]) {
     request.mockResolvedValueOnce(response)
@@ -121,5 +140,18 @@ test('cancellation stops fetch or body processing without resending a claim', as
   request.mockResolvedValueOnce(new Response(new ReadableStream({ pull: () => bodyController.abort(), cancel })))
   await assert.rejects(claimOfficeCredits(token, bodyController.signal), InputError)
   assert.equal(request.mock.calls.length, 2)
+  assert.equal(cancel.mock.calls.length, 1)
+})
+
+test('a subscription response arriving after cancellation releases its unread body', async () => {
+  const controller = new AbortController()
+  const cancel = vi.fn()
+  let deliver!: (response: Response) => void
+  request.mockReturnValueOnce(new Promise<Response>(resolve => { deliver = resolve }))
+  const pending = readOfficeCredits(token, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, InputError)
+  deliver(new Response(new ReadableStream({ cancel })))
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(cancel.mock.calls.length, 1)
 })

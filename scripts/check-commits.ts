@@ -158,7 +158,7 @@ function collect(argv) {
     }
   }
   // An empty range (nothing since the merge base) is a pass, not a failure.
-  if (range.endsWith('..HEAD') && range === 'HEAD') {
+  if (range === 'HEAD') {
     const out = git(['log', '--format=%H%x1f%B%x1e', 'HEAD'])
     return { scope: 'HEAD', commits: parse(out) }
   }

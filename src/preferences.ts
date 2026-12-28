@@ -1,4 +1,3 @@
-// @ts-nocheck
 /** Validated, atomic, serialized preferences for account and model settings. */
 import { readFileSync } from 'node:fs'
 import { mkdir, writeFile, rename } from 'node:fs/promises'
@@ -11,33 +10,35 @@ import { normalizeEffort } from './reasoning.js'
 export class InputError extends Error {}
 export class StateConflictError extends InputError { readonly status = 409 }
 // Serialize local saves, profile changes, migrations and account switches together.
-const preferenceMutations = new WeakMap()
-export function serializePreferences(settings, operation) {
+const preferenceMutations = new WeakMap<object, Promise<unknown>>()
+export function serializePreferences(settings: object, operation: () => any): Promise<any> {
   const result = (preferenceMutations.get(settings) ?? Promise.resolve()).then(operation)
   preferenceMutations.set(settings, result.catch(() => {}))
   return result
 }
 export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, accountAutoSwitchEnabled: false, accountPoolIds: [] })
-const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const fail = (message) => { throw new InputError(message) }
-const safeId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && id === id.trim() && !['__proto__', 'constructor', 'prototype'].includes(id)
+const plain = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value)
+const fail = (message: string): never => { throw new InputError(message) }
+const safeId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200 && id === id.trim() && !['__proto__', 'constructor', 'prototype'].includes(id)
 // Enterprise discovery supports 100 pages of 100 routes, plus builtin models.
 const MAX_MODEL_SELECTIONS = 10_500
 export type ModelSelection = {
   enabledModelIds: string[] | null
   modelOverrides: Record<string, { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }>
 }
-export function validateSelection(value): ModelSelection {
+export function validateSelection(value: unknown, validModelId: (id: unknown) => boolean = safeId): ModelSelection {
   if (!plain(value)) fail('模型配置格式不正确')
-  const ids = value.enabledModelIds
+  const input = value as Record<string, any>
+  const ids = input.enabledModelIds
   if (ids !== null && (!Array.isArray(ids) || !ids.length)) fail('至少启用一个模型；全部启用请使用 null')
-  if (!plain(value.modelOverrides)) fail('模型覆盖配置格式不正确')
-  if (ids?.length > MAX_MODEL_SELECTIONS || Object.keys(value.modelOverrides).length > MAX_MODEL_SELECTIONS) fail(`最多支持配置 ${MAX_MODEL_SELECTIONS} 个模型`)
-  if (ids !== null && !ids.every(safeId)) fail('模型 ID 格式不正确')
-  const modelOverrides = {}
-  for (const [id, patch] of Object.entries(value.modelOverrides)) {
-    if (!safeId(id) || !plain(patch)) fail('模型覆盖配置格式不正确')
-    const entry = {}
+  if (!plain(input.modelOverrides)) fail('模型覆盖配置格式不正确')
+  if (ids?.length > MAX_MODEL_SELECTIONS || Object.keys(input.modelOverrides).length > MAX_MODEL_SELECTIONS) fail(`最多支持配置 ${MAX_MODEL_SELECTIONS} 个模型`)
+  if (ids !== null && !ids.every(validModelId)) fail('模型 ID 格式不正确')
+  const modelOverrides: ModelSelection['modelOverrides'] = {}
+  for (const [id, rawPatch] of Object.entries(input.modelOverrides)) {
+    const patch = rawPatch as Record<string, any>
+    if (!validModelId(id) || !plain(patch)) fail('模型覆盖配置格式不正确')
+    const entry: ModelSelection['modelOverrides'][string] = {}
     for (const key of ['images', 'allowOff']) {
       if (key in patch) {
         if (typeof patch[key] !== 'boolean') fail('模型开关必须为布尔值')
@@ -55,45 +56,46 @@ export function validateSelection(value): ModelSelection {
     }
     if (Object.keys(entry).length) modelOverrides[id] = entry
   }
-  return { enabledModelIds: ids === null ? null : [...new Set(ids)], modelOverrides }
+  return { enabledModelIds: ids === null ? null : [...new Set(ids as string[])], modelOverrides }
 }
-export function validatePreferences(input) {
+export function validatePreferences(input: unknown): Record<string, any> {
   if (!plain(input)) fail('偏好设置格式不正确')
-  const out = {}
-  if ('composerChip' in input) {
-    if (typeof input.composerChip !== 'boolean') fail('composerChip 必须为布尔值')
-    out.composerChip = input.composerChip
+  const source = input as Record<string, any>
+  const out: Record<string, any> = {}
+  if ('composerChip' in source) {
+    if (typeof source.composerChip !== 'boolean') fail('composerChip 必须为布尔值')
+    out.composerChip = source.composerChip
   }
   // This is intentionally a new preference name. An older, retired
   // `autoCheckin` field remains ignored so old preferences cannot silently opt a
   // user into automatic claims after upgrading.
-  if ('dailyCheckinEnabled' in input) {
-    if (typeof input.dailyCheckinEnabled !== 'boolean') fail('dailyCheckinEnabled 必须为布尔值')
-    out.dailyCheckinEnabled = input.dailyCheckinEnabled
+  if ('dailyCheckinEnabled' in source) {
+    if (typeof source.dailyCheckinEnabled !== 'boolean') fail('dailyCheckinEnabled 必须为布尔值')
+    out.dailyCheckinEnabled = source.dailyCheckinEnabled
   }
   // New keys: retired accountPoolEnabled/accountPoolMemberIds must never opt users in.
-  if ('accountAutoSwitchEnabled' in input) {
-    if (typeof input.accountAutoSwitchEnabled !== 'boolean') fail('accountAutoSwitchEnabled 必须为布尔值')
-    out.accountAutoSwitchEnabled = input.accountAutoSwitchEnabled
+  if ('accountAutoSwitchEnabled' in source) {
+    if (typeof source.accountAutoSwitchEnabled !== 'boolean') fail('accountAutoSwitchEnabled 必须为布尔值')
+    out.accountAutoSwitchEnabled = source.accountAutoSwitchEnabled
   }
-  if ('accountPoolIds' in input) {
-    if (!Array.isArray(input.accountPoolIds) || input.accountPoolIds.length > 500 || !input.accountPoolIds.every(safeId)) fail('账号池选择格式不正确')
-    out.accountPoolIds = [...new Set(input.accountPoolIds)]
+  if ('accountPoolIds' in source) {
+    if (!Array.isArray(source.accountPoolIds) || source.accountPoolIds.length > 500 || !source.accountPoolIds.every(safeId)) fail('账号池选择格式不正确')
+    out.accountPoolIds = [...new Set(source.accountPoolIds)]
   }
   // Ignore retired account selection, model pinning and preset fields so old
   // preferences remain readable without carrying those features forward.
-  if ('refreshIntervalMs' in input) {
-    if (!Number.isInteger(input.refreshIntervalMs) || input.refreshIntervalMs < 60000 || input.refreshIntervalMs > 86400000) fail('刷新间隔必须在 1 分钟到 24 小时之间')
-    out.refreshIntervalMs = input.refreshIntervalMs
+  if ('refreshIntervalMs' in source) {
+    if (!Number.isInteger(source.refreshIntervalMs) || source.refreshIntervalMs < 60000 || source.refreshIntervalMs > 86400000) fail('刷新间隔必须在 1 分钟到 24 小时之间')
+    out.refreshIntervalMs = source.refreshIntervalMs
   }
   // A preference save can change either half of the selection independently.
-  if ('enabledModelIds' in input || 'modelOverrides' in input) {
+  if ('enabledModelIds' in source || 'modelOverrides' in source) {
     const selection = validateSelection({
-      enabledModelIds: 'enabledModelIds' in input ? input.enabledModelIds : null,
-      modelOverrides: 'modelOverrides' in input ? input.modelOverrides : {},
+      enabledModelIds: 'enabledModelIds' in source ? source.enabledModelIds : null,
+      modelOverrides: 'modelOverrides' in source ? source.modelOverrides : {},
     })
-    if ('enabledModelIds' in input) out.enabledModelIds = selection.enabledModelIds
-    if ('modelOverrides' in input) out.modelOverrides = selection.modelOverrides
+    if ('enabledModelIds' in source) out.enabledModelIds = selection.enabledModelIds
+    if ('modelOverrides' in source) out.modelOverrides = selection.modelOverrides
   }
   return out
 }
@@ -101,7 +103,7 @@ export const PREFERENCES_PATH = join(CONFIG_DIR, 'preferences.json')
 export const normalizeRefreshInterval = (value) => Number.isInteger(value) && value >= 60000 && value <= 86400000 ? value : 300000
 
 /** Drop obsolete context selections without discarding unrelated saved settings. */
-export function normalizeSavedModelOverrides(overrides) {
+export function normalizeSavedModelOverrides(overrides: unknown): unknown {
   if (!plain(overrides)) return overrides
   return Object.fromEntries(Object.entries(overrides).map(([id, patch]) => {
     if (!plain(patch) || !('context' in patch) || patch.context === null || isSupportedContext(patch.context)) return [id, patch]
@@ -110,7 +112,7 @@ export function normalizeSavedModelOverrides(overrides) {
   }))
 }
 
-export function readPreferences() {
+export function readPreferences(): Record<string, any> {
   // The one-time snapshot preserves old model choices without following future
   // account or scheduler changes in the original plugin.
   for (const path of configCandidates('preferences.json')) {
@@ -130,8 +132,8 @@ export function readPreferences() {
   }
   return {}
 }
-let pending = Promise.resolve()
-export function persistPreferences(patch, options = {}) {
+let pending: Promise<unknown> = Promise.resolve()
+export function persistPreferences(patch: unknown, options: { signal?: AbortSignal; isCurrent?: () => boolean } = {}) {
   const write = pending.then(async () => {
     const assertCurrent = () => {
       options.signal?.throwIfAborted()
@@ -140,7 +142,7 @@ export function persistPreferences(patch, options = {}) {
     assertCurrent()
     await mkdir(CONFIG_DIR, { recursive: true })
     const path = `${PREFERENCES_PATH}.${randomUUID()}.tmp`
-    const next = { ...readPreferences(), ...patch }
+    const next = { ...readPreferences(), ...(patch as Record<string, any>) }
     delete next.favoriteModelIds
     delete next.modelPresets
     delete next.accountPoolEnabled
@@ -158,7 +160,7 @@ export function persistPreferences(patch, options = {}) {
   pending = write.catch(() => {})
   return write
 }
-export function portablePreferences(settings) {
+export function portablePreferences(settings: Record<string, any>) {
   return validatePreferences({
     composerChip: settings.composerChip !== false,
     dailyCheckinEnabled: settings.dailyCheckinEnabled === true,

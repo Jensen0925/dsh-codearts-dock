@@ -38,7 +38,7 @@ Open **Settings → CodeArts Dock → OfficeAce → Accounts** and select **Auth
 
 CodeArts and OfficeAce share four tabs. Switching providers keeps the current tab open. Each provider has its own model drafts and activity history.
 
-- **Accounts** lets you switch accounts and rename accounts managed by Dock. Expand **Add an account** to connect another account. You can check credits and check in manually for the current built-in account.
+- **Accounts** lets you switch accounts and rename accounts managed by Dock. Expand **Add an account** to see sign-in options. Credits for the current built-in account refresh automatically and after a manual check-in.
 - **Models** shows what changed after a catalog refresh. New models start unchecked. Credit multipliers appear only when the provider reports them. Adjust image input, reasoning, and context length within each model’s limits. Parameters are read-only for a linked Harness provider. Choose **Save model settings** to apply your selection to the OfficeAce group in chat or **Discard** to revert it. **Single and batch model tests send real requests and may consume credits or incur charges.**
 - **Activity and Diagnostics** are separate for each provider. Select **View diagnostics** on a failed action to check the current account, refresh credits for a built-in account, sync the catalog, or copy a redacted report.
 
@@ -221,6 +221,7 @@ The following detailed documents are in Chinese:
 | Document | Contents |
 | --- | --- |
 | [User guide](docs/USAGE.md) | Credentials, model settings, check-ins, activity, and migration. |
+| [Architecture](docs/ARCHITECTURE.md) | Module boundaries, state invariants, and error-decoding rules (Chinese). |
 | [Compatibility](docs/compatibility.md) | Runtime requirements, host dependencies, and verification. |
 | [Commit conventions](docs/COMMITS.md) | Commit messages, generated files, and versioning rules. |
 | [Publishing](docs/PUBLISHING.md) | Plugin indexes, release checks, and npm publishing. |

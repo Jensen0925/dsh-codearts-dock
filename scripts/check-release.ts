@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { compareVersions } from './semver.ts'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const read = (name) => readFileSync(resolve(root, name), 'utf8')
 const pkg = JSON.parse(read('package.json'))
@@ -52,15 +53,9 @@ assert.equal(index.format, 1)
 assert.equal(index.plugins.length, 1)
 assert.equal(index.plugins[0].name, pkg.name)
 assert.ok(index.plugins[0].versions.length > 0, 'market-index.json lists no versions')
-const compare = (a, b) => {
-  const parse = (v) => v.split('-')[0].split('.').map(Number)
-  const [x, y] = [parse(a), parse(b)]
-  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] - y[i]
-  return 0
-}
 for (const version of index.plugins[0].versions) {
   assert.ok(
-    compare(version.version, pkg.version) <= 0,
+    compareVersions(version.version, pkg.version) <= 0,
     `market-index.json lists ${version.version}, which is newer than package.json ${pkg.version}`,
   )
 }

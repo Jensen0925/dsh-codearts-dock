@@ -1,6 +1,6 @@
 /** Independent OfficeAce accounts. No CodeArts migration, export or credential fallback. */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONFIG_DIR } from '../paths.js'
 import { validateContextOverrides } from '../catalog.js'
@@ -38,17 +38,34 @@ export type Account = {
   models: Model[]
   enabledIds: string[] | null
   overrides?: Overrides
-} & ({ kind: 'host' } | { kind: 'gateway'; baseUrl: string; apiKey: string } | { kind: 'native'; grant: Grant })
+} & ({ kind: 'host' } | { kind: 'gateway'; baseUrl: string; apiKey: string } | { kind: 'native'; grant: Grant; claimedAt?: number })
 
 export type NativeAccount = Extract<Account, { kind: 'native' }>
 
-export type State = { version: 1; activeId: string | null; accounts: Account[]; autoSwitch: boolean }
-const empty = (): State => ({ version: 1, activeId: null, accounts: [], autoSwitch: false })
+export type State = { version: 1; revision: number; activeId: string | null; accounts: Account[]; autoSwitch: boolean }
+const empty = (): State => ({ version: 1, revision: 0, activeId: null, accounts: [], autoSwitch: false })
 const validText = (value: unknown, max: number): value is string => typeof value === 'string'
   && value.trim().length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value)
 const validId = (id: unknown): id is string => validText(id, 256) && id.trim() === id
   && !['__proto__', 'constructor', 'prototype'].includes(id)
-const tokens = (input: unknown) => Number.isSafeInteger(input) && Number(input) > 0 ? Number(input) : undefined
+
+/** The invariants every persisted or in-memory OfficeAce state must satisfy. */
+export function validState(state: State): boolean {
+  if (!Number.isSafeInteger(state.revision) || state.revision < 0) return false
+  const ids = new Set<string>()
+  for (const account of state.accounts) {
+    if (ids.has(account.id)) return false
+    ids.add(account.id)
+    if (account.kind === 'native' && account.claimedAt !== undefined
+      && (!Number.isSafeInteger(account.claimedAt) || account.claimedAt <= 0)) return false
+  }
+  return state.activeId === null ? state.accounts.length === 0 : ids.has(state.activeId)
+}
+
+function tokens(input: unknown) {
+  if (typeof input === 'string' && /^\d+$/.test(input.trim())) input = Number(input)
+  return Number.isSafeInteger(input) && Number(input) > 0 ? Number(input) : undefined
+}
 export const compatible = (model: Model) => model.context === null || model.context >= MIN_CONTEXT_WINDOW
 
 export function accountLabel(input: unknown) {
@@ -94,7 +111,7 @@ export function modelsFrom(rows: readonly Record<string, any>[], key?: string, d
 
 /** A submitted setting may narrow a declared capability, never introduce one. */
 export function validateOverrides(account: Account, value: unknown): Overrides {
-  const { modelOverrides } = validateSelection({ enabledModelIds: null, modelOverrides: value })
+  const { modelOverrides } = validateSelection({ enabledModelIds: null, modelOverrides: value }, validId)
   if (account.kind === 'host' && Object.keys(modelOverrides).length) {
     throw new InputError('请在原 Harness 果办提供方中调整模型能力')
   }
@@ -162,28 +179,42 @@ function readAccount(raw: any): Account {
   if (raw.kind === 'host' && raw.id === HOST_PROVIDER) {
     return { ...fields, kind: 'host', models: modelsFrom(raw.models, undefined, true) }
   }
-  const overrides = validateSelection({ enabledModelIds: null, modelOverrides: raw.overrides ?? {} }).modelOverrides
+  const overrides = validateSelection({ enabledModelIds: null, modelOverrides: raw.overrides ?? {} }, validId).modelOverrides
   if (raw.kind === 'native' && raw.id !== HOST_PROVIDER) {
-    return { ...fields, kind: 'native', grant: readGrant(raw.grant), models: modelsFrom(raw.models), overrides }
+    const claimedAt = Number.isSafeInteger(raw.claimedAt) && raw.claimedAt > 0 && raw.claimedAt <= Date.now() ? raw.claimedAt : undefined
+    return { ...fields, kind: 'native', grant: readGrant(raw.grant), claimedAt, models: modelsFrom(raw.models), overrides }
   }
   if (raw.kind !== 'gateway' || raw.id === HOST_PROVIDER) throw new Error('Unknown OfficeAce source')
   const apiKey = validateOfficeAceApiKey(raw.apiKey)
   return { ...fields, kind: 'gateway', baseUrl: normalizeOfficeAceBaseUrl(raw.baseUrl), apiKey, models: modelsFrom(raw.models, apiKey), overrides }
 }
 
+// Atomic saves replace the inode. Include the modification time and size to
+// also detect an external editor changing the same file in place.
+function fileSignature(path: string) {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+  return stat && { size: stat.size, id: [stat.dev, stat.ino, stat.mtimeNs, stat.size].join(':') }
+}
+
 export class OfficeAceStore {
   #state = empty()
   #unreadable = false
+  #fileSignature?: string
 
   constructor() {
     try {
-      if (statSync(FILE).size > LIMIT_BYTES) throw new Error('OfficeAce store too large')
+      const signature = fileSignature(FILE)
+      if (!signature) return
+      this.#fileSignature = signature.id
+      if (signature.size > LIMIT_BYTES) throw new Error('OfficeAce store too large')
       const raw = JSON.parse(readFileSync(FILE, 'utf8'))
       if (raw?.version !== 1 || !Array.isArray(raw.accounts) || typeof raw.autoSwitch !== 'boolean') throw new Error()
       const accounts: Account[] = raw.accounts.map(readAccount)
       const ids = new Set(accounts.map(account => account.id))
       if (ids.size !== accounts.length || (ids.size ? !ids.has(raw.activeId) : raw.activeId !== null)) throw new Error()
-      this.#state = { version: 1, accounts, activeId: raw.activeId, autoSwitch: raw.autoSwitch }
+      const stateRevision = Number.isSafeInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0
+      this.#state = { version: 1, revision: stateRevision, accounts, activeId: raw.activeId, autoSwitch: raw.autoSwitch }
+      if (!validState(this.#state)) throw new Error()
     } catch (error: any) {
       if (error?.code !== 'ENOENT') this.#unreadable = true
     }
@@ -195,15 +226,33 @@ export class OfficeAceStore {
   }
 
   get active() { return this.#state.accounts.find(a => a.id === this.#state.activeId) }
+  get revision() { return this.#state.revision }
+
+  // Check-in metadata does not invalidate the account or its catalog revision.
+  // A late reply must never restore a removed account or follow an account switch.
+  recordClaim(account: NativeAccount, at = Date.now()) {
+    const current = this.state
+    const saved = current.accounts.find(a => a.id === account.id)
+    if (saved?.kind !== 'native' || saved.grant.subject !== account.grant.subject) return
+    saved.claimedAt = at
+    const next = { ...current, revision: current.revision + 1 }
+    try { this.#write(next) }
+    catch { /* A local write failure must not turn a confirmed reward into a failed claim. */ }
+    this.#state = next
+    return saved.claimedAt
+  }
 
   // Persist rotation without invalidating prepared calls bound to this account.
+  // A credential rotation is not a configuration change: keep State.revision
+  // so the request that triggered the refresh still matches its snapshot.
   // Account replacement or deletion invalidates its grant by reference.
   rotate(grant: Grant, previous: Grant['token'], token: Grant['token'], signal: AbortSignal) {
     const current = this.state
     const account = current.accounts.find(a => a.kind === 'native' && a.grant === grant)
     if (!account || account.kind !== 'native' || previous !== grant.token) throw new StateConflictError('果办授权已变化，请重试')
     signal.throwIfAborted()
-    this.#write({ ...current, accounts: current.accounts.map(a => a === account ? { ...account, grant: { ...grant, token } } : a) })
+    account.grant = { ...grant, token }
+    this.#write(current)
     grant.token = token
   }
 
@@ -211,22 +260,34 @@ export class OfficeAceStore {
   // must never restore an account removed or replaced while the request was out.
   commit(previous: State, patch: Partial<State>, signal: AbortSignal) {
     signal.throwIfAborted()
-    if (this.state !== previous) throw new StateConflictError('果办配置已变化，请刷新后重试')
-    const next = { ...previous, ...patch }
+    if (this.state.revision !== previous.revision) throw new StateConflictError('果办配置已变化，请刷新后重试')
+    const next = { ...previous, ...patch, revision: previous.revision + 1 }
     this.#write(next)
     this.#state = next
   }
 
   #write(next: State) {
+    if (!validState(next)) throw new InputError('果办配置状态无效，已拒绝写入')
     const text = JSON.stringify(next)
     if (Buffer.byteLength(text) > LIMIT_BYTES) throw new InputError('果办配置过大，请减少账号或模型数量')
     const tmp = FILE + '.' + randomUUID() + '.tmp'
     try {
       mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 })
       writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
+      // Flush the new file before the rename publishes it: a crash must leave
+      // either the old valid file or the new valid file, never an empty inode.
+      try { const fd = openSync(tmp, 'r+'); try { fsyncSync(fd) } finally { closeSync(fd) } } catch {}
+      const signature = fileSignature(tmp)
+      if (!signature || fileSignature(FILE)?.id !== this.#fileSignature) {
+        throw new InputError('果办配置文件已在其他位置更改，请重载插件后重试')
+      }
+      try { copyFileSync(FILE, FILE + '.bak') } catch { /* First write has no previous file. */ }
       renameSync(tmp, FILE)
-    } catch {
+      try { const fd = openSync(CONFIG_DIR, 'r'); try { fsyncSync(fd) } finally { closeSync(fd) } } catch { /* Windows cannot fsync a directory. */ }
+      this.#fileSignature = signature.id
+    } catch (error) {
       try { rmSync(tmp, { force: true }) } catch {}
+      if (error instanceof InputError) throw error
       throw new InputError('果办配置保存失败，请检查本地配置目录的写入权限')
     }
   }

@@ -54,7 +54,7 @@
     "@deepseek-ai/schemastery": "3.18.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
@@ -84,7 +84,7 @@
     "check:release": "pnpm run build && node --import tsx/esm scripts/check-release.ts && pnpm run verify:entry",
     "check:package": "node --import tsx/esm scripts/check-package.ts",
     "verify:entry": "node --import tsx/esm scripts/verify-entry.ts",
-    "build": "tsc -p tsconfig.build.json && pnpm run build:client",
+    "build": "node --import tsx/esm scripts/clean-dist.ts && tsc -p tsconfig.build.json && pnpm run build:client",
     "build:client": "node --import tsx/esm scripts/build-client.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json && tsc --noEmit -p tsconfig.scripts.json && tsc --noEmit -p tsconfig.client.json",
     "release:prepare": "node --import tsx/esm scripts/release.ts",
