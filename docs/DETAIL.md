@@ -1,4 +1,4 @@
-# CodeArts Dock
+# Maguo Dock
 
 **Use Huawei Cloud CodeArts and OfficeAce in DeepSeek Harness.**
 
@@ -8,7 +8,7 @@ An unofficial third-party plugin, unaffiliated with Huawei and DeepSeek / Harnes
 
 ## Optional OfficeAce support
 
-Open **Settings → CodeArts Dock → OfficeAce → Accounts** and select **Authorize in browser** to sign in with Huawei Cloud. No extra plugin or API key is required. After your first connection, select **Manage models** to review the catalog. The OfficeAce card in **Settings → Models** opens the same page.
+Open **Settings → Maguo Dock → OfficeAce → Accounts** and select **Authorize in browser** to sign in with Huawei Cloud. No extra plugin or API key is required. After your first connection, select **Manage models** to review the catalog. The OfficeAce card in **Settings → Models** opens the same page.
 
 CodeArts and OfficeAce share four tabs. Switching providers keeps the current tab open. Each provider has its own model drafts and activity history. In **Accounts**, add or switch accounts, rename built-in or custom gateway accounts, check credits, or check in manually for the current built-in account.
 

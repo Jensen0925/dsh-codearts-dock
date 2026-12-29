@@ -1,6 +1,6 @@
-# CodeArts Dock 免责声明
+# Maguo Dock 免责声明
 
-适用于 `dsh-codearts-dock`（CodeArts Dock · 码道驿站）的源码、npm 包、GitHub 分发文件、插件索引和相关文档。更新日期：2026 年 11 月 25 日。
+适用于 `dsh-codearts-dock`（Maguo Dock · 码果驿站）的源码、npm 包、GitHub 分发文件、插件索引和相关文档。更新日期：2026 年 11 月 25 日。
 
 ## 1. 非官方项目与商标
 

@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="icons/dsh-codearts-dock-256.png" width="96" alt="CodeArts Dock icon" />
+<img src="icons/dsh-codearts-dock-256.png" width="96" alt="Maguo Dock icon" />
 
-# CodeArts Dock · 码道驿站
+# Maguo Dock · 码果驿站
 
 **Use Huawei Cloud CodeArts in DeepSeek Harness, with optional OfficeAce support.**
 
@@ -32,9 +32,11 @@ Separate CodeArts and OfficeAce settings · Model tests · Streaming and tool ca
 
 Available capabilities depend on the selected model.
 
-### Optional OfficeAce connection (2.0 beta)
+### Optional OfficeAce connection
 
-Open **Settings → CodeArts Dock → OfficeAce → Accounts** and select **Authorize in browser** to sign in with Huawei Cloud. **No additional plugin or API key is required.** After your first connection, select **Manage models** to review the catalog. You can also select **Manage models** on the OfficeAce card in **Settings → Models**.
+> Version `2.0.0` renames CodeArts Dock to Maguo Dock and adds OfficeAce support. Update the existing `dsh-codearts-dock` package to keep your CodeArts accounts and settings.
+
+Open **Settings → Maguo Dock → OfficeAce → Accounts** and select **Authorize in browser** to sign in with Huawei Cloud. **No additional plugin or API key is required.** After your first connection, select **Manage models** to review the catalog. You can also select **Manage models** on the OfficeAce card in **Settings → Models**.
 
 CodeArts and OfficeAce share four tabs. Switching providers keeps the current tab open. Each provider has its own model drafts and activity history.
 
@@ -45,11 +47,11 @@ CodeArts and OfficeAce share four tabs. Switching providers keeps the current ta
 OfficeAce and CodeArts require separate authorization. Each service determines your available credits. This unofficial beta integration may break if upstream interfaces change. Existing Harness `officeace` connections and custom gateways remain supported. **Temporary Huawei Cloud credentials, renewal credentials, and custom gateway keys are stored locally in plain text.** See the [setup guide](docs/USAGE.md#接入果办-officeace) and [security notes](SECURITY.md#果办-officeace) in Chinese.
 
 <p align="center">
-  <img src="docs/assets/market-overview.png" width="960" alt="CodeArts Dock overview: manage CodeArts accounts, credits, and models in DeepSeek Harness" />
+  <img src="docs/assets/market-overview.png" width="960" alt="Maguo Dock overview: manage CodeArts and OfficeAce accounts, credits, and models in DeepSeek Harness" />
 </p>
-
 <p align="center">
-  <img src="docs/assets/dsh-codearts-dock-model-picker.png" width="640" alt="CodeArts model picker, promotion labels, and credit indicator in a Harness conversation" />
+  <img src="docs/assets/dsh-codearts-dock-model-picker.png" width="640" alt="CodeArts model picker, promotion labels, and credit indicator in a Harness conversation" /><br>
+  <sub>Model picker from an earlier release. Group names and available models depend on your version and account.</sub>
 </p>
 
 ## Install & update
@@ -104,7 +106,7 @@ The steps below cover CodeArts. For OfficeAce only, follow the [OfficeAce setup 
 
 ### 1. Add an account
 
-Open **Settings → CodeArts Dock → Accounts**. **Browser authorization** is selected by default on first use. Click **Authorize in browser** and sign in on the official Huawei Cloud page. If you already have accounts, first click **Add an account**. The plugin verifies the connection before adding the account. Authorizing the same account again updates its credentials.
+Open **Settings → Maguo Dock → Accounts**. **Browser authorization** is selected by default on first use. Click **Authorize in browser** and sign in on the official Huawei Cloud page. If you already have accounts, first click **Add an account**. The plugin verifies the connection before adding the account. Authorizing the same account again updates its credentials.
 
 Authorization uses the Huawei Cloud account already signed in to your browser. To switch accounts, cancel any pending authorization and open **Add another account → Open Huawei Cloud sign-in page**. Sign out on the Huawei Cloud website, sign in to the intended account, then return to the plugin and click **Authorize in browser**.
 
@@ -116,7 +118,7 @@ For instructions on obtaining AK/SK, see Huawei Cloud's [access key guide](https
 
 ### 2. Choose a model and start chatting
 
-Wait for the live catalog to sync and check how many models are available in chat. Return to your conversation and choose a model from the **码道驿站 CodeArts Dock** group in the model picker.
+Wait for the live catalog to sync and check how many models are available in chat. Return to your conversation and choose a model from the **码果驿站 Maguo Dock** group in the model picker.
 
 If there are no selectable models, open **Manage models**, select at least one model with a context window of 128K or more and click **Save model settings**. Click **Test model** to check availability. Tests send real requests and may consume credits.
 
@@ -140,7 +142,7 @@ Your manual selection survives restarts. Automatic switching is off by default. 
 
 - **Model filters** help you find models by name, ID, enabled status, or image and reasoning support. Sort by name or credit multiplier.
 - **Model settings** let you adjust image input, whether reasoning can be turned off, the default reasoning level, and context length directly in each model’s row. Preview how many models will appear in chat after saving. Drafts stay separate for each account and gateway while the settings page is open. Save before closing it.
-- **Manage models in Harness** from **Settings → Models → CodeArts Dock → Manage models** on versions with native provider cards. Harness saves CodeArts model choices and overrides per account and gateway in the current profile’s `cordis.patch.yml`. Changes take effect immediately. The gateway supplies the full catalog dynamically. See [storage and migration](docs/USAGE.md#本机配置与旧版迁移) (Chinese).
+- **Manage models in Harness** from **Settings → Models → Maguo Dock → Manage models** on versions with native provider cards. Harness saves CodeArts model choices and overrides per account and gateway in the current profile’s `cordis.patch.yml`. Changes take effect immediately. The gateway supplies the full catalog dynamically. See [storage and migration](docs/USAGE.md#本机配置与旧版迁移) (Chinese).
 - **Test enabled models** lets you review the account, model list, and request count before sending text requests. Choose compatible enabled models in the filtered results or across the catalog. Review failures and retry just those models.
 - **Test model** immediately sends one short text request. The result shows availability and response time or explains why the request failed. Tests may consume credits.
 
@@ -189,7 +191,7 @@ If a reply stops after partial output, the plugin does not resend the request au
 
 Accounts, preferences, and check-in records are copied once into Dock’s own directory; existing Dock data takes priority and old files remain intact. Imported automatic check-ins and account switching start disabled.
 
-Dock owns `codearts-dock` and can coexist with a plugin using `codearts`. For an older conversation or default model, use “Switch to CodeArts Dock” beside the composer to keep the available model and reasoning effort, or choose “码道驿站 CodeArts Dock” in the model picker.
+Dock owns `codearts-dock` and can coexist with a plugin using `codearts`. For an older conversation or default model, use “Switch to Maguo Dock” beside the composer to keep the available model and reasoning effort, or choose “码果驿站 Maguo Dock” in the model picker.
 
 Each plugin maintains its own accounts, credentials, check-in records, and schedules. For daily use with the same account, we recommend one primary plugin. Rename older `CODEARTS_*` environment variables to `CODEARTS_DOCK_*` for Dock.
 
@@ -214,7 +216,11 @@ pnpm test
 pnpm run build
 ```
 
-Host module source is in `src/`, with build output in `dist/`. The browser entry `client.js` is generated from `src/client.ts`; include both the source and generated file when changing the client. Live gateway tests with `pnpm run test:live` may consume account credits. Host integration tests detect the installed Harness app on macOS; on other platforms, set `DSH_INSTALL_DIR` to the installation directory.
+`pnpm test` runs the offline suite in three time zones. Use `pnpm run test:quick` for the current time zone only. With the [optional browser tools](docs/ARCHITECTURE.md#离线浏览器复核) installed, `pnpm run test:browser` checks imports and concurrent edits in headless Chrome.
+
+`pnpm run bench:models` compares the full catalog and summary sizes for 10,000 synthetic models. It times in-memory view generation and conditional reads, excluding profile I/O, networking and rendering.
+
+Host module source is in `src/`, with build output in `dist/`. The browser entry `client.js` is generated from `src/client.ts`. Include both the source and generated file when changing the client. Live gateway tests with `pnpm run test:live` may consume account credits. Host integration tests detect the installed Harness app on macOS. On other platforms, set `DSH_INSTALL_DIR` to the installation directory.
 
 The following detailed documents are in Chinese:
 
