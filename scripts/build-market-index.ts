@@ -33,22 +33,25 @@ const registryArg = args.find((a) => a.startsWith('--registry='))
 const registry = registryArg ? registryArg.slice('--registry='.length) : REGISTRY
 
 /**
- * Real publish time from the registry, or undefined when the version is not there.
+ * Read the published manifest and its timestamp from the same registry response.
  *
  * The full `application/json` packument is requested on purpose: the abbreviated
  * `install-v1+json` form omits `time` entirely, so asking for it would return
  * "no publish time" for a version that plainly has one.
  */
-async function publishedAt(version) {
+async function publishedRelease(version: string) {
   try {
     const response = await fetch(`${registry}${encodeURIComponent(pkg.name)}`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(10000),
     })
     if (!response.ok) return undefined
-    const body = await response.json() as { time?: Record<string, string> }
+    const body = await response.json() as {
+      time?: Record<string, string>
+      versions?: Record<string, { displayName?: string; description?: string }>
+    }
     const stamp = Date.parse(body?.time?.[version] ?? '')
-    return Number.isFinite(stamp) ? Math.floor(stamp / 1000) : undefined
+    return Number.isFinite(stamp) ? { timestamp: Math.floor(stamp / 1000), manifest: body.versions?.[version] } : undefined
   } catch {
     return undefined
   }
@@ -59,7 +62,7 @@ const source =
     ? { type: 'npm', ...(registry === REGISTRY ? {} : { registry }) }
     : { type: 'git', url: ROOT, commit: gitCommit! }
 
-const fromRegistry = await publishedAt(pkg.version)
+const fromRegistry = await publishedRelease(pkg.version)
 if (mode === 'npm' && fromRegistry === undefined) {
   // Printed, not thrown: this is the ordinary state right before a release, and
   // a stack trace makes it look like the generator is broken.
@@ -68,7 +71,13 @@ if (mode === 'npm' && fromRegistry === undefined) {
   )
   process.exit(1)
 }
-const publishTimestamp = fromRegistry ?? Math.floor(Date.now() / 1000)
+// Development commits keep the last version number until release:prepare.
+// Do not repin an old npm install with the next release's branding or features.
+if (mode === 'npm' && (fromRegistry.manifest?.displayName !== pkg.displayName || fromRegistry.manifest?.description !== pkg.description)) {
+  console.error(`The published metadata for ${pkg.name}@${pkg.version} differs from this checkout. Repin from the release commit after publishing.`)
+  process.exit(2)
+}
+const publishTimestamp = fromRegistry?.timestamp ?? Math.floor(Date.now() / 1000)
 
 // The icon is served from raw.githubusercontent, which needs a ref rather than a
 // package name. A git source already carries a reviewed commit; an npm source
@@ -78,12 +87,12 @@ const iconRef = gitCommit ?? `v${pkg.version}`
 
 const index = {
   format: 1,
-  title: { zh: 'CodeArts Dock 插件索引', en: 'CodeArts Dock plugin index' },
+  title: { zh: 'Maguo Dock 插件索引', en: 'Maguo Dock plugin index' },
   description: { zh: '项目维护的第三方插件索引；非官方审核或推荐。', en: 'Project-maintained third-party index; not an official review or endorsement.' },
   metadata: { categories: { models: { title: { zh: '模型接入', en: 'Model providers' } } } },
   plugins: [{
     name: pkg.name,
-    title: { zh: pkg.displayName, en: 'CodeArts Dock' },
+    title: { zh: pkg.displayName, en: 'Maguo Dock' },
     description: { zh: pkg.description, en: 'Use Huawei Cloud CodeArts and OfficeAce in DeepSeek Harness. Browser sign-in, no extra proxy. Accounts, models, and credits in one place, with streaming replies, visible reasoning, and tool calls. Unofficial third-party plugin.' },
     author: 'Jensen0925',
     homepage: ROOT,

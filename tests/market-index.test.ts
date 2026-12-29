@@ -17,10 +17,11 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { readFileSync, readdirSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findInstalledHost, loadInstalledHostPackage } from './helpers/installed-host.ts'
 import { compareVersions } from '../scripts/semver.ts'
 
@@ -33,6 +34,41 @@ type MarketIndexModule = {
   parseMarketIndex(index: unknown, sourceUrl: string): { plugins: Array<{ name: string; versions: MarketVersion[] }> }
   marketInstallTarget(name: string, version: MarketVersion): { spec: string }
 }
+
+test('npm repinning requires the published title and description even when the version is unchanged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dock-market-'))
+  try {
+    const script = 'scripts/build-market-index.ts'
+    mkdirSync(join(dir, 'scripts'))
+    copyFileSync(join(root, script), join(dir, script))
+    copyFileSync(join(root, 'package.json'), join(dir, 'package.json'))
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    const target = join(dir, 'market-index.json')
+    writeFileSync(target, 'previous index')
+    const generate = (manifest: object) => {
+      const registry = { time: { [pkg.version]: '2026-12-01T00:00:00Z' }, versions: { [pkg.version]: manifest } }
+      return spawnSync(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', `
+        globalThis.fetch = async () => Response.json(${JSON.stringify(registry)})
+        process.argv.push('build-market-index.ts', '--npm')
+        await import(${JSON.stringify(pathToFileURL(join(dir, script)).href)})
+      `], { cwd: root, encoding: 'utf8' })
+    }
+    const published = { displayName: pkg.displayName, description: pkg.description }
+    for (const old of [{ displayName: 'Previous name' }, { description: 'Previous features' }]) {
+      const mismatch = generate({ ...published, ...old })
+      assert.equal(mismatch.status, 2, mismatch.stderr)
+      assert.equal(readFileSync(target, 'utf8'), 'previous index')
+    }
+    const match = generate(published)
+    assert.equal(match.status, 0, match.stderr)
+    const [entry] = JSON.parse(readFileSync(target, 'utf8')).plugins
+    assert.equal(entry.title.zh, published.displayName)
+    assert.equal(entry.description.zh, published.description)
+    assert.equal(entry.versions[0].version, pkg.version)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('market index remains installable and references valid assets', async () => {
 const read = (name) => readFileSync(join(root, name), 'utf8')

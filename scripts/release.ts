@@ -60,7 +60,9 @@ try {
     cwd: root,
     stdio: 'inherit',
   })
-} catch {
+} catch (error) {
+  // The generator already explained a published manifest mismatch.
+  if (error.status === 2) process.exit(2)
   const listed = await registryVersions(version)
   console.error(
     `\n${pkg.name}@${version} is not on the registry, so the index cannot record its publish time.${
