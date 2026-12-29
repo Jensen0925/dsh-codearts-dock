@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
         const PROVIDER_ID = 'codearts-dock';
         const OFFICEACE_PROVIDER_ID = 'officeace-dock';
         /** Replaced by scripts/build-client.ts with package.json's version. */
-        const PACKAGE_VERSION = '1.10.0';
+        const PACKAGE_VERSION = '2.0.0';
         /**
          * Notifications that a credit reading became stale.
          *
