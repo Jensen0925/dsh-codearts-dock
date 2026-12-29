@@ -12,6 +12,7 @@ import { InputError, StateConflictError, validateSelection, type ModelSelection 
 import { normalizeEffort, reasoningLevels } from '../reasoning.js'
 import { normalizeOfficeAceBaseUrl, validateOfficeAceApiKey } from './transport.js'
 import { readGrant, type Grant } from './auth.js'
+import { disabledVersion } from './contract.js'
 
 export const HOST_PROVIDER = 'officeace'
 export const OFFICEACE = { id: 'officeace-dock', name: '果办 OfficeAce', channel: '果办' }
@@ -75,6 +76,14 @@ export const compatible = (model: Model) => model.context === null || model.cont
 export function accountLabel(input: unknown) {
   if (!validText(input, 64)) throw new InputError('果办账号名称须为 1 到 64 个字符')
   return input.trim()
+}
+
+/** An explicit withdrawal of every version is authoritative on refresh.
+ * An empty or malformed response must still preserve the last good catalog. */
+export function nativeModelsFrom(rows: readonly Record<string, unknown>[], refreshing = false): Model[] {
+  const available = rows.filter(row => !disabledVersion(row))
+  if (refreshing && !available.length && rows.length && rows.every(row => validId(row.id))) return []
+  return modelsFrom(available)
 }
 
 /** Whitelist catalog metadata before it reaches the picker, status API or disk. */
@@ -186,7 +195,7 @@ function readAccount(raw: any): Account {
   const overrides = validateSelection({ enabledModelIds: null, modelOverrides: raw.overrides ?? {} }, validId).modelOverrides
   if (raw.kind === 'native' && raw.id !== HOST_PROVIDER) {
     const claimedAt = Number.isSafeInteger(raw.claimedAt) && raw.claimedAt > 0 && raw.claimedAt <= Date.now() ? raw.claimedAt : undefined
-    return { ...fields, kind: 'native', grant: readGrant(raw.grant), claimedAt, models: modelsFrom(raw.models), overrides }
+    return { ...fields, kind: 'native', grant: readGrant(raw.grant), claimedAt, models: raw.models.length ? modelsFrom(raw.models) : [], overrides }
   }
   if (raw.kind !== 'gateway' || raw.id === HOST_PROVIDER) throw new Error('Unknown OfficeAce source')
   const apiKey = validateOfficeAceApiKey(raw.apiKey)

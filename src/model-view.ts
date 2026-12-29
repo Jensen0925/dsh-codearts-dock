@@ -22,7 +22,7 @@ export function modelTestRevision(model: ModelInfo, override?: ModelOverride) {
   return createHash('sha256').update(JSON.stringify([
     model.id, model.context, model.maxOutput, model.supportsImages, model.allowOff,
     model.strengths, model.defaultStrength, override?.context, override?.images,
-    override?.allowOff, override?.defaultStrength,
+    override?.allowOff, override?.defaultStrength, model.displayEnabled !== false,
   ])).digest('base64url')
 }
 
@@ -52,16 +52,18 @@ function encode(value: unknown) {
 function countModels({ catalog }: ModelView) {
   const enabled = catalog.enabledIds && new Set(catalog.enabledIds)
   const counts = { total: 0, enabled: 0, compatible: 0 }
+  let editorTotal = 0
   for (const raw of catalog.models()) {
     const model = catalog.effective(raw)
     if (!model) continue
     counts.total++
+    if (model.displayEnabled !== false && model.context >= MIN_CONTEXT_WINDOW) editorTotal++
     if (!enabled || enabled.has(model.id)) {
       counts.enabled++
       if (model.context >= MIN_CONTEXT_WINDOW) counts.compatible++
     }
   }
-  return counts
+  return { counts, editorTotal }
 }
 
 function editorRows({ catalog }: ModelView, now: number) {
@@ -75,6 +77,7 @@ function editorRows({ catalog }: ModelView, now: number) {
     const { strengths, defaultStrength } = reasoningLevels(model)
     return [{
       enabled: !selection || selection.has(model.id),
+      ...(model.displayEnabled === false ? { displayEnabled: false } : {}),
       testRevision: modelTestRevision(upstream, overrides[model.id]),
       overrides: overrides[model.id] ?? null,
       id: model.id,
@@ -125,7 +128,7 @@ function sameInputs(before: unknown[], after: unknown[]) {
  * on a conditional request. The full representation still determines the ETag. */
 export function createModelReader(deps: ModelView) {
   let editor: { inputs: unknown[]; tag: string; at: number; until: number } | undefined
-  let summary: { inputs: unknown[]; counts: ReturnType<typeof countModels> } | undefined
+  let summary: { inputs: unknown[]; value: ReturnType<typeof countModels> } | undefined
   return (view?: string | null, validator?: string) => {
     const { catalog } = deps
     if (view === 'promotions') {
@@ -148,8 +151,8 @@ export function createModelReader(deps: ModelView) {
     }
     const roster = [catalog.models(), catalog.enabledIds, catalog.overrides]
     if (view === 'summary') {
-      if (!summary || !sameInputs(summary.inputs, roster)) summary = { inputs: roster, counts: countModels(deps) }
-      return encode({ ...status, counts: summary.counts, error: Boolean(catalog.lastError) })
+      if (!summary || !sameInputs(summary.inputs, roster)) summary = { inputs: roster, value: countModels(deps) }
+      return encode({ ...status, ...summary.value, error: Boolean(catalog.lastError) })
     }
 
     const metadata = editorMetadata(deps)

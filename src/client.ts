@@ -6,8 +6,8 @@
  *   • a settings page (`settings.section`) for credentials, the model
  *     catalog, and diagnostics;
  *   • an optional summary on the native Models page for this provider;
- *   • a credit chip beside the composer (`conversation.composer.dock`) that
- *     stays out of the way unless a 码道 model is selected.
+ *   • a credit chip beside the composer (`conversation.input.right`) for
+ *     the selected Dock provider.
  *
  * The Host half manages gateway work and browser authorization. An optional
  * linked OfficeAce provider retains its independent accounts and credits.
@@ -244,6 +244,7 @@ window.__ModuleLoader__.load({
       "health.available": ["可用", "Available"],
       "health.insufficient": ["余额不足", "Insufficient credits"],
       "health.credentials": ["凭证失效或权限不足", "Invalid credentials or permissions"],
+      "health.model_disabled": ["模型服务未启用", "Model service disabled"],
       "health.rate_limited": ["被限流", "Rate limited"],
       "health.network": ["网络异常", "Network error"],
       "health.gateway": ["上游异常", "Gateway error"],
@@ -291,7 +292,6 @@ window.__ModuleLoader__.load({
       'models.contextLength': ['上下文长度', 'Context length'],
       'models.contextDefault': ['默认', 'Default'],
       'models.contextHint': ['为兼容宿主默认压缩预算，上下文至少为 128K；旧的小窗口配置将恢复模型默认值。', 'Context must be at least 128K for the Host’s default compaction budget; older smaller selections revert to the model default.'],
-      'models.contextUnsupported': ['该模型上下文不足 128K，无法满足宿主默认压缩预算。', 'This model has less than 128K context and cannot support the Host’s default compaction budget.'],
       'models.test': ['测试模型', 'Test model'],
       'models.testHint': ['每个模型发送一次简短文本请求，可能消耗积分或产生费用。', 'Each model receives one short text request. Tests may use credits or incur charges.'],
       'models.testSuccess': ['✓ 可用（{seconds}s）', '✓ Available ({seconds}s)'],
@@ -345,6 +345,7 @@ window.__ModuleLoader__.load({
       'diag.partial': ['已收到部分输出，插件未自动重发。请先核对回复和工具执行结果，再决定是否继续。', 'Partial output received. Dock did not replay the request. Review the response and any tool actions before continuing.'],
       'diag.before': ['尚未收到回复', 'No output received'],
       'diag.credentials': ['检查登录状态和服务权限，必要时重新授权。', 'Check your sign-in and service permissions. Reauthorize if needed.'],
+      'diag.model_disabled': ['请重读模型目录并选择其他可用模型。', 'Reload the catalog and choose another available model.'],
       'diag.rate_limited': ['请求过于频繁，请稍后再试。', 'Too many requests. Try again later.'],
       'diag.chatRateLimit': ['服务限流。若对话仍在重试，可等待或在对话中停止。', 'Rate limited. If the chat is still retrying, wait or stop it there.'],
       'diag.insufficient': ['检查积分，或选择有足够额度的账号。', 'Check your credits or choose another account.'],
@@ -616,6 +617,7 @@ window.__ModuleLoader__.load({
       'models.discard': ['放弃修改', 'Discard'],
       'models.draftConflict': ['已保留草稿。其他窗口的选择或模型目录已更新，请核对最新配置后再保存。', 'Draft kept. Review the latest selection or catalog changes before saving.'],
       'models.checkDraft': ['在最新配置上核对修改', 'Review edits on latest settings'],
+      'models.hiddenDraft': ['有 {count} 个模型已隐藏或下架。要放弃它们的未保存修改，继续核对其余草稿吗？取消可保留全部草稿。', 'Edits to {count} hidden or removed models cannot be applied. Discard those edits and review the rest? Cancel to keep all drafts.'],
       'models.reviewed': ['已将你的修改叠加到最新配置，请核对标有“未保存”的模型后再保存。', 'Your edits are shown on the latest settings. Check the unsaved models before saving.'],
       'models.discardWithdrawn': ['保留已下架的模型会超过 {limit} 条配置上限。要清除当前账号在此网关已下架的 {count} 个模型的选择和参数，并保存本次修改吗？取消会保留原配置和草稿。', 'Keeping unavailable models would exceed the limit of {limit} entries. Clear selections and overrides for all {count} unavailable models on this account and gateway, and save your edits? Cancel to keep the existing settings and draft.'],
       'models.versionMissing': ['此服务未提供模型选择版本，请更新插件并重新打开设置。', 'Update the plugin and reopen settings to use versioned model saves.'],
@@ -627,8 +629,8 @@ window.__ModuleLoader__.load({
       'models.allowOff': ['可关闭思考', 'Can disable'],
       'models.effort': ['默认推理强度', 'Default reasoning'],
       'models.empty': [
-        '上游没有返回任何模型。先确认凭证可用，再重读目录。',
-        'Upstream returned no models. Check the credential, then reload the catalog.',
+        '当前目录暂无可用模型，请重读模型目录。',
+        'No models are available in this catalog. Reload the catalog to check again.',
       ],
       'models.refreshFailed': ['刷新失败', 'Refresh failed'],
       'models.count': ['个数', 'Count'],
@@ -778,6 +780,13 @@ window.__ModuleLoader__.load({
       'chip.switchTo': ['切换到 {account}', 'Switch to {account}'],
       'chip.refresh': ['刷新', 'Refresh'],
       'chip.dataSource': ['额度数据来自华为云码道', 'Credit data from Huawei Cloud CodeArts'],
+      'chip.officeTitle': ['果办账号与积分', 'OfficeAce accounts and credits'],
+      'chip.officeRefresh': ['刷新果办账号列表和当前内置账号的积分', 'Refresh OfficeAce accounts and the current built-in account’s credits'],
+      'chip.officeSource': ['积分来自华为云果办', 'Credits from Huawei Cloud OfficeAce'],
+      'chip.afterSwitch': ['切换后查看', 'Switch to view'],
+      'chip.hostCredits': ['原提供方管理', 'Provider managed'],
+      'chip.gatewayCredits': ['网关管理', 'Gateway managed'],
+      'chip.unavailable': ['积分暂不可用', 'Credits unavailable'],
       'chip.updatedAt': ['更新于 {time}', 'Updated {time}'],
       'chip.noCredential': ['未配置凭证', 'No credentials'],
       'chip.noCredentialHint': [
@@ -2092,6 +2101,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-pop-table thead th.dcad-pop-num{text-align:right}
 .dcad-pop-table tbody td{padding:10px 0;vertical-align:top}
 .dcad-pop-num{width:43%;text-align:right;font-variant-numeric:tabular-nums}
+.dcad-pop-balance-note{font-size:12px;color:var(--dsw-alias-label-secondary,#b6b8be)}
 .dcad-pop-balance{display:block;font-size:14px;line-height:20px;font-weight:400;overflow-wrap:anywhere}
 /* The row body is a button so switching accounts is one click, but it must read
    as a row: no border, no fill at rest, the whole cell as the target. */
@@ -2120,6 +2130,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-pop-row-current .dcad-pop-name{font-weight:600}
 .dcad-pop-dot{flex:none;width:6px;height:6px;border-radius:50%;margin-top:7px}
 .dcad-pop-dot-ok{background:var(--dsw-alias-state-success-primary,#22a06b)}
+.dcad-pop-dot-idle{background:var(--dsw-alias-label-tertiary,#999)}
 .dcad-pop-dot-bad{background:var(--dsw-alias-state-error-primary,#ef4444)}
 .dcad-pop-who{display:flex;flex-direction:column;min-width:0}
 .dcad-pop-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
@@ -2175,7 +2186,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       if (!failure || !Number.isSafeInteger(failure.at) || failure.at < 0 || failure.at > 8640000000000000) return null
       return {
         at: failure.at,
-        reason: ['credentials', 'network', 'rate_limited', 'insufficient', 'gateway'].includes(failure.reason) ? failure.reason : 'unknown',
+        reason: ['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'model_disabled'].includes(failure.reason) ? failure.reason : 'unknown',
         phase: ['before_output', 'partial', 'credentials'].includes(failure.phase) ? failure.phase : null,
       }
     }
@@ -3723,6 +3734,12 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       return limit === null || limit >= modelContextMinimum(model)
     }
 
+    // Display eligibility is independent of the user's saved checkboxes.
+    function useModelTabRows(rows) {
+      return useMemo(() => rows?.filter(model =>
+        model.displayEnabled !== false && model.compatible !== false && modelCompatible(model)), [rows])
+    }
+
     function declaresImages(model) {
       return (model.declaredImages ?? model.supportsImages) === true
     }
@@ -3870,7 +3887,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       return props.active || visited ? h(ModelEditor, props) : null
     }
 
-    function ModelEditor({ models, onRefresh, onSaved, active, accountLabel, draftStore, office }) {
+    function ModelEditor({ models, available, onRefresh, onSaved, active, accountLabel, draftStore, office }) {
       const scope = models?.scope ?? null
       const setup = office?.setup
       const disconnected = !!office?.unavailable || !!setup
@@ -3918,8 +3935,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         testView.current = { active, generation: testView.current.generation + 1 }
       }
 
-      const list = models?.models ?? []
-      const hasRatio = useMemo(() => list.some(model => !!model.ratio), [list])
+      // Full-form saves must retain selections and overrides on hidden rows.
+      const list = models.models
+      const hasRatio = useMemo(() => available.some(model => !!model.ratio), [available])
       useEffect(() => { if (sort === 'ratio' && !hasRatio) setSort('default') }, [sort, hasRatio])
       const selectionIsDefault = models?.enabledIds === null || models?.enabledIds === undefined
       // Keep the roster stable across progress ticks, searches and other panels'
@@ -3927,18 +3945,22 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const savedIds = useMemo(() => selectionIsDefault ? null : new Set(models.enabledIds), [models.enabledIds])
       const selected = useMemo(() => enabledIds === null ? savedIds : new Set(enabledIds), [enabledIds, savedIds])
       const isEnabled = useCallback((id) => selected === null || selected.has(id), [selected])
-      const { selectedIds, testableModels, toggled } = useMemo(() => {
-        const selectedIds = [], testableModels = [], toggled = new Set<string>()
+      const byId = useMemo(() => new Map<string, any>(available.map(model => [model.id, model])), [available])
+      const testableModels = useMemo(() => available.filter(model => isEnabled(model.id)), [available, isEnabled])
+      const { selectedIds, toggled, chatCount } = useMemo(() => {
+        const selectedIds = [], toggled = new Set<string>()
+        let chatCount = 0
         for (const model of list) {
-          const enabled = isEnabled(model.id)
-          if (enabled !== (savedIds === null || savedIds.has(model.id))) toggled.add(model.id)
+          const saved = savedIds === null || savedIds.has(model.id)
+          const enabled = byId.has(model.id) ? isEnabled(model.id) : saved
+          if (enabled !== saved) toggled.add(model.id)
           if (!enabled) continue
           selectedIds.push(model.id)
-          if (modelCompatible(model)) testableModels.push(model)
+          // CodeArts can still route a saved model hidden from the editor.
+          if (model.compatible !== false && modelCompatible(model)) chatCount++
         }
-        return { selectedIds, testableModels, toggled }
-      }, [list, isEnabled, savedIds])
-      const byId = useMemo(() => new Map<string, any>(list.map(model => [model.id, model])), [list])
+        return { selectedIds, toggled, chatCount }
+      }, [list, isEnabled, savedIds, byId])
       const changedIds = useMemo(() => {
         const changes = new Set(toggled)
         for (const [id, patch] of Object.entries(overrides)) {
@@ -3959,6 +3981,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const [saveConflict, setSaveConflict] = useState(false)
       const reviewDraft = () => {
         if (!start || busy !== null || editingBlocked) return
+        const missing = new Set([...start.toggles.keys(), ...Object.keys(overrides)].filter(id => !byId.has(id)))
+        if (missing.size && !window.confirm(t('models.hiddenDraft').replace('{count}', String(missing.size)))) return
         const latest = snapshot()
         const ids = new Set<string>(savedIds ?? list.map(model => model.id))
         for (const [id, enabled] of start.toggles) {
@@ -3967,7 +3991,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           if (enabled) ids.add(id)
           else ids.delete(id)
         }
-        setEdits({ ...currentEdits, start: latest, enabledIds: latest.toggles.size ? [...ids] : null })
+        setEdits({ ...currentEdits, start: latest, enabledIds: latest.toggles.size ? [...ids] : null,
+          overrides: Object.fromEntries(Object.entries(overrides).filter(([id]) => byId.has(id))) })
         setSaveConflict(false)
         setNotice({ kind: 'warn', text: t('models.reviewed') })
       }
@@ -3978,15 +4003,15 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         if (!dirty && start) setEdits(current => ({ ...current, start: undefined, enabledIds: null, overrides: {} }))
       }, [draftStore, scope, dirty, enabledIds, overrides, start, editingBlocked, fallback, office?.account?.updatedAt])
       useEffect(() => setPageSize(50), [query, filter, sort, imagesOnly, reasoningOnly])
-      const selectedCount = selectedIds.length
-      const selectionBlocksSave = !office && testableModels.length === 0
+      const selectedCount = testableModels.length
+      const selectionBlocksSave = !office && chatCount === 0
       // A preview or a test freezes the reviewed price, name and capabilities.
       // Avoid serializing thousands of rows while only browsing or editing.
       const testConfiguration = useMemo(() => {
         let key: string
-        return () => key ??= JSON.stringify([testPrincipal, testingBlocked, list.map(model =>
+        return () => key ??= JSON.stringify([testPrincipal, testingBlocked, available.map(model =>
           [isEnabled(model.id), model.name, model.ratio, modelTestConfigurationKey(model, normalizeModelOverride(model, overrides[model.id]))])])
-      }, [testPrincipal, testingBlocked, list, isEnabled, overrides])
+      }, [testPrincipal, testingBlocked, available, isEnabled, overrides])
       currentTestConfiguration.current = testConfiguration
       const stopTests = () => {
         testRequest.current?.abort(); testRequest.current = null; runningConfiguration.current = null
@@ -4079,7 +4104,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       }
       const normalizedQuery = query.trim().toLowerCase()
       const visibleModels = useMemo(() => {
-        const visibleModels = list.filter((model) =>
+        const visibleModels = available.filter((model) =>
           (filter !== 'enabled' || isEnabled(model.id)) &&
           (!imagesOnly || declaresImages(model)) &&
           (!reasoningOnly || (model.declaredStrengths ?? model.strengths)?.length > 0) &&
@@ -4094,7 +4119,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           visibleModels.sort((left, right) => left.name.localeCompare(right.name))
         }
         return visibleModels
-      }, [list, filter, imagesOnly, reasoningOnly, normalizedQuery, isEnabled, sort])
+      }, [available, filter, imagesOnly, reasoningOnly, normalizedQuery, isEnabled, sort])
 
       const toggle = useCallback((id, next) => {
         setNotice(null)
@@ -4158,7 +4183,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 : selectedIds.length === list.length
                   ? null
                   : selectedIds,
-            overrides: Object.fromEntries(list.map((model) => [model.id, normalizeModelOverride(model, overrides[model.id])])
+            overrides: Object.fromEntries(list.map((model) => [model.id, normalizeModelOverride(model, byId.has(model.id) ? overrides[model.id] : undefined)])
               .filter(([, override]) => Object.keys(override).length > 0)),
           }
           const withdrawn = !office && !staleDraft && models.withdrawn
@@ -4197,7 +4222,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         } finally {
           setBusy(null)
         }
-      }, [enabledIds, overrides, start, list, models, onSaved, onRefresh, selectedIds, selectionIsDefault, selectionBlocksSave, staleDraft, busy, editingBlocked, office])
+      }, [enabledIds, overrides, start, list, byId, models, onSaved, onRefresh, selectedIds, selectionIsDefault, selectionBlocksSave, staleDraft, busy, editingBlocked, office])
 
       const discard = useCallback(() => {
         setSaveConflict(false)
@@ -4224,7 +4249,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
       const source = catalogSourceLabel(models.source)
       const filtered = useMemo(() => normalizedQuery || imagesOnly || reasoningOnly
-        ? visibleModels.filter(model => isEnabled(model.id) && modelCompatible(model)) : null,
+        ? visibleModels.filter(model => isEnabled(model.id)) : null,
       [visibleModels, isEnabled, normalizedQuery, imagesOnly, reasoningOnly])
       const openPreview = options => setPreview({ ...options, dirty, account, configuration: testConfiguration() })
       const stalePreview = preview && (preview.account !== account || preview.configuration !== testConfiguration())
@@ -4262,9 +4287,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         h('div', { className: 'dcad-catalog-meta' },
           !setup ? h('span', null, resolving ? t('start.syncing') : noCredentials ? t('cap.unverified')
             : unidentified ? t('cap.accountUnknown') : `${t('cap.account')} · ${account}`) : null,
-          h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', list.length)),
+          h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', available.length)),
           h('span', null, models.providerEnabled === false ? t('start.disabled') :
-            t(dirty ? 'models.afterSave' : 'models.chatCount').replace('{count}', String(disconnected ? 0 : testableModels.length))),
+            t(dirty ? 'models.afterSave' : 'models.chatCount').replace('{count}', String(disconnected ? 0 : chatCount))),
           h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`),
         ),
         preview && active ? h(BatchTestPreview, {
@@ -4308,7 +4333,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           setup ? h('div', { className: 'dcad-empty', role: 'status' },
             h('p', { className: 'dcad-hint' }, setup.message),
             h('button', { type: 'button', className: 'dcad-btn', onClick: setup.manage }, t('diag.account')),
-          ) : list.length === 0
+          ) : available.length === 0
             ? h('p', { className: 'dcad-hint' }, t('models.empty'))
             : visibleModels.length === 0
               ? h('div', { className: 'dcad-empty', role: 'status' },
@@ -4334,9 +4359,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                   const result = testResults[model.id]
                   const testResult = result?.configurationKey === key && result.testPrincipal === testPrincipal ? result : null
                   const contextLimit = modelContextLimit(model)
-                  const contextSupported = modelCompatible(model)
                   const contextChoices = new Map(CONTEXT_OPTIONS.filter(([value]) => contextLimit !== null && value >= modelContextMinimum(model) && value <= contextLimit))
-                  if (contextLimit !== null && contextSupported) {
+                  if (contextLimit !== null) {
                     if (contextLimit <= MAX_CONTEXT_OVERRIDE && !contextChoices.has(contextLimit)) contextChoices.set(contextLimit, formatTokens(contextLimit))
                     if (typeof override.context === 'number' && !contextChoices.has(override.context)) {
                       contextChoices.set(override.context, formatTokens(override.context))
@@ -4365,7 +4389,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                           'aria-label': model.name,
                           title: model.id,
                           className: 'dcad-model-check',
-                          disabled: editingBlocked || busy !== null || (!on && !contextSupported),
+                          disabled: editingBlocked || busy !== null,
                           onChange: (event) => toggle(model.id, event.target.checked),
                         }),
                         h('b', { title: model.id }, model.name),
@@ -4451,7 +4475,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                           className: 'dcad-effort-select',
                           value: override.context ?? '',
                           'aria-label': `${t('models.contextLength')} — ${model.name}`,
-                          disabled: editingBlocked || readOnly || busy !== null || !contextSupported || contextLimit === null,
+                          disabled: editingBlocked || readOnly || busy !== null || contextLimit === null,
                           onChange: (event) => setOverride(model, { context: event.target.value === '' ? null : Number(event.target.value) }),
                         },
                           h('option', { value: '' }, contextLimit === null ? t('models.contextDefault') : `${t('models.contextDefault')}（${formatTokens(contextLimit)}）`),
@@ -4462,14 +4486,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         h('button', {
                           type: 'button', className: 'dcad-btn',
                           'aria-label': `${t('models.test')} — ${model.name}`,
-                          title: t(!contextSupported ? 'models.contextUnsupported' : 'models.testHint'),
-                          disabled: testingBlocked || busy !== null || !contextSupported,
+                          title: t('models.testHint'),
+                          disabled: testingBlocked || busy !== null,
                           onClick: () => runTests([model]),
                         }, busy === `test:${model.id}` ? t('account.testing') : t('models.test')),
                         busy === `test:${model.id}` && !batch?.running ? h('button', { type: 'button', className: 'dcad-btn', 'aria-label': `${t('cap.stop')} — ${model.name}`, onClick: stopTests }, t('cap.stop')) : null,
                       ),
                     ),
-                    !contextSupported ? h('p', { className: 'dcad-hint' }, t('models.contextUnsupported')) : null,
                     busy === `test:${model.id}` ? h('p', { className: 'dcad-model-feedback dcad-hint', role: 'status', 'aria-live': 'polite' }, t('account.testing')) : testResult ? h('p', {
                       className: `dcad-model-feedback dcad-msg-${testResult.ok ? 'ok' : 'error'}`,
                       role: testResult.ok ? 'status' : 'alert',
@@ -4497,7 +4520,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' },
               busy === 'save' ? t('account.saving') : setup ? t('models.providerUnavailable') : disconnected ? t('office.unavailable') : resolving ? t('start.syncing') : models.selectionNeedsAccount ? t('models.needsAccount')
                 : incomplete ? t('models.incomplete')
-                : selectionBlocksSave ? t(selectedCount ? 'models.noCompatible' : 'models.needOne')
+                : selectionBlocksSave ? t(selectedIds.length ? 'models.noCompatible' : 'models.needOne')
                 : dirty ? t('models.changedCount').replace('{count}', String(changedIds.size)) : t('models.clean')),
             h(FeatureNotice, { notice }),
           ),
@@ -4570,7 +4593,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
     function activityDetail({ reason, phase, ...counts } = {} as Record<string, any>) {
       const parts = []
-      if (['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'unknown'].includes(reason)) parts.push(t(`health.${reason}`))
+      if (['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'model_disabled', 'unknown'].includes(reason)) parts.push(t(`health.${reason}`))
       if (phase === 'partial') parts.push(t('activity.partial'))
       if (phase === 'before_output') parts.push(t('diag.before'))
       if (phase === 'credentials') parts.push(t('diag.authPhase'))
@@ -5223,14 +5246,17 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     // ── OfficeAce settings ─────────────────────────────────────────────────
 
     type OfficeAccount = { id: string; kind: 'host' | 'gateway' | 'native'; label: string; baseUrl: string; modelCount: number; updatedAt: number; refreshedAt?: number; claimedAt?: number }
-    type OfficeStatus = {
+    type OfficeAccounts = {
       accounts: OfficeAccount[]
       activeId: string | null
       refreshIntervalMs?: number
+      composerChip?: boolean
       lastRequest?: { source: string; accountId: string; at: number }
-      changes?: unknown
       autoSwitch: boolean
       hostAvailable: boolean
+    }
+    type OfficeStatus = OfficeAccounts & {
+      changes?: unknown
       lastError?: string
       lastFailure?: { at: number; action: string; reason?: string; phase?: string }
       enabledIds?: string[]
@@ -5239,8 +5265,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     }
 
     // A partial snapshot must not replace a usable account or its model draft.
-    function validOfficeStatus(value) {
-      if (value?.ok !== true || !Array.isArray(value.accounts) || !Array.isArray(value.models)) return false
+    function validOfficeAccounts(value) {
+      if (value?.ok !== true || !Array.isArray(value.accounts)) return false
       const ids = new Set<string>()
       for (const account of value.accounts) {
         if (typeof account?.id !== 'string' || !account.id || ids.has(account.id)
@@ -5248,7 +5274,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           || !Number.isSafeInteger(account.updatedAt)) return false
         ids.add(account.id)
       }
-      if (ids.size ? !ids.has(value.activeId) : value.activeId !== null || value.models.length) return false
+      return ids.size ? ids.has(value.activeId) : value.activeId === null
+    }
+
+    function validOfficeStatus(value) {
+      if (!validOfficeAccounts(value) || !Array.isArray(value.models) || (!value.activeId && value.models.length)) return false
       const models = new Set<string>()
       for (const model of value.models) {
         if (typeof model?.id !== 'string' || !model.id || models.has(model.id) || typeof model.name !== 'string'
@@ -5313,6 +5343,18 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     const BEIJING_OFFSET = 8 * 3_600_000
     const officeCheckinDay = (at: number) => Math.floor((at + BEIJING_OFFSET) / OFFICE_DAY)
 
+    function officeAccountRows(status: OfficeAccounts, reading) {
+      return status.accounts.map(account => {
+        const active = status.activeId === account.id
+        return {
+          ...account, active, role: active ? 'pool.current' : undefined,
+          switchDisabled: active || (account.kind === 'host' && !status.hostAvailable),
+          switchLabel: t('chip.switchTo').replace('{account}', () => account.label),
+          ...(active && account.kind === 'native' && reading?.id === account.id ? reading : null),
+        }
+      }).sort((a, b) => Number(b.active) - Number(a.active))
+    }
+
     function OfficeAccountsTab({ status, active, linked, gateways, busy, notice, editing, login, formOpen,
       providerActions, edit, run, signIn, reading, refresh, close, navigate }) {
       const [expanded, setExpanded] = useState(false)
@@ -5329,24 +5371,21 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         && account.claimedAt <= now && officeCheckinDay(account.claimedAt) === officeCheckinDay(now)
       useDeadline(status.accounts.some(hasSigned) ? (officeCheckinDay(now) + 1) * OFFICE_DAY - BEIJING_OFFSET : null)
       const checkedIn = native && hasSigned(active)
-      const accounts = status.accounts.map(account => {
-        const current = status.activeId === account.id
+      const accounts = officeAccountRows(status, reading).map(account => {
         const host = account.kind === 'host'
         const local = account.kind === 'native'
         const catalog = t('office.catalog').replace('{count}', String(account.modelCount))
         return {
-          ...account, active: current, role: current ? 'pool.current' : undefined,
-          switchDisabled: current || (host && !status.hostAvailable), switchLabel: t('chip.switchTo').replace('{account}', () => account.label),
+          ...account,
           managed: host, renameable: !host, editLabel: host || local ? null : t('office.edit'),
           removeLabel: t(host ? 'office.unlink' : 'pool.remove'),
           sourceLabel: host ? t('office.host') : local ? t('auth.browser') : account.baseUrl,
           sourceTitle: local ? t('office.native') : undefined,
           healthLabel: host && !status.hostAvailable ? t('office.hostMissing') : local ? catalog : t('office.catalogAvailable'),
-          ...(current && local ? reading : null),
           checkin: local ? { office: true, claimedToday: hasSigned(account) } : undefined,
           checkinManaged: local ? null : catalog,
         }
-      }).sort((a, b) => Number(b.active) - Number(a.active))
+      })
       const remove = account => {
         const host = account.kind === 'host'
         const prompt = t(host ? 'office.unlinkConfirm' : account.kind === 'native' ? 'office.removeNative' : 'office.remove')
@@ -5500,6 +5539,22 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       return { remain: result.credits as number }
     }
 
+    // Only OfficeAce readers should refresh after an OfficeAce switch or claim.
+    type OfficeChipListener = (action: { type: 'change' }) => void
+    const officeChipListeners = new Set<OfficeChipListener>()
+    const officeSwitchListeners = new Set<() => void>()
+    function officeChipsChanged(exclude?: OfficeChipListener) {
+      for (const refresh of officeChipListeners) {
+        if (refresh !== exclude) refresh({ type: 'change' })
+      }
+    }
+
+    const officeCreditKey = (id: string) => '/officeace/credits/' + id
+    function readOfficeBalance(id: string, signal: AbortSignal, background = true) {
+      return shareAccountRead(officeCreditKey(id), signal, background, request =>
+        postRoute('/officeace/credits', background ? { id, background: true } : { id }, { signal: request.signal }))
+    }
+
     function OfficeDiagnostics({ active, status, account, statusError, busy, navigate, refresh, selectedHistory, onClearHistory,
       run, notice, reading }) {
       const [manualRefresh, setManualRefresh] = useState(false)
@@ -5579,6 +5634,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab)
       const [status, setStatus] = useState<(OfficeStatus & { refreshedFrom?: number }) | null>(null)
       const [statusError, setStatusError] = useState(false)
+      const [switchPending, setSwitchPending] = useState(false)
       const [editing, setEditing] = useState<OfficeAccount | 'add' | null>(null)
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState<{ text: string; error?: boolean; catalog: boolean; path?: string; upstream?: boolean } | null>(null)
@@ -5616,7 +5672,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         const controller = new AbortController()
         balanceRequest.current = controller
         try {
-          const result = await postRoute('/officeace/credits', { id, background: true }, { signal: controller.signal })
+          const result = await readOfficeBalance(id, controller.signal)
           if (!controller.signal.aborted) {
             saveBalance(id, officeBalance(result))
             saveCheckin(id, result.claimedAt)
@@ -5719,6 +5775,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             return response
           }
           applyStatus(response, path === '/status')
+          if (path.startsWith('/accounts/') || (path === '/status' && success)) officeChipsChanged()
           if (path === '/accounts/save') setEditing(null)
           if (success) setNotice({ ...target, text: success })
           return response
@@ -5752,14 +5809,36 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           if (request.current === controller) {
             request.current = null
             setBusy('')
-            if (path === '/claim' && !controller.signal.aborted) void refreshBalance(body.id)
+            if (path === '/claim' && !controller.signal.aborted) {
+              // A shared poll begun before the claim cannot include the reward.
+              accountReads.delete(officeCreditKey(body.id))
+              officeChipsChanged()
+              void refreshBalance(body.id)
+            }
           }
         }
       }, [hasProviderSection, refreshBalance, saveBalance, saveCheckin, stopBalance])
       useEffect(() => {
         void run('/status')
-        return () => { request.current?.abort(); request.current = null }
-      }, [run])
+        const switched = () => {
+          stopBalance()
+          setReading(null)
+          setSwitchPending(true)
+        }
+        officeSwitchListeners.add(switched)
+        return () => {
+          officeSwitchListeners.delete(switched)
+          request.current?.abort()
+          request.current = null
+        }
+      }, [run, stopBalance])
+      // A switch can land during a save, login or an older status read.
+      // Reconcile with the server once the current operation has settled.
+      useEffect(() => {
+        if (!switchPending || busy || request.current) return
+        setSwitchPending(false)
+        void run('/status')
+      }, [switchPending, busy, run])
       useEffect(() => {
         if (tab === 'diagnostics') void run('/status')
       }, [tab, run])
@@ -5873,8 +5952,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       })
       const modelAccount = formOpen ? undefined : active
       const modelView = useMemo(() => status && officeCatalog(status, modelAccount), [status, modelAccount])
+      const modelRows = useModelTabRows(modelView?.models)
       const modelsPanel = status && h(ModelsTab, {
-        key: modelAccount?.id ?? 'setup', models: modelView, accountLabel: modelAccount?.label,
+        key: modelAccount?.id ?? 'setup', models: modelView, available: modelRows, accountLabel: modelAccount?.label,
         draftStore, active: tab === 'models', onRefresh: () => {
           // A switch to another account remounts ModelsTab during this read.
           const reload = run('/status')
@@ -5898,7 +5978,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const pending = status ? {} : { error: notice?.text, retry: refresh }
       return h(SettingsTabs, { tab, setTab, tabButtons, tabs: [
         { id: 'account', count: status?.accounts.length ?? null, content: accountsPanel, ...pending },
-        { id: 'models', count: status?.models.length ?? null, content: modelsPanel, ...pending },
+        { id: 'models', count: modelRows?.length ?? null, content: modelsPanel, ...pending },
         { id: 'activity', count: null, content: h(ActivityTab, { office: true, active: tab === 'activity',
           onReview: reviewActivity, onClear: () => {
             setSelectedHistory(null)
@@ -5991,13 +6071,16 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     type AccountRead = { request: AbortController; result: Promise<any>; readers: number; refreshing: boolean }
     const accountReads = new Map<string, AccountRead>()
     function readAccountRoute(path: '/account' | '/accounts', signal: AbortSignal, background: boolean) {
+      return shareAccountRead(path, signal, background, request => path === '/accounts'
+        ? getRoute('/accounts', { signal: request.signal })
+        : getRoute('/account', { signal: request.signal }))
+    }
+    function shareAccountRead(path: string, signal: AbortSignal, background: boolean, start: (request: AbortController) => Promise<any>) {
       if (signal.aborted) return Promise.reject(signal.reason)
       let read = accountReads.get(path)
       if (!read || (!background && !read.refreshing)) {
         const request = new AbortController()
-        const result = path === '/accounts'
-          ? getRoute('/accounts', { signal: request.signal })
-          : getRoute('/account', { signal: request.signal })
+        const result = start(request)
         const next = { request, result, readers: 0, refreshing: !background }
         accountReads.set(path, next)
         // An action can notify every composer and reload settings in the same
@@ -6154,6 +6237,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab)
       const { data, errors, status, account, pool, models, checkin, onActivated, onReadCredit,
         loadAll, loadRoute, loadModels, refreshModels } = useCodeArtsData(tab)
+      const modelRows = useModelTabRows(models?.models)
       const source = models?.testSource ?? account?.source ?? status?.credential?.source
       const testId = models?.testAccountId ?? account?.accountId
       const accountLabel = source === 'env' ? t('start.env') : source === 'codearts' ? t('start.desktop')
@@ -6166,9 +6250,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const tabs = [
         { id: 'account', count: Array.isArray(pool?.accounts) ? pool.accounts.length : null, paths: ['/accounts'], content: pool
           ? h(AccountTab, { status, pool, checkin, account, models, close, navigate, onActivated, onChanged: loadAll }) : loadingBalance },
-        { id: 'models', count: models?.counts?.total ?? models?.models?.length ?? null, paths: ['/models'],
+        { id: 'models', count: modelRows?.length ?? models?.editorTotal ?? models?.counts?.total ?? null, paths: ['/models'],
           content: models?.models && h(ModelsTab, {
-            key: models.scope ?? 'unscoped', models, accountLabel, draftStore, onRefresh: refreshModels,
+            key: models.scope ?? 'unscoped', models, available: modelRows, accountLabel, draftStore, onRefresh: refreshModels,
             onSaved: loadModels, active: tab === 'models',
           }) },
         { id: 'activity', count: null, paths: [], content: h(ActivityTab, { active: tab === 'activity', onReview: reviewActivity, onClear: () => loadRoute('/status') }) },
@@ -6186,9 +6270,15 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       })) })
     }
 
-    // The shell passes only the section id. Consume the requested tab after
-    // mounting, and expire it if the shell could not complete the jump.
-    let openModels: { provider: string; until: number } | undefined
+    // The shell passes only the section id. Some hosts keep the section
+    // mounted, while others need the target on the next mount.
+    type SettingsTarget = { provider: string; tab: 'models' | 'account'; until: number }
+    let settingsTarget: SettingsTarget | undefined
+    const settingsListeners = new Set<(target: SettingsTarget) => void>()
+    function requestSettings(provider: string, tab: SettingsTarget['tab']) {
+      settingsTarget = { provider, tab, until: Date.now() + 2000 }
+      for (const navigate of settingsListeners) navigate(settingsTarget)
+    }
 
     function ProviderModelSummary({ provider, subscribe, onManage }) {
       const office = provider === OFFICEACE_PROVIDER_ID
@@ -6252,12 +6342,20 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     }
 
     function SettingsPage({ close, hasProviderSection, updateNotice }: { close?: () => void; hasProviderSection: () => boolean; updateNotice: unknown }) {
-      const requested = openModels && Date.now() < openModels.until ? openModels.provider : null
-      const [office, setOffice] = useState(requested === OFFICEACE_PROVIDER_ID)
+      const requested = settingsTarget && Date.now() < settingsTarget.until ? settingsTarget : null
+      const [office, setOffice] = useState(requested?.provider === OFFICEACE_PROVIDER_ID)
       // A channel switch keeps the current view. Only drafts and account data
       // are scoped to the provider, even if both use the same model IDs.
-      const [tab, setTab] = useState(requested ? 'models' : 'account')
-      useEffect(() => { openModels = undefined }, [])
+      const [tab, setTab] = useState<string>(requested?.tab ?? 'account')
+      useEffect(() => {
+        settingsTarget = undefined
+        const navigate = (target: SettingsTarget) => {
+          setOffice(target.provider === OFFICEACE_PROVIDER_ID)
+          setTab(target.tab)
+        }
+        settingsListeners.add(navigate)
+        return () => { settingsListeners.delete(navigate) }
+      }, [])
       const draftStore = useRef(new Map())
       const officeDraftStore = useRef(new Map())
       return h('div', { className: 'dcad-page dcad-settings' },
@@ -6327,6 +6425,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
      * error or unconfirmed health; healthy accounts need no extra status text.
      */
     function dotTone(account) {
+      if (account.unavailable) return ' dcad-pop-dot-warn'
+      if (account.balanceNote || (account.kind === 'native' && !account.credit)) return ' dcad-pop-dot-idle'
       const state = account.health?.state
       if (state === 'credentials' || state === 'insufficient') return ' dcad-pop-dot-bad'
       if (account.creditStale || account.error || (state && state !== 'available')) return ' dcad-pop-dot-warn'
@@ -6340,9 +6440,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const accountInfo = confirmedInfo ?? firstBalance
       const [open, setOpen] = useState(false)
       const [busy, setBusy] = useState(false)
-      const container = useRef(null)
-      const panel = useRef(null)
-      const [panelOffset, setPanelOffset] = useState(0)
       const pendingRead = useRef<AbortController>(null)
       const pendingRouting = useRef<AbortController>(null)
       const activating = useRef(false)
@@ -6353,14 +6450,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const [migrationBusy, setMigrationBusy] = useState(false)
       const [migrationError, setMigrationError] = useState(null)
       const migrationPending = useRef(false)
-      const openSettings = props?.openSettings
 
-      // Only speak up when this session is actually pointed at a 码道 model.
-      // Without this the readout would sit in every session's composer,
-      // including sessions that can never route a request here — noise for
-      // anyone not using this provider, and a misleading figure for anyone
-      // who is using a different one.
-      //
       // The picker's shared directory also resolves the default model before
       // a new session has recorded a selection. A null current selection stays
       // hidden while the directory loads; it must not revive an older route.
@@ -6372,6 +6462,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const projection = typeof props?.useProjection === 'function' ? props.useProjection('modelSelection') : undefined
       const selected = modelDirectory ? directory?.current : projection?.next ?? projection?.lastUsed
       const selectedProvider = typeof selected?.provider === 'string' ? selected.provider : undefined
+      const openSettings = () => {
+        requestSettings(selectedProvider, 'account')
+        props?.openSettings?.()
+      }
       const ownsSelection = selectedProvider === PROVIDER_ID
       const latestSelection = useRef(selected)
       latestSelection.current = selected
@@ -6540,6 +6634,225 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         return () => clearTimeout(timer)
       }, [cooldowns, now])
 
+      const refresh = useCallback(async () => {
+        setBusy(true); setActionNotice(null)
+        try {
+          await load()
+        } finally {
+          setBusy(false)
+        }
+      }, [load])
+
+      /** Move the pool to another account; the panel's rows call this. */
+      const activateAccount = useCallback(async (account, undoToken = '') => {
+        if (activating.current || (!undoToken && account.switchDisabled)) return
+        activating.current = true
+        setBusy(true); setActionNotice(null); setSwitchingId(account.id)
+        pendingRouting.current?.abort()
+        pendingRead.current?.abort()
+        pendingRead.current = null
+        try {
+          const result = await requestSwitch(account, undoToken)
+          // The previous headline belongs to another account, even if the next read fails.
+          setAccountInfo((previous) => previous ? { ...previous, credit: null, creditCheckedAt: null, creditStale: false, creditIdentity: null, accountId: result.id, source: undefined,
+            pool: switchedPool(previous.pool, result),
+          } : previous)
+          creditsChanged(load)
+          await load()
+          setActionNotice(result)
+        } catch (error) {
+          setActionNotice({ kind: 'error', text: t(undoToken ? 'pool.undoFailed' : 'pool.switchFailed').replace('{account}', account.label).replace('{error}', error.message) })
+        } finally { activating.current = false; setBusy(false); setSwitchingId(null) }
+      }, [load])
+
+      if (selectedProvider === OFFICEACE_PROVIDER_ID) return h(OfficeComposerChip, { openSettings })
+
+      const view = routingView(accountInfo?.pool, now, accountInfo?.pool?.routing, accountInfo)
+      const { accounts } = view
+      const refreshFailed = accountInfo?.accountReadFailed || accountInfo?.poolReadFailed || accountInfo?.creditStale || accounts.some((account) => account.creditStale)
+      if (canMigrateSelection) {
+        return h('div', { className: 'dcad-migration' },
+          h('button', { type: 'button', className: 'dcad-chip-trigger', title: t('migration.hint'), disabled: migrationBusy, onClick: migrateSelection },
+            migrationBusy ? t('pool.switching') : t('migration.switch')),
+          migrationError ? h('span', { className: 'dcad-migration-error', role: 'alert' }, migrationError) : null,
+        )
+      }
+      if (!accountInfo || accountInfo.composerChip === false) return null
+      if (!ownsSelection) return null
+      // With a 码道 model selected but no usable credential, saying nothing was
+      // the worst option: the user picked this provider and the readout simply
+      // is not there. Show the state and where to fix it instead.
+      const local = accounts.length > 0 || view.enabled
+      const hasCredential = local || view.environment || accountInfo?.ok === true || accountInfo?.source || accountInfo?.account || accountInfo?.stage === 'gateway'
+      if (!hasCredential) return h(SetupChip, { openSettings, title: accountInfo.error ?? t('chip.noCredentialHint') })
+
+      // With local accounts and no environment override, chat binds a store
+      // row directly. /account may have fallen back to the desktop client.
+      const matchesPreferred = view.preferred && (!accountInfo.source || accountInfo.source === 'file')
+        && accountInfo.accountId === view.preferred.id
+      // An incomplete pool must not fall back to the default account's balance
+      // if /account succeeds but the roster cannot be refreshed.
+      const reading = view.environment ? (accountInfo.source === 'env' || view.environmentFallback ? accountInfo : null)
+        : local && !matchesPreferred ? view.preferred : accountInfo
+      const owner = view.environment ? view.environmentFallback || t('pool.environment')
+        : !local && accountInfo.source === 'codearts' ? t('pool.localClient')
+          : accounts.length > 1 || accountInfo.source === 'codearts' ? view.preferred?.label : ''
+      return h(CreditChip, {
+        view, owner, reading, threshold, now, open, setOpen, openSettings, busy, switchingId, activateAccount,
+        actionNotice, refresh, refreshFailed, loadingPool: !confirmedInfo && firstBalance,
+        dataSource: t('chip.dataSource'),
+        unreadLabel: view.enabled && !view.environment && view.memberCount > 0 && !view.preferred ? t('pool.noReady') : t('account.creditUnread'),
+      })
+    }
+
+    function SetupChip({ openSettings, title, label = t('chip.noCredential') }) {
+      return h('div', { className: 'dcad-chip' },
+        h('button', { type: 'button', className: 'dcad-chip-trigger', title, onClick: openSettings },
+          h('span', { 'aria-hidden': true, className: 'dcad-chip-mark' }, '◈'),
+          h('span', null, label)))
+    }
+
+    function OfficeComposerChip({ openSettings }) {
+      const [status, setStatus] = useState<OfficeAccounts>(null)
+      const [reading, setReading] = useState(null)
+      const [open, setOpen] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [switchingId, setSwitchingId] = useState<string>(null)
+      const [notice, setNotice] = useState(null)
+      const [failed, setFailed] = useState(false)
+      const pending = useRef<AbortController>(null)
+      const switching = useRef(false)
+      const threshold = useCreditThreshold(officeThreshold)
+      const now = useAccountClock(open)
+      const interval = pollInterval(status?.refreshIntervalMs)
+
+      type Action = { type: 'poll' | 'refresh' | 'change' } | { type: 'open'; activeId: string } | { type: 'switch'; account: OfficeAccount }
+      const load = useCallback(async (action: Action = { type: 'poll' }) => {
+        const background = action.type === 'poll' || action.type === 'open'
+        const target = action.type === 'switch' ? action.account : null
+        if (switching.current || (background && pending.current)) return
+        pending.current?.abort()
+        const controller = new AbortController()
+        const { signal } = controller
+        pending.current = controller
+        switching.current = !!target
+        setBusy(action.type === 'refresh' || !!target)
+        setSwitchingId(target?.id ?? null)
+        if (!background) setNotice(null)
+        if (action.type === 'change') setReading(null)
+        const path = '/officeace/status?view=accounts'
+        const readStatus = (share: boolean) => shareAccountRead(path, signal, share, request => getRoute(path, { signal: request.signal }))
+        const apply = async (next, recovering = false) => {
+          if (signal.aborted) return
+          if (next?.ok === true && next.composerChip === false) {
+            setStatus(next)
+            setOpen(false)
+            setReading(null)
+            return
+          }
+          if (!validOfficeAccounts(next)) throw new Error()
+          if (recovering) setNotice({ kind: 'error', text: t('office.changed') })
+          setStatus(previous => ({ ...next, refreshIntervalMs: next.refreshIntervalMs ?? previous?.refreshIntervalMs }))
+          const active = next.accounts.find(row => row.id === next.activeId)
+          if (!active) setOpen(false)
+          setReading(previous => active?.kind === 'native' && previous?.id === active.id ? previous : null)
+          // Opening a panel checks the local account list and recent request.
+          // Only a changed selection needs another upstream balance read.
+          if (!recovering && action.type === 'open' && next.activeId === action.activeId) return
+          setFailed(false)
+          if (!recovering && background) setNotice(null)
+          if (active?.kind !== 'native') return
+          const id = active.id
+          const result = await readOfficeBalance(id, signal, recovering || action.type !== 'refresh')
+          if (!signal.aborted) setReading(keepCredit(null, { id, credit: officeBalance(result) }))
+        }
+        let activated = false
+        try {
+          if (target) {
+            const next = await postRoute('/officeace/accounts/activate', { id: target.id, updatedAt: target.updatedAt }, { signal })
+            if (signal.aborted) return
+            if (!validOfficeAccounts(next) || next.activeId !== target.id) throw new Error()
+            activated = true
+            // Once committed, a claim or another switch may invalidate the
+            // balance read below. Only the activation POST needs protection.
+            switching.current = false
+            for (const switched of officeSwitchListeners) switched()
+            officeChipsChanged(load)
+            setNotice({ kind: 'success', text: t('pool.switched').replace('{account}', () => target.label) })
+            await apply(next)
+          } else {
+            await apply(await readStatus(background))
+          }
+        } catch (error) {
+          if (signal.aborted) return
+          if (error?.status === 409) {
+            // Never replay a switch. A peer may have changed the active account.
+            setReading(null)
+            setNotice({ kind: 'error', text: t('office.reloadFailed') })
+            try {
+              await apply(await readStatus(false), true)
+              return
+            } catch {
+              if (signal.aborted) return
+            }
+          } else if (target && !activated) {
+            setNotice({ kind: 'error', text: t('pool.switchFailed').replace('{account}', () => target.label).replace('{error}', t('office.failed')) })
+            return
+          }
+          setReading(previous => staleCredits('/account', previous))
+          setFailed(true)
+        } finally {
+          if (pending.current === controller) {
+            pending.current = null
+            switching.current = false
+            setBusy(false)
+            setSwitchingId(null)
+          }
+        }
+      }, [])
+      useEffect(() => {
+        officeChipListeners.add(load)
+        void load()
+        return () => {
+          officeChipListeners.delete(load)
+          pending.current?.abort()
+          pending.current = null
+        }
+      }, [load])
+      useEffect(() => {
+        const timer = setInterval(() => void load(), interval)
+        return () => clearInterval(timer)
+      }, [load, interval])
+      useEffect(() => {
+        if (open) void load({ type: 'open', activeId: status?.activeId })
+      }, [open, load])
+
+      if (status?.composerChip === false || (!status && !failed)) return null
+      if (!status?.activeId) return h(SetupChip, { openSettings, title: t(failed ? 'credit.unavailable' : 'office.noAccount'),
+        label: failed ? t('chip.unavailable') : t('chip.noCredential') })
+      const accounts = officeAccountRows(status, reading).map(account => {
+        const balanceNote = account.kind === 'gateway' ? t('chip.gatewayCredits')
+          : account.kind === 'host' ? t(status.hostAvailable ? 'chip.hostCredits' : 'office.hostMissing')
+          : !account.active ? t('chip.afterSwitch') : null
+        return { ...account, balanceNote, unavailable: account.kind === 'host' && !status.hostAvailable || account.active && failed }
+      })
+      const active = accounts[0]
+      return h(CreditChip, {
+        view: { office: true, accounts, lastRequest: status.lastRequest }, reading: active, owner: active.label,
+        threshold, now, open, setOpen, openSettings, busy, switchingId, actionNotice: notice,
+        activateAccount: account => { if (!account.switchDisabled) return load({ type: 'switch', account }) },
+        refresh: () => load({ type: 'refresh' }), refreshFailed: failed,
+        dataSource: t(active.kind === 'native' ? 'chip.officeSource' : active.kind === 'gateway' ? 'office.gatewayScope' : 'office.managed'),
+        unreadLabel: active.balanceNote || t(failed ? 'chip.unavailable' : 'chip.loading'),
+      })
+    }
+
+    function CreditChip({ view, owner, reading, threshold, now, open, setOpen, openSettings, busy, switchingId,
+      activateAccount, actionNotice, refresh, refreshFailed, loadingPool, dataSource, unreadLabel }) {
+      const container = useRef(null)
+      const panel = useRef(null)
+      const [panelOffset, setPanelOffset] = useState(0)
+
       // Keep the right-aligned panel inside the viewport when the composer
       // wraps its controls or the trigger sits near the left edge.
       useEffect(() => {
@@ -6575,96 +6888,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         }
       }, [open])
 
-      const refresh = useCallback(async () => {
-        setBusy(true); setActionNotice(null)
-        try {
-          await load()
-        } finally {
-          setBusy(false)
-        }
-      }, [load])
-
-      /** Move the pool to another account; the panel's rows call this. */
-      const activateAccount = useCallback(async (account, undoToken = '') => {
-        if (activating.current || (!undoToken && account.switchDisabled)) return
-        activating.current = true
-        setBusy(true); setActionNotice(null); setSwitchingId(account.id)
-        pendingRouting.current?.abort()
-        pendingRead.current?.abort()
-        pendingRead.current = null
-        try {
-          const result = await requestSwitch(account, undoToken)
-          // The previous headline belongs to another account, even if the next read fails.
-          setAccountInfo((previous) => previous ? { ...previous, credit: null, creditCheckedAt: null, creditStale: false, creditIdentity: null, accountId: result.id, source: undefined,
-            pool: switchedPool(previous.pool, result),
-          } : previous)
-          creditsChanged(load)
-          await load()
-          setActionNotice(result)
-        } catch (error) {
-          setActionNotice({ kind: 'error', text: t(undoToken ? 'pool.undoFailed' : 'pool.switchFailed').replace('{account}', account.label).replace('{error}', error.message) })
-        } finally { activating.current = false; setBusy(false); setSwitchingId(null) }
-      }, [load])
-
-      const view = routingView(accountInfo?.pool, now, accountInfo?.pool?.routing, accountInfo)
       const { accounts } = view
       const refreshing = busy && switchingId === null
-      const refreshFailed = accountInfo?.accountReadFailed || accountInfo?.poolReadFailed || accountInfo?.creditStale || accounts.some((account) => account.creditStale)
-      if (canMigrateSelection) {
-        return h('div', { className: 'dcad-migration' },
-          h('button', { type: 'button', className: 'dcad-chip-trigger', title: t('migration.hint'), disabled: migrationBusy, onClick: migrateSelection },
-            migrationBusy ? t('pool.switching') : t('migration.switch')),
-          migrationError ? h('span', { className: 'dcad-migration-error', role: 'alert' }, migrationError) : null,
-        )
-      }
-      // Nothing to show until the Host answers, and nothing to show when no
-      // credential is configured: an empty pill on every composer would be
-      // noise for anyone not using this provider.
-      if (!accountInfo || accountInfo.composerChip === false) return null
-      if (!ownsSelection) return null
-      // With a 码道 model selected but no usable credential, saying nothing was
-      // the worst option: the user picked this provider and the readout simply
-      // is not there. Show the state and where to fix it instead.
-      const local = accounts.length > 0 || view.enabled
-      const hasCredential = local || view.environment || accountInfo?.ok === true || accountInfo?.source || accountInfo?.account || accountInfo?.stage === 'gateway'
-      if (!hasCredential) {
-        const body = [
-          h('span', { key: 'm', 'aria-hidden': true, className: 'dcad-chip-mark' }, '◈'),
-          h('span', { key: 'l' }, t('chip.noCredential')),
-        ]
-        // No credential: the pill becomes the way to fix that. The jump is
-        // soft-probed at press time, so it works whenever the settings shell is
-        // present and does nothing when it is not.
-        return h(
-          'div',
-          { className: 'dcad-chip' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dcad-chip-trigger',
-              title: accountInfo?.error ?? t('chip.noCredentialHint'),
-              onClick: openSettings,
-            },
-            ...body,
-          ),
-        )
-      }
-
-      // With local accounts and no environment override, chat binds a store
-      // row directly. /account may have fallen back to the desktop client.
-      const matchesPreferred = view.preferred && (!accountInfo.source || accountInfo.source === 'file')
-        && accountInfo.accountId === view.preferred.id
-      // An incomplete pool must not fall back to the default account's balance
-      // if /account succeeds but the roster cannot be refreshed.
-      const reading = view.environment ? (accountInfo.source === 'env' || view.environmentFallback ? accountInfo : null)
-        : local && !matchesPreferred ? view.preferred : accountInfo
-      const owner = view.environment ? view.environmentFallback || t('pool.environment')
-        : !local && accountInfo.source === 'codearts' ? t('pool.localClient')
-          : accounts.length > 1 || accountInfo.source === 'codearts' ? view.preferred?.label : ''
+      const panelTitle = t(view.office ? 'chip.officeTitle' : 'chip.panelTitle')
+      const refreshHint = t(view.office ? 'chip.officeRefresh' : 'chip.refreshHint')
       const label = reading?.credit
         ? `${t(reading.creditStale ? 'chip.lastCredits' : 'chip.credits')} ${formatCredits(reading.credit.remain)}`
-        : view.enabled && !view.environment && view.memberCount > 0 && !view.preferred ? t('pool.noReady') : t('account.creditUnread')
+        : unreadLabel
       const low = isLowCredit(reading, threshold)
       const creditReadings = (accounts.length ? accounts : [reading])
         .filter((account) => account?.credit && Number.isFinite(account.creditCheckedAt) && account.creditCheckedAt > 0)
@@ -6679,7 +6909,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           'button',
           {
             type: 'button',
-            title: reading?.creditStale ? t('credit.refreshFailed') : low ? t('credit.low') : t('chip.panelTitle'),
+            title: reading?.creditStale ? t('credit.refreshFailed') : low ? t('credit.low') : panelTitle,
             'aria-haspopup': 'dialog',
             'aria-expanded': open,
             onClick: () => setOpen((value) => !value),
@@ -6698,7 +6928,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
               'div',
               {
                 role: 'dialog',
-                'aria-label': t('chip.panelTitle'),
+                'aria-label': panelTitle,
                 className: 'dcad-pop',
                 ref: panel,
                 style: panelOffset ? { transform: `translateX(${panelOffset}px)` } : undefined,
@@ -6706,7 +6936,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
               h(
                 'div',
                 { className: 'dcad-pop-head' },
-                h('h2', { className: 'dcad-pop-title' }, t('chip.panelTitle')),
+                h('h2', { className: 'dcad-pop-title' }, panelTitle),
                 h('div', { className: 'dcad-pop-actions' },
                   h(
                     'button',
@@ -6714,8 +6944,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                       type: 'button',
                       className: 'dcad-pop-refresh',
                       disabled: busy,
-                      title: t('chip.refreshHint'),
-                      'aria-label': t('chip.refreshHint'),
+                      title: refreshHint,
+                      'aria-label': refreshHint,
                       onClick: refresh,
                     },
                     h(
@@ -6764,7 +6994,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 ),
               ),
               h(RoutingSummary, { view, now, compact: true }),
-              !confirmedInfo && firstBalance ? h('p', { className: 'dcad-pop-empty', role: 'status' }, t('pool.title'), ' · ', t('common.loading')) : null,
+              loadingPool ? h('p', { className: 'dcad-pop-empty', role: 'status' }, t('pool.title'), ' · ', t('common.loading')) : null,
               h(SwitchNotice, { notice: actionNotice, view, busy, onActivate: activateAccount }),
               refreshFailed ? h('p', { className: 'dcad-pop-notice', role: 'status' }, reading?.credit || accounts.some((account) => account.credit) ? t('credit.refreshFailed') : t('credit.unavailable')) : null,
               accounts.length === 0 ? h(CreditStatus, { account: reading, now }) : null,
@@ -6838,7 +7068,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                           h(
                             'td',
                             { className: 'dcad-pop-num' },
-                            h('span', { className: 'dcad-pop-balance' }, account.credit ? formatCredits(account.credit.remain) : '—'),
+                            account.balanceNote ? h('span', { className: 'dcad-pop-balance-note' }, account.balanceNote)
+                              : h('span', { className: 'dcad-pop-balance' }, account.credit ? formatCredits(account.credit.remain) : '—'),
                             isLowCredit(account, threshold) ? h('span', { className: 'dcad-pop-soon' }, t('credit.low')) : null,
                             h(CreditStatus, { account, now }),
                             !account.creditStale && account.credit?.expiring > 0
@@ -6857,7 +7088,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     ),
                   ),
               h('p', { className: 'dcad-pop-meta' },
-                h('span', null, t('chip.dataSource')),
+                h('span', null, dataSource),
                 updatedAt ? h('time', {
                   dateTime: new Date(updatedAt).toISOString(),
                   title: `${t('credit.updated')} ${formatTime(updatedAt)}`,
@@ -7194,7 +7425,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         }
       }
       const manageModels = (provider: string) => {
-        openModels = { provider, until: Date.now() + 2000 }
+        requestSettings(provider, 'models')
         openSettings()
       }
       ctx.slots.inject('settings.models.provider-card', () =>

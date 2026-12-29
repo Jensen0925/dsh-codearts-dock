@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { Catalog } from '../src/catalog.js'
 import { createModelReader } from '../src/model-view.js'
+import { SelectionConflict, verifyDraft } from '../src/model-selection.js'
 import { parseWorkBuddyPromos } from '../src/promo.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -40,6 +41,37 @@ test('conditional polls recheck settings without rebuilding unchanged editor row
   assert.equal(JSON.parse(read('summary').body!).counts.compatible, 0)
   catalog.current = [{ ...catalog.current[0], name: 'Renamed' }]
   assert.equal(JSON.parse(read(null, changed.tag).body!).models[0].name, 'Renamed')
+})
+
+test('the Models tab summary counts displayable compatible rows independently of enabled models', async () => {
+  const { catalog, read, deps } = fixture()
+  const rows = [
+    { model_id: 'hidden', context_window: 262144, display_enabled: false },
+    { model_id: 'short', context_window: 65536, display_enabled: true },
+    { model_id: 'usable', context_window: 131072, display_enabled: true },
+  ]
+  const client = {
+    getJson: async () => ({ builtinModels: rows, third_party_model_enabled: false }),
+    postJson: async () => ({ variants: {} }),
+  }
+  await catalog.refresh(client)
+  catalog.configure({ enabledIds: ['hidden'], overrides: {} })
+  const summary = JSON.parse(read('summary').body!)
+  assert.equal(summary.editorTotal, 1)
+  assert.deepEqual(summary.counts, { total: 3, enabled: 1, compatible: 1 })
+  assert.deepEqual(catalog.visible().map(row => row.id), ['hidden'])
+  const editor = read()
+  const snapshot = JSON.parse(editor.body!)
+  assert.equal(snapshot.models[0].displayEnabled, false)
+  rows[0].display_enabled = true
+  assert.equal((await catalog.refresh(client)).changed, true)
+  assert.equal(JSON.parse(read('summary').body!).editorTotal, 2)
+  const next = read(null, editor.tag)
+  assert.notEqual(next.tag, editor.tag)
+  const updated = JSON.parse(next.body!)
+  assert.notEqual(updated.catalogRevision, snapshot.catalogRevision)
+  assert.notEqual(updated.models[0].testRevision, snapshot.models[0].testRevision)
+  assert.throws(() => verifyDraft(deps, snapshot), SelectionConflict)
 })
 
 test('sub-minute promotions expire at the exact boundary and a backward clock invalidates the validator', () => {

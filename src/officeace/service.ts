@@ -13,9 +13,9 @@ import { InputError, StateConflictError } from '../preferences.js'
 import { OfficeAceAdapter, hasHost, loadHostCatalog, testOfficeModel } from './adapter.js'
 import { OfficeAuthorization, OfficeLoginError } from './auth.js'
 import { claimOfficeCredits, readOfficeCredits } from './credits.js'
-import { OfficeAceClient, normalizeOfficeAceBaseUrl, validateOfficeAceApiKey } from './transport.js'
+import { MODEL_DISABLED_CODE, MODEL_DISABLED_MESSAGE, OfficeAceClient, normalizeOfficeAceBaseUrl, validateOfficeAceApiKey } from './transport.js'
 import {
-  OFFICEACE, HOST_PROVIDER, OfficeAceStore, accountLabel, compatible, effectiveModel, modelOverride, modelsFrom, validateOverrides, visibleModels,
+  OFFICEACE, HOST_PROVIDER, OfficeAceStore, accountLabel, compatible, effectiveModel, modelOverride, modelsFrom, nativeModelsFrom, validateOverrides, visibleModels,
   type Account, type Model, type State,
 } from './store.js'
 
@@ -56,6 +56,7 @@ type Context = {
 function failureReason(error: unknown) {
   try {
     if (error instanceof OfficeLoginError) return error.code === 'unsupported_gateway' ? 'gateway' : 'credentials'
+    if (error && typeof error === 'object' && 'providerCode' in error && error.providerCode === MODEL_DISABLED_CODE) return 'model_disabled'
     return activityReason(error)
   } catch { return 'unknown' }
 }
@@ -151,9 +152,11 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       errors.delete(account.id)
       return
     }
-    void recordActivity({ activity }, 'models.request', 'error', { reason: failureReason(error), phase })
+    const reason = failureReason(error)
+    void recordActivity({ activity }, 'models.request', 'error', { reason, phase })
     errors.set(account.id, account.kind === 'host'
       ? 'Harness 果办请求失败，请检查原提供方的授权与额度'
+      : reason === 'model_disabled' ? MODEL_DISABLED_MESSAGE
       : account.kind === 'native' ? '果办请求失败，请刷新模型目录或重新登录，并检查订阅与积分'
       : '网关请求失败，请检查连接、模型权限与额度')
   }, auth, error => {
@@ -207,7 +210,9 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
     if (!owner.aborted && store.active?.kind === 'host') notify()
   })
 
-  function readStatus() {
+  function readStatus(): ReturnType<typeof status>
+  function readStatus(view: 'accounts'): ReturnType<typeof accountStatus>
+  function readStatus(view?: 'accounts') {
     if (store.reload()) {
       errors.clear()
       lastRequest = undefined
@@ -216,11 +221,23 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       } else unregister()
       notify()
     }
-    return status()
+    return view === 'accounts' ? accountStatus() : status()
+  }
+
+  // Composer polls need the account order and revisions, not the model catalog.
+  function accountStatus() {
+    const { accounts, activeId, autoSwitch } = store.state
+    return {
+      ok: true, activeId, autoSwitch, hostAvailable: hasHost(ctx.llm), lastRequest,
+      accounts: accounts.map(a => ({
+        id: a.id, kind: a.kind, label: a.label, updatedAt: a.updatedAt, refreshedAt: a.refreshedAt ?? a.updatedAt,
+        ...(a.kind === 'native' && a.claimedAt ? { claimedAt: a.claimedAt } : {}),
+        baseUrl: a.kind === 'gateway' ? a.baseUrl : '', modelCount: a.models.length,
+      })),
+    }
   }
 
   function status() {
-    const { accounts, activeId, autoSwitch } = store.state
     const active = store.active
     const selected = active?.enabledIds && new Set(active.enabledIds)
     const models = active ? active.models.map(upstream => {
@@ -236,14 +253,9 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
     }) : []
     const enabledIds = models.filter(model => model.enabled).map(model => model.id)
     return {
-      ok: true, activeId, autoSwitch, hostAvailable: hasHost(ctx.llm),
-      accounts: accounts.map(a => ({
-        id: a.id, kind: a.kind, label: a.label, updatedAt: a.updatedAt, refreshedAt: a.refreshedAt ?? a.updatedAt,
-        ...(a.kind === 'native' && a.claimedAt ? { claimedAt: a.claimedAt } : {}),
-        baseUrl: a.kind === 'gateway' ? a.baseUrl : '', modelCount: a.models.length,
-      })),
+      ...accountStatus(),
       models, enabledIds, selectionIsDefault: active?.enabledIds === null, enabled: enabledIds.length, total: models.length,
-      lastRequest, changes: active ? changesByCatalog.get(active.models) ?? null : null,
+      changes: active ? changesByCatalog.get(active.models) ?? null : null,
       lastError: registrationError ?? (active && errors.get(active.id)),
     }
   }
@@ -289,7 +301,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
             throw new StateConflictError('原果办账号已变化，请重新登录')
           }
           const id = existing?.id ?? randomUUID()
-          const models = modelsFrom(rows)
+          const models = nativeModelsFrom(rows)
           if (!models.some(compatible)) throw new InputError('当前果办账号没有兼容的模型，请检查订阅')
           const patch = updated(latest, {
             kind: 'native', id, grant, models, label: existing?.label ?? label,
@@ -402,7 +414,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
         }
         const started = Date.now()
         const models = account.kind === 'host' ? await loadHostCatalog(ctx.llm, hostSignal, account.models)
-          : account.kind === 'native' ? modelsFrom(await (await auth.access(account, signal, true)).catalog(signal))
+          : account.kind === 'native' ? nativeModelsFrom(await (await auth.access(account, signal, true)).catalog(signal), path === '/officeace/refresh')
           : modelsFrom(await new OfficeAceClient(account).listModels(signal), account.apiKey)
         if (account.kind === 'host') hostSignal.throwIfAborted()
         if (path === '/officeace/test') {

@@ -20,7 +20,7 @@
 import { GatewayError, MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
 import { MAX_MODEL_ID_LENGTH, MAX_MODEL_SELECTIONS, validModelId } from './model-ids.js'
 import { errorMessage } from './errors.js'
-import { readBusinessFailure } from './provider-errors.js'
+import { isNegativeFlag, readBusinessFailure } from './provider-errors.js'
 import { normalizeEffort, reasoningLevels } from './reasoning.js'
 import { parseWorkBuddyPromos, promosByModel } from './promo.js'
 
@@ -107,8 +107,7 @@ function modelId(model: any, enterprise: boolean): string | undefined {
 }
 
 function modelEnabled(model: any): boolean {
-  return ![model?.enable, model?.enabled, model?.is_enabled, model?.isEnabled]
-    .some(value => value === false || value === 0 || (typeof value === 'string' && /^(false|0)$/i.test(value.trim())))
+  return ![model?.enable, model?.enabled, model?.is_enabled, model?.isEnabled].some(isNegativeFlag)
 }
 
 /** Normalize wire aliases before deduplication, budgeting and capability discovery. */
@@ -133,6 +132,8 @@ function normalizeWireModel(model: any, enterprise: boolean) {
     supports_images: parameters.supports_images ?? parameters.supportsImages ?? model.supports_images ?? model.supportsImages,
     model_desc: model.model_desc ?? model.modelDesc ?? model.description,
     enable: modelEnabled(model) && modelEnabled(parameters),
+    // A deployment can remain routable while hidden from the model editor.
+    displayEnabled: ![model.display_enabled, model.displayEnabled, parameters.display_enabled, parameters.displayEnabled].some(isNegativeFlag),
   }
 }
 
@@ -285,6 +286,7 @@ export async function discoverModels(client, options: { signal?: AbortSignal } =
           // Fallback budgets may keep a direct route usable, but cannot
           // demonstrate another account's support for the same deployment.
           catalogSource: model.catalogSource,
+          ...(!model.displayEnabled ? { displayEnabled: false } : {}),
           declaredBudget: validContext(model.context_window) && positiveInteger(model.max_tokens),
           name: typeof model.model_name === 'string' && model.model_name.trim() !== '' ? model.model_name : model.model_id,
           context: model.context_window,

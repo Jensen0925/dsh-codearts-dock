@@ -17,7 +17,7 @@ const ACTIONS = new Set([
   'connection.test',
 ])
 const COUNT_KEYS = ['added', 'updated', 'skipped', 'total', 'enabled', 'claimed', 'partial', 'failed', 'available', 'unavailable', 'attempted'] as const
-const REASONS = new Set(['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'unknown'])
+const REASONS = new Set(['credentials', 'network', 'rate_limited', 'insufficient', 'gateway', 'model_disabled', 'unknown'])
 const STATUSES = new Set(['success', 'warning', 'error'])
 
 export type ActivityStatus = 'success' | 'warning' | 'error'

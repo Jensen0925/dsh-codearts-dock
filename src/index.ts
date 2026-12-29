@@ -772,13 +772,17 @@ export function apply(ctx, config = {}) {
     })
 
     registerFeatureRoutes(route, deps, req => readJsonBody(req, { modelPreferences: true }))
-    route('/officeace/status', () => {
+    route('/officeace/status', (_req, url) => {
+      const display = { composerChip: settings.composerChip !== false, refreshIntervalMs: settings.refreshIntervalMs }
+      if (url.searchParams.get('view') === 'accounts') {
+        return display.composerChip ? { ...office.status('accounts'), ...display } : { ok: true, ...display }
+      }
       // History is channel-wide. It survives successful requests, account
       // changes and restarts, unlike the active connection's lastError.
       const issue = officeActivity.read().find(row => row.status !== 'success')
       return {
         ...office.status(),
-        refreshIntervalMs: settings.refreshIntervalMs,
+        ...display,
         lastFailure: issue && {
           action: issue.action, at: issue.at, reason: issue.details.reason, phase: issue.details.phase,
         },

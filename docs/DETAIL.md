@@ -12,6 +12,8 @@ Open **Settings → Maguo Dock → OfficeAce → Accounts** and select **Authori
 
 CodeArts and OfficeAce share four tabs. Switching providers keeps the current tab open. Each provider has its own model drafts and activity history. In **Accounts**, add or switch accounts, rename built-in or custom gateway accounts, check credits, or check in manually for the current built-in account.
 
+With a Dock OfficeAce model selected, click the account name next to the composer to switch accounts or refresh the current built-in account’s credits. The balance also refreshes after a manual check-in.
+
 In **Models**, review catalog changes and select models. New models start unchecked. Credit multipliers appear only when the provider reports them. Adjust image input, reasoning, and context length within each model’s declared limits. A linked Harness provider keeps its parameters read-only in Dock. Choose **Save model settings** to apply your draft to the OfficeAce group in chat or **Discard** to revert it. Single and batch model tests send real requests and may consume credits or incur charges.
 
 In **Activity**, choose **View diagnostics** on a failed action to review the current account, refresh credits for a built-in account, sync the catalog, or copy a redacted report.

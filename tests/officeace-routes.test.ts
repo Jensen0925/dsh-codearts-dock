@@ -101,7 +101,7 @@ function mount(codeArts = true) {
     })
     let status: number
     try {
-      routes.get(url)(req, {
+      routes.get(url.split('?')[0])(req, {
         setHeader() {}, writeHead(code) { status = code },
         end(text) {
           if (text.includes(fakeKey) || text.includes('private-fixture-') || text.includes(modelAuthorization)) {
@@ -143,6 +143,24 @@ afterEach(async () => {
 afterAll(() => {
   vi.unstubAllEnvs()
   rmSync(scratch, { recursive: true, force: true })
+})
+
+test('the OfficeAce composer reads only account metadata and follows the shared display preferences', async () => {
+  const app = mount(false)
+  const saved = await app.add()
+  const before = calls.length
+  const path = '/status?view=accounts'
+  const result = await app.request(path)
+  assert.equal(result.status, 200)
+  assert.equal(result.composerChip, true)
+  assert.equal(result.activeId, saved.activeId)
+  assert.deepEqual(result.accounts, saved.accounts)
+  assert.ok(!('models' in result) && !('lastFailure' in result))
+  assert.equal(calls.length, before)
+  const preferences = await app.requestDock('/preferences/save', { composerChip: false, refreshIntervalMs: 90000 })
+  assert.equal(preferences.ok, true)
+  assert.deepEqual(await app.request(path), { status: 200, ok: true, composerChip: false, refreshIntervalMs: 90000 })
+  assert.deepEqual((await app.request('/status')).models, saved.models, 'settings still need the full catalog')
 })
 
 test('OfficeAce history is private, persisted separately, and protected like CodeArts history', async () => {
@@ -1015,6 +1033,85 @@ test.each([
   assert.ok(accounts.every(account => account.claimedAt === undefined))
   assert.ok(JSON.parse(readFileSync(file, 'utf8')).accounts.every(account => account.claimedAt === undefined))
   assert.equal(fetch.mock.calls.length, 0)
+})
+
+test('native discovery and refresh skip disabled models and reject stale picks before sending', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  const other = { id: 'other', status: 'active' }
+  cloud.models = [roster[0], other, { id: 'offline', status: 'disabled' }]
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id, enabledIds } = await app.request('/status')
+  assert.deepEqual(enabledIds, [model, other.id])
+  cloud.models = [{ ...roster[0], status: 'disabled' }, other]
+  const refreshed = await app.request('/refresh', { id })
+  assert.deepEqual(refreshed.enabledIds, [other.id])
+  assert.deepEqual(refreshed.changes.removed.map(row => row.id), [model])
+  assert.deepEqual((await app.discover()).map(row => row.id), [other.id])
+  cloud.urls.length = 0
+  assert.equal((await app.request('/models/select', { id, enabledIds: [model] })).ok, false)
+  assert.equal((await app.request('/models/test', { id, modelId: model })).ok, false)
+  await assert.rejects(app.stream(), /已变化/)
+  assert.deepEqual(cloud.urls, [])
+})
+
+test('explicit withdrawal of every native version survives restart without trusting malformed or empty catalogs', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  for (const invalid of [[], [{ status: 'disabled' }], [{ id: model, status: 'disabled' }, {}]]) {
+    cloud.models = invalid
+    assert.equal((await app.request('/refresh', { id })).ok, false)
+    assert.deepEqual((await app.discover()).map(row => row.id), [model])
+  }
+  cloud.models = [{ ...roster[0], status: ' Disabled ' }]
+  const empty = await app.request('/refresh', { id })
+  assert.equal(empty.ok, true)
+  assert.deepEqual(empty.enabledIds, [])
+  assert.deepEqual(empty.changes.removed.map(row => row.id), [model])
+  assert.deepEqual(await app.discover(), [])
+  await app.dispose()
+
+  const restarted = mount()
+  cloud.urls.length = 0
+  assert.equal((await restarted.request('/status')).activeId, id)
+  assert.deepEqual(await restarted.llm.listModels(route), [])
+  assert.equal((await restarted.request('/models/test', { id, modelId: model })).ok, false)
+  await assert.rejects(restarted.stream(), /已变化/)
+  assert.deepEqual(cloud.urls, [])
+  cloud.models = [roster[0], { id: 'new' }]
+  assert.deepEqual((await restarted.request('/refresh', { id })).enabledIds, [model])
+})
+
+test('a native disabled-model rejection reports a model issue in tests, chat and persisted diagnostics', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  const upstream = globalThis.fetch
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== officeOrigin + '/v2/chat/completions') return upstream(url, init)
+    requests.push(String(url))
+    const error = { code: 'ModelArts.81004', type: 'Forbidden', message: 'private-fixture-error' }
+    return new Response('data:' + JSON.stringify({ error, error_code: error.code }) + '\n\ndata:[DONE]\n\n',
+      { status: 403, headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const probe = await app.request('/models/test', { id, modelId: model })
+  assert.match(probe.error, /未启用.*重读模型目录/)
+  const { failure } = (await app.stream()).at(-1).reason
+  assert.equal(failure.message, probe.error)
+  assert.equal(failure.status, 403)
+  assert.equal(failure.providerCode, 'ModelArts.81004')
+  assert.deepEqual(requests, Array(2).fill(officeOrigin + '/v2/chat/completions'))
+  assert.equal((await app.request('/status')).lastError, probe.error)
+  await app.dispose()
+  const restarted = mount()
+  assert.equal((await restarted.request('/status')).lastFailure.reason, 'model_disabled')
+  const history = await restarted.request('/activities')
+  assert.deepEqual(history.records.slice(0, 2).map(row => row.details.reason), ['model_disabled', 'model_disabled'])
+  assert.doesNotMatch(readFileSync(historyFile, 'utf8'), /private-fixture-|ModelArts/)
 })
 
 test('a native OfficeAce connection check revalidates service access without chat, rewards, or catalog writes', async () => {

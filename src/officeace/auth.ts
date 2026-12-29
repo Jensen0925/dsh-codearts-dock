@@ -124,7 +124,7 @@ async function permission(token: CloudToken, signal: AbortSignal): Promise<Acces
   return {
     client, subject, label: '果办 · …' + suffix,
     async catalog(live) {
-      const rows = await client.listModels(live)
+      const rows = await client.catalogEntries(live)
       return rows.filter(row => ![row.id, row.name, row.display_name].some(value =>
         typeof value === 'string' && secrets.some(secret => secret.length < 6 ? secret === value : value.includes(secret))))
     },

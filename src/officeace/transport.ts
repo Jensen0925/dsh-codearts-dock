@@ -2,13 +2,15 @@ import { GatewayError } from '../gateway.js'
 import { readResponseText, ResponseSizeError } from '../http-response.js'
 import { accountSwitchReason } from '../pool.js'
 import { StreamCompletion } from '../protocol/completion.js'
-import { parseStreamEvent, SseDecoder, type ParsedEvent } from '../protocol/sse.js'
+import { parseStreamEvent, splitSseEvents, SseDecoder, type ParsedEvent } from '../protocol/sse.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerRetryCode, readProviderFailure } from '../provider-errors.js'
-import { catalogFailure, catalogRows } from './contract.js'
+import { catalogFailure, catalogRows, disabledVersion } from './contract.js'
 
 const MAX_CATALOG_BYTES = 8 * 1024 * 1024
 const MAX_CHAT_BYTES = 32 * 1024 * 1024
 const MAX_STREAM_BYTES = 64 * 1024 * 1024
+export const MODEL_DISABLED_CODE = 'ModelArts.81004'
+export const MODEL_DISABLED_MESSAGE = '果办未启用该模型服务，请重读模型目录并选择其他可用模型'
 
 // Older hosts and standalone probes may lack the optional LLM package.
 // Resolve the helper once but let the host read its launcher suffix per call.
@@ -83,7 +85,7 @@ type ChatRequest = {
 }
 
 /** Classify the original facts locally, then return only fixed diagnostics. */
-function providerError(value: unknown, status?: number) {
+function providerError(value: unknown, status?: number, native = false) {
   if (typeof value === 'string') {
     try { value = JSON.parse(value) } catch { /* Plain text error. */ }
   }
@@ -95,7 +97,13 @@ function providerError(value: unknown, status?: number) {
   const error = (message: string, code: string, retryable = false) =>
     new OfficeAceError(message + http, { status, code, retryable })
   const facts = [failure.code, failure.type].map(value => value?.trim().toLowerCase())
+  // A disabled model can also have type "Forbidden". Keep only the known
+  // business code, never an arbitrary code or message from the response.
+  if (native && (status === 403 || status === undefined) && failure.code === MODEL_DISABLED_CODE) {
+    return new OfficeAceError(MODEL_DISABLED_MESSAGE, { status, code: 'INVALID_REQUEST', providerCode: MODEL_DISABLED_CODE })
+  }
   if (status === 401 || status === 403 || facts.some(value => value && /^(authentication_error|unauthorized|invalid_api_key|permission_denied|forbidden)$/.test(value))) {
+    if (native) return error(status === 403 ? '果办拒绝访问，请检查订阅和模型权限' : '果办模型授权无效，请重新登录', 'INVALID_API_KEY')
     return error('果办授权无效或权限不足，请检查 API Key 和服务权限', 'INVALID_API_KEY')
   }
   if (providerFailureCode(failure) === CONTEXT_WINDOW_EXCEEDED_CODE) {
@@ -174,9 +182,24 @@ function discardResponse(response: Response) {
   void response.body?.cancel().catch(() => {})
 }
 
-function parseFrame(block: string): ParsedEvent {
+function frameData(lines: string[]) {
+  return lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
+}
+
+// Even a non-2xx chat response can be an SSE error followed by [DONE].
+function errorPayload(text: string) {
+  if (!/^(?:data:|event:|:)/m.test(text)) return text
+  const { blocks, rest } = splitSseEvents(text)
+  for (const block of [...blocks, rest]) {
+    const data = frameData(block.split(/\r\n|[\r\n]/))
+    if (data) return data
+  }
+  return text
+}
+
+function parseFrame(block: string, native: boolean): ParsedEvent {
   const lines = block.split(/\r\n|[\r\n]/)
-  const payload = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
+  const payload = frameData(lines)
   const isError = lines.some(line => /^event:\s*error\s*$/.test(line))
   if (!payload && !isError && lines.every(line => /^(?::|event:|id:|retry:|data:|$)/.test(line))) return {}
   const data = payload || block.trim()
@@ -187,7 +210,7 @@ function parseFrame(block: string): ParsedEvent {
     throw invalidResponse('果办对话流包含无效的数据帧')
   }
   // Classify the original provider payload only on the error path.
-  if (event.error) throw providerError(data, event.errorStatus)
+  if (event.error) throw providerError(data, event.errorStatus, native)
   return event
 }
 
@@ -270,26 +293,33 @@ export class OfficeAceClient {
       throw invalidResponse('果办网关未返回完整结果，请稍后重试')
     }
     if (!response.ok) {
-      if (this.#native && [401, 403].includes(response.status)) {
+      if (this.#native && response.status === 401) {
         discardResponse(response)
-        throw new OfficeAceError('果办模型授权无效或权限不足，请重新登录并检查订阅', { status: response.status, code: 'INVALID_API_KEY' })
+        throw providerError(null, response.status, true)
       }
       let text = ''
-      try { text = await op.wait(readResponseText(response, 64 * 1024, op.signal), idle) }
+      const signal = this.#native && response.status === 403 ? AbortSignal.any([op.signal, AbortSignal.timeout(3000)]) : op.signal
+      try { text = await op.wait(readResponseText(response, 64 * 1024, signal), idle) }
       catch { op.signal.throwIfAborted() }
-      throw providerError(text, response.status)
+      throw providerError(this.#native && chat ? errorPayload(text) : text, response.status, this.#native)
     }
     return response
   }
 
   async listModels(signal?: AbortSignal): Promise<Record<string, unknown>[]> {
+    const rows = await this.catalogEntries(signal)
+    return this.#native ? rows.filter(row => !disabledVersion(row)) : rows
+  }
+
+  /** Retain withdrawals until the account can distinguish them from an invalid empty catalog. */
+  async catalogEntries(signal?: AbortSignal): Promise<Record<string, unknown>[]> {
     const op = operation(signal, this.#requestTimeoutMs)
     try {
       const response = await this.#request(op)
       const text = await readResponseText(response, MAX_CATALOG_BYTES, op.signal)
       let catalog
       try { catalog = JSON.parse(text) } catch { throw invalidResponse('果办模型目录不是有效的 JSON') }
-      if (catalogFailure(catalog)) throw providerError(catalog)
+      if (catalogFailure(catalog)) throw providerError(catalog, undefined, this.#native)
       const rows = catalogRows(catalog, this.#native)
       if (!rows) throw invalidResponse('果办网关未返回有效的模型目录')
       return rows
@@ -356,7 +386,7 @@ export class OfficeAceClient {
         }
         for (const block of blocks) {
           op.signal.throwIfAborted()
-          const event = parseFrame(block)
+          const event = parseFrame(block, this.#native)
           completion.observe(event)
           if (event.done) {
             completion.result()

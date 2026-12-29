@@ -53,7 +53,8 @@ export function selectionSnapshot({ settings, catalog }: SelectionView) {
   const scope = catalog.scope
   const models = [...catalog.models()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   const catalogRevision = digest([scope, models.map(model => [model.id, model.name, model.ratio, model.context,
-    model.maxOutput, model.supportsImages, model.allowOff, model.strengths, model.defaultStrength, model.catalogSource, model.declaredBudget])])
+    model.maxOutput, model.supportsImages, model.allowOff, model.strengths, model.defaultStrength, model.catalogSource, model.declaredBudget,
+    model.displayEnabled !== false])])
   const selection = currentSelection(settings)
   return { scope, selectionRevision: revision(scope, selection), catalogRevision,
     ...(selection.confirmedEmpty ? { confirmedEmpty: true } : {}) }

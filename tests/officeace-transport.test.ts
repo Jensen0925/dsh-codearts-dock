@@ -250,6 +250,47 @@ test('OfficeAce limits response size, declines unserializable inputs and release
   assert.equal(cancelled, 2)
 })
 
+test('only native model lists interpret disabled versions as withdrawn', async () => {
+  const rows = [{ id: 'old', status: ' DISABLED ' }, { id: 'new' }]
+  const body = JSON.stringify({ data: rows })
+  const native = new OfficeAceClient({
+    baseUrl: 'officeace.cn-southwest-2.huaweicloud-agentarts.com', appKey: 'fixture', appSecret: apiKey,
+    fetch: async () => new Response(body),
+  })
+  assert.deepEqual(await native.listModels(), [rows[1]])
+  assert.deepEqual(await simulate(body).listModels(), rows)
+})
+
+test('only a structured native disabled-model code overrides a forbidden response', async () => {
+  const native = (body: string, status: number) => new OfficeAceClient({
+    baseUrl: 'officeace.cn-southwest-2.huaweicloud-agentarts.com', appKey: 'fixture', appSecret: apiKey,
+    fetch: async () => new Response(body, { status }),
+  })
+  const code = 'ModelArts.81004'
+  const error = { error_code: code, error_msg: apiKey }
+  for (const [body, status] of [[JSON.stringify(error), 403], [frame(error), 200]] as const) {
+    await assert.rejects(collect(native(body, status).streamChat(chat)), failure => {
+      assert.ok(failure instanceof GatewayError)
+      assert.equal(failure.providerCode, code)
+      assert.equal(failure.retryable, false)
+      assert.equal(canSwitchAccount(failure), false)
+      assert.doesNotMatch(String(failure) + JSON.stringify(failure), /登录|API Key|fixture-only-key/)
+      return true
+    })
+  }
+  for (const client of [
+    native(JSON.stringify(error), 401), native(frame({ error: { message: code + apiKey } }), 403),
+    native('not JSON ' + apiKey, 403), simulate(JSON.stringify(error), 403),
+  ]) {
+    await assert.rejects(collect(client.streamChat(chat)), failure => {
+      assert.ok(failure instanceof GatewayError)
+      assert.equal(failure.code, 'INVALID_API_KEY')
+      assert.doesNotMatch(String(failure) + JSON.stringify(failure), /fixture-only-key|81004/)
+      return true
+    })
+  }
+})
+
 test('OfficeAce strips untrusted error text while retaining safe routing and context classifications', async () => {
   const cases = [
     [401, 'invalid_api_key', 'INVALID_API_KEY', null],

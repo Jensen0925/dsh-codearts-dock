@@ -21,6 +21,7 @@ import { normalizeEffort, reasoningLevels } from './reasoning.js'
 export type ModelInfo = {
   catalogSource?: 'enterprise' | 'builtin'
   declaredBudget?: boolean
+  displayEnabled?: boolean
   id: string
   name: string
   context: number
@@ -407,7 +408,7 @@ function sameCatalog(a, b) {
     const right = b[i]
     if (left.id !== right.id || left.name !== right.name || left.catalogSource !== right.catalogSource || left.declaredBudget !== right.declaredBudget) return false
     if (left.ratio !== right.ratio || left.context !== right.context || left.maxOutput !== right.maxOutput) return false
-    if (left.supportsImages !== right.supportsImages) return false
+    if (left.supportsImages !== right.supportsImages || left.displayEnabled !== right.displayEnabled) return false
     if (left.defaultStrength !== right.defaultStrength || left.allowOff !== right.allowOff) return false
     if (left.description !== right.description) return false
     if (JSON.stringify(left.time_slots) !== JSON.stringify(right.time_slots)) return false

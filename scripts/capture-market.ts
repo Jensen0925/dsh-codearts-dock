@@ -112,20 +112,33 @@ try {
 
   await page.getByRole('button', { name: '切换主题 ◐', exact: true }).click()
   // Hide only development-host elements; preserve the real plugin components and their styles.
-  await page.addStyleTag({ content: '#root,.preview-bar,.preview-composer>h2,.preview-composer-note{display:none!important}.preview-composer{margin-top:390px!important}' })
-  await page.locator('.preview-composer-box').scrollIntoViewIfNeeded()
-  await page.locator('.dcad-chip-trigger').click()
-  const popup = page.getByRole('dialog', { name: '码果驿站账号与积分', exact: true })
-  await popup.waitFor()
+  async function openComposer(name: string) {
+    await page.addStyleTag({ content: '#root,.preview-bar,.preview-composer>h2,.preview-composer-note{display:none!important}.preview-composer{margin-top:390px!important}' })
+    await page.locator('.preview-composer-box').scrollIntoViewIfNeeded()
+    await page.locator('.dcad-chip-trigger').click()
+    const popup = page.getByRole('dialog', { name, exact: true })
+    await popup.waitFor()
+    return popup
+  }
+  async function captureComposer(popup: Awaited<ReturnType<typeof openComposer>>) {
+    await page.evaluate(() => document.fonts.ready)
+    const composerBox = await page.locator('.preview-composer-box').boundingBox()
+    const popupBox = await popup.boundingBox()
+    assert.ok(composerBox && popupBox)
+    const top = Math.min(composerBox.y, popupBox.y) - 24
+    const clip = { x: popupBox.x - 24, y: top, width: composerBox.x + composerBox.width - popupBox.x + 48, height: composerBox.y + composerBox.height - top + 24 }
+    return { bytes: await page.screenshot({ clip }), width: clip.width, height: clip.height }
+  }
+  const popup = await openComposer('码果驿站账号与积分')
   await popup.getByRole('button', { name: '重新读取所有账号的积分', exact: true }).click()
   await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('.dcad-pop-refresh')?.disabled === false)
   assert.deepEqual(await popup.locator('.dcad-pop-balance').allTextContents(), ['8,420', '4,060'])
-  const composerBox = await page.locator('.preview-composer-box').boundingBox()
-  const popupBox = await popup.boundingBox()
-  assert.ok(composerBox && popupBox)
-  const top = Math.min(composerBox.y, popupBox.y) - 24
-  const clip = { x: popupBox.x - 24, y: top, width: composerBox.x + composerBox.width - popupBox.x + 48, height: composerBox.y + composerBox.height - top + 24 }
-  const credits = { src: png(await page.screenshot({ path: join(artifacts, 'source-credits.png'), clip })), width: clip.width, height: clip.height }
+  const detail = await captureComposer(popup)
+  const credits = { src: png(detail.bytes), width: detail.width, height: detail.height }
+  await page.goto(preview.url + '?officeace')
+  const officePopup = await openComposer('果办账号与积分')
+  await officePopup.getByText('8,250', { exact: true }).waitFor()
+  const officeDetail = await captureComposer(officePopup)
 
   const posterContext = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1, locale: 'zh-CN', reducedMotion: 'reduce' })
   const poster = await posterContext.newPage()
@@ -153,6 +166,7 @@ try {
   }
   captures.set('dsh-codearts-dock-account-pool.png', accountDetail)
   captures.set('dsh-codearts-dock-model-settings.png', modelDetail)
+  captures.set('dsh-codearts-dock-officeace-credits.png', officeDetail.bytes)
   // The native Harness picker is captured separately.
   const outputs = [...captures].map(([name, bytes]) => ({
     path: `docs/assets/${name}`, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20),

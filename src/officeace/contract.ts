@@ -49,5 +49,10 @@ export function catalogRows(value: unknown, native: boolean): UnknownRecord[] | 
   const catalog = asRecord(value)
   const rows = catalog?.data ?? (native ? catalog?.models : undefined)
   if (!Array.isArray(rows) || !rows.every(model => asRecord(model))) return undefined
-  return rows as UnknownRecord[]
+  return rows
+}
+
+// Only the built-in subscription service assigns this meaning to status.
+export function disabledVersion(row: UnknownRecord) {
+  return typeof row.status === 'string' && row.status.trim().toLowerCase() === 'disabled'
 }
