@@ -147,9 +147,12 @@ test('changing credentials on a running host clears the picker until the next ac
   ids = ['other']
   await vi.advanceTimersByTimeAsync(60_000)
   assert.deepEqual(await app.list(), [])
+  assert.deepEqual(app.events, Array(2).fill('codearts-dock'))
   credentials.release()
-  await vi.waitFor(async () => assert.deepEqual(await app.list(), ['other']))
-  assert.deepEqual(app.events, Array(3).fill('codearts-dock'))
+  // The roster can be read while its initial selection is still being saved.
+  // The host receives the update only after that write completes.
+  await vi.waitFor(() => assert.deepEqual(app.events, Array(3).fill('codearts-dock')))
+  assert.deepEqual(await app.list(), ['other'])
 })
 
 test.each(['credentials', 'gateway'])('a failed %s lookup still publishes the filtered offline roster', async stage => {
