@@ -906,6 +906,9 @@ test('browser-first manual AK entry and same-principal AK rotation update the se
     const original = before.accounts.find(account => account.id === first.accountId)!
     for (const ak of ['HPUA_TEST_MANUAL_FIRST', 'HPUA_TEST_MANUAL_ROTATED']) {
       permanentCredentials.set(ak, { sk: 'TEST_MANUAL_SECRET', identity })
+      // Activation and the preceding AK replacement refresh the catalog in
+      // the background. Let their baseline writes settle before measuring preview.
+      assert.equal((await request('/refresh')).body.ok, true)
       const diskBefore = await readFile(CREDENTIAL_PATH, 'utf8')
       const preferenceBefore = readPreferences()
       const preview = await request('/accounts/preview', { text: JSON.stringify({ ak, sk: 'TEST_MANUAL_SECRET' }) })
