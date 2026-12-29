@@ -1,6 +1,6 @@
 /** Verify principal identity before reconciling credentials from different sources. */
 import { readAccountIdentity } from './account.js'
-import { accountIdentityKey, readStore, rememberAccountIdentity, type AccountIdentity, type AccountInput, type StoredAccount } from './accounts.js'
+import { accountIdOf, accountIdentityKey, maskKey, readStore, rememberAccountIdentity, type AccountIdentity, type AccountInput, type StoredAccount } from './accounts.js'
 import { refreshBrowserGrant, type BrowserGrant } from './browser-auth.js'
 import { resolveBrowserAccount } from './browser-credentials.js'
 import { MadaoClient } from './gateway.js'
@@ -45,7 +45,6 @@ async function identify(input: AccountInput, options: LookupOptions, stored = fa
 export async function resolveExistingAccountIdentities(keys: string[], options: LookupOptions = {}, proofs: Array<{ entry: AccountInput; identity: AccountIdentity }> = []) {
   const snapshot = readStore()
   const identities = new Map<string, string>()
-  const unresolved = new Set<string>()
   for (const previous of snapshot.accounts.filter(account => !account.identityKey)) {
     options.signal?.throwIfAborted()
     try {
@@ -56,20 +55,22 @@ export async function resolveExistingAccountIdentities(keys: string[], options: 
       if (options.readOnly) identities.set(previous.id, result.identityKey)
       else {
         const expected = previous.authType === 'browser' ? result.entry : previous
-        if (!await rememberAccountIdentity(previous.id, result.identity, expected, { signal: options.signal })) unresolved.add(previous.id)
+        await rememberAccountIdentity(previous.id, result.identity, expected, { signal: options.signal })
       }
     } catch {
       options.signal?.throwIfAborted()
-      unresolved.add(previous.id)
     }
   }
+  options.signal?.throwIfAborted()
   const latest = readStore()
   const accounts = latest.accounts.map(account => ({ ...account,
     ...(!account.identityKey && identities.has(account.id) && snapshot.accounts.some(old => old.id === account.id && sameCredentials(old, account))
       ? { identityKey: identities.get(account.id) } : {}),
   }))
   const known = new Set(accounts.map(account => account.identityKey).filter(Boolean))
-  const hasUnknown = accounts.some(account => !account.identityKey && (unresolved.has(account.id) || !snapshot.accounts.some(old => old.id === account.id)))
+  // A concurrent replacement can retain the same local ID while invalidating
+  // a successful lookup. Only the current credentials can be considered known.
+  const hasUnknown = accounts.some(account => !account.identityKey)
   return { store: { ...latest, accounts }, unconfirmedDuplicate: hasUnknown && keys.some(key => !known.has(key)) }
 }
 
@@ -77,7 +78,7 @@ export async function resolveExistingAccountIdentities(keys: string[], options: 
 export async function prepareAccountEntries(entries: AccountInput[], options: LookupOptions = {}) {
   const verified: AccountInput[] = []
   const proofs: Array<{ entry: AccountInput; identity: AccountIdentity }> = []
-  for (const input of entries) {
+  for (const [index, input] of entries.entries()) {
     if (!input.ak?.trim() || !input.sk?.trim()) throw new Error('Access Key ID 和 Secret Access Key 都要填。')
     const entry = { ...input, ak: input.ak.trim(), sk: input.sk.trim() }
     try {
@@ -87,6 +88,9 @@ export async function prepareAccountEntries(entries: AccountInput[], options: Lo
       proofs.push({ entry: result.entry, identity: result.identity })
     } catch {
       options.signal?.throwIfAborted()
+      if (!options.readOnly && entry.authType === 'browser') {
+        throw new Error(`第 ${index + 1} 个账号续期或身份验证失败，本批账号未导入，请检查授权后重试。`)
+      }
       throw verificationError()
     }
   }
@@ -100,4 +104,39 @@ export async function prepareAccountEntries(entries: AccountInput[], options: Lo
       target.ak !== entry.ak && (!target.identityKey || target.identityKey !== entry.identityKey))) throw verificationError()
   }
   return { entries: verified, store: existing.store }
+}
+
+/** A preview can list a renewable backup without rotating its refresh token.
+ * Keep unverified rows out of identity resolution and all duplicate checks.
+ * Confirmation always reprocesses the original file through prepareAccountEntries. */
+export async function previewAccountEntries(entries: AccountInput[], options: Omit<LookupOptions, 'readOnly'> = {}) {
+  options.signal?.throwIfAborted()
+  const now = Date.now()
+  const pending = new Set<AccountInput>()
+  for (const [index, entry] of entries.entries()) {
+    if (entry.authType !== 'browser' || !entry.expiresAt) continue
+    const expiresAt = Date.parse(entry.expiresAt)
+    if (!Number.isFinite(expiresAt) || expiresAt > now) continue
+    const auth = entry.browserAuth
+    if (auth?.authorizationMethod !== 'code' || !auth.refreshToken?.trim() || !auth.privateKeyPem?.includes('PRIVATE KEY')) {
+      throw new Error(`第 ${index + 1} 个账号的浏览器授权已过期且无法续期，请重新登录。`)
+    }
+    pending.add(entry)
+  }
+  const { store, entries: verified } = await prepareAccountEntries(entries.filter(entry => !pending.has(entry)), { ...options, readOnly: true })
+  const known = new Set(store.accounts.map(account => account.id))
+  const knownKeys = new Set(store.accounts.map(account => account.ak))
+  const knownIdentities = new Set(store.accounts.map(account => account.identityKey).filter(Boolean))
+  let next = 0
+  return entries.map((entry, index) => {
+    const row = { index, label: entry.label ?? null, akMasked: maskKey(entry.ak) }
+    if (pending.has(entry)) return { ...row, verificationPending: true }
+    const account = verified[next++]
+    const id = account.id ?? accountIdOf(account.ak)
+    const existing = known.has(id) || knownKeys.has(account.ak) || Boolean(account.identityKey && knownIdentities.has(account.identityKey))
+    known.add(id)
+    knownKeys.add(account.ak)
+    if (account.identityKey) knownIdentities.add(account.identityKey)
+    return { ...row, existing }
+  })
 }

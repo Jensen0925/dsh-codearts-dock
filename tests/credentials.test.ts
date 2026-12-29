@@ -247,6 +247,45 @@ test('rotating a saved secret replaces its cached credential', async () => {
   assert.deepEqual(iamKeys, [a.ak, a.ak])
 })
 
+test('a late failure from the old account cannot reject a newly selected account', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  globalThis.fetch = async (_input, init) => {
+    const ak = accessKey(init)
+    iamKeys.push(ak)
+    if (ak === a.ak) {
+      await gate
+      return new Response('account A is unavailable', { status: 401 })
+    }
+    return temporary(ak)
+  }
+  const credentials = provider()
+  const pending = credentials.resolve()
+  await setActiveAccount(b.id)
+  release()
+  assert.equal((await pending).accountId, b.id)
+  assert.equal(credentials.accountId, b.id)
+  assert.equal(credentials.errorText, null)
+  assert.deepEqual(iamKeys, [a.ak, b.ak])
+})
+
+test('an unsuccessful replacement clears the last resolved identity and its renewal timer', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const credentials = provider()
+    await credentials.resolve()
+    await setActiveAccount(b.id)
+    globalThis.fetch = async () => new Response('unavailable', { status: 401 })
+    await assert.rejects(credentials.resolve(), /所有凭证来源都不可用/)
+    assert.equal(credentials.accountId, undefined)
+    assert.equal(credentials.source, undefined)
+    assert.equal(credentials.sourceLabel, undefined)
+    assert.equal(vi.getTimerCount(), 0)
+    credentials.invalidate()
+    assert.equal(credentials.errorText, null)
+  } finally { vi.useRealTimers() }
+})
+
 test('disposing an in-flight provider prevents its credential from becoming current', async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })

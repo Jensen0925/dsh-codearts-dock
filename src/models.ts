@@ -18,7 +18,9 @@
  */
 
 import { GatewayError, MODELS_PATH, TENANT_SETTINGS_PATH, THIRD_PARTY_MODELS_PATH, THINKING_VARIANTS_PATH } from './gateway.js'
+import { MAX_MODEL_ID_LENGTH, MAX_MODEL_SELECTIONS, validModelId } from './model-ids.js'
 import { errorMessage } from './errors.js'
+import { readBusinessFailure } from './provider-errors.js'
 import { normalizeEffort, reasoningLevels } from './reasoning.js'
 import { parseWorkBuddyPromos, promosByModel } from './promo.js'
 
@@ -90,9 +92,7 @@ type CatalogClient = { getJson: (path: string, options?: { signal?: AbortSignal 
 /** Never interpret an HTTP-200 business failure as an empty, authoritative roster. */
 function catalogPayload(raw: any, path: string): any {
   for (const envelope of [raw, raw?.data]) {
-    if (envelope?.error || envelope?.ok === false || envelope?.success === false
-      || ['FAIL', 'FAILED', 'FAILURE', 'ERROR', 'PARTIAL_SUCCESS'].includes(String(envelope?.status).trim().toUpperCase())
-      || (envelope?.code !== undefined && !['0', '200', 'SUCCESS'].includes(String(envelope.code).toUpperCase()))) {
+    if (readBusinessFailure(envelope)) {
       throw new GatewayError(`模型目录接口返回失败：${path}`)
     }
   }
@@ -225,12 +225,16 @@ export async function verifyModelCatalog(client: CatalogClient, options: { signa
 export async function discoverModels(client, options: { signal?: AbortSignal } = {}) {
   try {
     const { payload, models: list, count } = await readModelRoster(client, options)
-    if (count === 0) {
-      return { models: FALLBACK_MODELS, source: 'fallback', error: '网关返回了空模型清单' }
-    }
+    // An explicitly empty, complete response differs from a malformed roster.
+    if (count === 0) return { models: [], source: 'gateway', capabilitiesComplete: true }
     // Validate before the optional capability request, and keep one record per
     // route. A malformed neighbor must not suppress valid thinking metadata.
     const available = list.filter(model => model.enable)
+    // Dropping a row here would falsely record a withdrawal and change the baseline.
+    if (available.length > MAX_MODEL_SELECTIONS) throw new GatewayError(`目录超过 ${MAX_MODEL_SELECTIONS} 个模型，已保留原清单`)
+    if (available.some(model => !validModelId(model.model_id))) {
+      throw new GatewayError(`目录中有无法保存的模型 ID（最长 ${MAX_MODEL_ID_LENGTH} 个字符），已保留原清单`)
+    }
 
     let variants = {}
     let capabilitiesComplete = false
@@ -278,6 +282,10 @@ export async function discoverModels(client, options: { signal?: AbortSignal } =
           : undefined
         return normalizeModelBudget({
           id: model.model_id,
+          // Fallback budgets may keep a direct route usable, but cannot
+          // demonstrate another account's support for the same deployment.
+          catalogSource: model.catalogSource,
+          declaredBudget: validContext(model.context_window) && positiveInteger(model.max_tokens),
           name: typeof model.model_name === 'string' && model.model_name.trim() !== '' ? model.model_name : model.model_id,
           context: model.context_window,
           maxOutput: model.max_tokens,

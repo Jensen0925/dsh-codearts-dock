@@ -1,6 +1,5 @@
-// @ts-nocheck
 /**
- * Host entry for CodeArts Dock and its optional OfficeAce provider.
+ * Host entry for Maguo Dock and its optional OfficeAce provider.
  *
  * Responsibilities, in order of importance:
  *
@@ -18,24 +17,27 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
-import { CredentialProvider, CredentialError } from './credentials.js'
+import { CredentialProvider, CredentialError, type ResolvedCredential } from './credentials.js'
 import { Catalog, validateContextOverrides } from './catalog.js'
+import { type SelectionView, currentSelection, readStoredSelection, reloadSelection, selectionIds, SelectionConflict } from './model-selection.js'
 import { installModelSettings } from './model-settings.js'
 import { MIN_CONTEXT_WINDOW } from './context-budget.js'
-import { MadaoClient, GatewayError, CHAT_PATH, DEFAULT_GATEWAY } from './gateway.js'
+import { MadaoClient, CHAT_PATH, DEFAULT_GATEWAY } from './gateway.js'
 import { verifyModelCatalog } from './models.js'
+import { errorMessage } from './errors.js'
 import { BrowserAuthorization, ProbeError } from './browser-auth.js'
 import { launchIsolatedBrowser, IsolatedBrowserError } from './isolated-browser.js'
 import { resolveBrowserAccount } from './browser-credentials.js'
-import { prepareAccountEntries, resolveExistingAccountIdentities } from './account-identity.js'
+import { prepareAccountEntries, previewAccountEntries, resolveExistingAccountIdentities } from './account-identity.js'
 import { createCodeArtsAdapter, PROVIDER_ID, PROVIDER_NAME } from './adapter.js'
 import { installOfficeAce, OFFICE_MUTATIONS } from './officeace/service.js'
 import { OfficeLoginError } from './officeace/auth.js'
 import { OFFICEACE } from './officeace/store.js'
 import { chatLifetime } from './chat-lifecycle.js'
-import { normalizeEffort, reasoningLevels } from './reasoning.js'
+import { reasoningLevels } from './reasoning.js'
+import { isFailureFinish } from './protocol/sse.js'
+import { isTextProbeEvent } from './protocol/completion.js'
 import {
-  claimBenefit,
   listBenefits,
   parseCampaignId,
   parseIdentity,
@@ -53,7 +55,6 @@ import {
   STORE_VERSION,
   AccountStoreError,
   activeAccount,
-  accountIdOf,
   addAccount,
   addBrowserAccount,
   addAccounts,
@@ -62,6 +63,7 @@ import {
   exportStore,
   parseImport,
   locateStore,
+  migrateAccountRouting,
   publicAccount,
   readStore,
   rememberAccountName,
@@ -73,6 +75,7 @@ import {
   claimDaily,
   readCheckin,
   readCheckinState,
+  readFailureToday,
   claimAllDaily,
   addCheckinResult,
   newCheckinSummary,
@@ -86,13 +89,15 @@ import {
 } from './checkin.js'
 import { getSts } from './sts.js'
 import { CONFIG_DIR } from './paths.js'
-import { FEATURE_DEFAULTS, InputError, readPreferences, persistPreferences, validatePreferences, validateSelection, normalizeSavedModelOverrides, normalizeRefreshInterval } from './preferences.js'
-import { registerFeatureRoutes, applyPreferences, canSaveModelSelection, activateCatalogScope, activateAccountWithPreferences, removeAccountWithPreferences, saveAccountsWithPreferences, reconcileAccountPool, recordActivity, recordOperation, activityReason } from './features.js'
+import { FEATURE_DEFAULTS, InputError, readPreferences, validatePreferences, validateSelection, normalizeSavedModelOverrides, normalizeRefreshInterval } from './preferences.js'
+import { registerFeatureRoutes, applyPreferences, canSaveModelSelection, activateCatalogScope, activateAccountWithPreferences, removeAccountWithPreferences, saveAccountsWithPreferences, recordActivity, recordOperation, activityReason } from './features.js'
 import { accountHealth } from './health.js'
-import { ACTIVITY_LIMIT, createActivityStore } from './activity.js'
-import { resolveModelPromo } from './promo.js'
-import { createAccountPool } from './pool.js'
-import { CAPABILITY_TEST_MAX_TOKENS, CAPABILITY_THINKING_MAX_TOKENS, testModelCapabilities } from './model-tests.js'
+import { ACTIVITY_LIMIT, createActivityStore, type ActivityRecord } from './activity.js'
+import { createModelReader, modelTestRevision } from './model-view.js'
+import { candidateCatalogReader, type RouteOwner } from './candidate-catalog.js'
+import { createAccountPool, orderedPoolMembers } from './pool.js'
+import { routingFor, type RoutingSettings } from './account-routing.js'
+import { CAPABILITY_TEST_MAX_TOKENS, CAPABILITY_THINKING_MAX_TOKENS, selectCapabilityTests, testModelCapabilities, unsupportedCapability } from './model-tests.js'
 import { ENV_AK, ENV_SK, ENV_TOKEN } from './paths.js'
 
 /** Plugin name; also the client module id. */
@@ -123,6 +128,8 @@ export const Config = z.object({
   modelOverrides: modelOverridesSchema.description('按模型覆盖能力开关、上下文与默认推理强度'),
   modelSelections: z.array(z.object({
     scope: z.string().required(),
+    confirmedEmpty: z.boolean(),
+    selectionToken: z.string(),
     enabledModelIds: z.array(z.string()),
     modelOverrides: modelOverridesSchema,
   })).description('按网关和账号保存的模型选择与参数覆盖').volatile(),
@@ -138,6 +145,19 @@ const DEFAULT_REFRESH_MS = 5 * 60 * 1000
 /** Bound profile activation, not the background discovery request. */
 const CATALOG_STARTUP_MS = 5_000
 
+type DockSettings = SelectionView['settings'] & RoutingSettings & {
+  enabled: boolean
+  gateway?: string
+  refreshIntervalMs: number
+  composerChip: boolean
+  registerProvider: boolean
+  dailyCheckinEnabled: boolean
+}
+type CheckinTarget = Awaited<ReturnType<typeof prepareCheckinTarget>>
+type PreparationFailure = { id: string; ok: false; reason: string } & ReturnType<typeof retryStatus>
+type CheckinView = Awaited<ReturnType<typeof readCheckin>>
+type CheckinInspection = { signature: string; state: CheckinView | null; error: string | null }
+
 /** Defaults also used by direct mounts without a Loader schema. */
 export const DEFAULTS = {
   ...FEATURE_DEFAULTS,
@@ -146,13 +166,9 @@ export const DEFAULTS = {
   /**
    * The user's model selection.
    *
-   * `null` means "everything the gateway offers", which is the right default:
-   * a user who has never opened the card should see the whole catalog, not an
-   * empty picker because nothing was ever ticked.
-   *
-   * Once edited this is a list of ids; a model the upstream withdrew but the
-   * user is still running stays offered, and a model the upstream added shows up
-   * only after the user ticks it.
+   * An undiscovered scope starts at null. First complete discovery records
+   * the exact IDs, including an explicit marker for an empty roster. Later
+   * additions require opt-in, even when the cache has been evicted.
    */
   enabledModelIds: null,
   /** Per-model capability overrides: image input and whether "off" is offered. */
@@ -187,7 +203,7 @@ export function apply(ctx, config = {}) {
       ? ctx.fiber.entry.options.id
       : name
 
-  const settings = { ...DEFAULTS, ...config }
+  const settings: DockSettings = { ...DEFAULTS, ...config, modelSelectionScope: null, modelSelectionScopes: {} }
   // Schemastery materializes omitted arrays as []. For the host form, empty means all.
   if (Array.isArray(settings.enabledModelIds) && !settings.enabledModelIds.length) settings.enabledModelIds = null
   settings.gateway = settings.gateway?.trim() || undefined
@@ -195,45 +211,48 @@ export function apply(ctx, config = {}) {
   const savedPreferences = readPreferences()
   try { Object.assign(settings, validatePreferences(savedPreferences)) } catch {}
   settings.refreshIntervalMs = normalizeRefreshInterval(settings.refreshIntervalMs)
-  settings.modelSelectionScopes = {}
   if (savedPreferences.modelSelectionScopes && typeof savedPreferences.modelSelectionScopes === 'object') {
     for (const [scope, selection] of Object.entries(savedPreferences.modelSelectionScopes)) {
       if (!/^[a-f0-9]{64}$/.test(scope)) continue
-      try { settings.modelSelectionScopes[scope] = validateSelection(selection) } catch {}
+      try { settings.modelSelectionScopes[scope] = readStoredSelection(selection) } catch {}
     }
   }
   settings.modelSelectionScope = Object.hasOwn(settings.modelSelectionScopes, savedPreferences.modelSelectionScope ?? '') ? savedPreferences.modelSelectionScope : null
   settings.modelOverrides = normalizeSavedModelOverrides(settings.modelOverrides)
   const locatedAtStartup = locateStore()
-  const restoredPool = locatedAtStartup.error ? null : reconcileAccountPool(settings, locatedAtStartup.store)
-  if (restoredPool) {
-    Object.assign(settings, restoredPool)
-    void persistPreferences(restoredPool).catch(() => {})
-  }
+  Object.assign(settings, routingFor(locatedAtStartup.store, settings))
   const healthChecks = new Map()
   const healthCache = new Map()
   let checkinMutation = Promise.resolve()
-  const serializeCheckin = (operation) => {
+  const serializeCheckin = <T>(operation: () => Promise<T>) => {
     const result = checkinMutation.then(operation)
-    checkinMutation = result.catch(() => {})
+    checkinMutation = result.then(() => {}, () => {})
     return result
   }
   let rescheduleCatalog = () => {}
-  let rescheduleDailyCheckin = () => {}
+  let rescheduleDailyCheckin: (runNow?: boolean) => void = () => {}
   if (settings.enabled === false) return
 
   const lifecycle = new AbortController()
   ctx.effect(() => () => lifecycle.abort(new DOMException('插件已卸载', 'AbortError')), 'codearts-dock: task lifecycle')
-  const ownedFetch = (input, init = {}) => fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, lifecycle.signal]) : lifecycle.signal })
+  const ownedFetch: typeof fetch = (input, init: RequestInit = {}) => fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, lifecycle.signal]) : lifecycle.signal })
 
   const logger = createLogger()
+  // Old files remain readable until a validated replacement is ready. A failed
+  // migration retries on the next local write or startup without any remote work.
+  if (!locatedAtStartup.error && !locatedAtStartup.store.routing &&
+    (settings.accountPoolIds.length || 'accountPoolIds' in savedPreferences || 'accountAutoSwitchEnabled' in savedPreferences)) {
+    void migrateAccountRouting(settings, lifecycle.signal).catch(() => {
+      if (!lifecycle.signal.aborted) logger('账号池设置尚未迁移，暂时沿用旧偏好。请检查本机配置目录。')
+    })
+  }
   // Global to this plugin instance. Never attach an identifier to conversation
   // content or persist account names in the activity history.
-  let lastRequest = null
-  let lastFailure = null
+  let lastRequest: { source: string; accountId: string | null; at: number } | null = null
+  let lastFailure: { at: number; reason: string; phase: string } | null = null
   const pendingActivity = new Set()
   let activityDisposed = false
-  function managedHistory(path) {
+  function managedHistory(path?: string) {
     const store = createActivityStore({ path })
     const track = (operation) => {
       if (activityDisposed || lifecycle.signal.aborted) return Promise.resolve(false)
@@ -244,7 +263,7 @@ export function apply(ctx, config = {}) {
     }
     return {
       read: store.read,
-      record: (...args) => track(() => store.record(...args)),
+      record: (...args: Parameters<typeof store.record>) => track(() => store.record(...args)),
       clear: () => track(store.clear),
     }
   }
@@ -268,7 +287,7 @@ export function apply(ctx, config = {}) {
 
   // One gateway client for the read-only endpoints, rebuilt when the
   // credential is renewed.
-  let shared = null
+  let shared: (ResolvedCredential['key'] & { gateway?: string; client: MadaoClient }) | null = null
   const client = async () => {
     const resolved = await credentials.resolve()
     lifecycle.signal.throwIfAborted()
@@ -286,15 +305,20 @@ export function apply(ctx, config = {}) {
     return { client: next, resolved }
   }
 
+  let catalogOwner: (RouteOwner & { input: string }) | undefined
   const accountPool = createAccountPool({
+    owner: () => catalogOwner?.input === inputSignature() ? catalogOwner : undefined,
+    inspect: candidateCatalogReader(),
+    defaultRevision: () => inputSignature(),
+    scopeOf: resolved => scopeOf(resolved),
     settings: () => settings,
     store: readStore,
     hasEnvironment: () => Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
     resolveDefault: () => credentials.resolve(),
-    resolveAccount: async (account) => ({
-      key: (await resolveAccountAccess(account, lifecycle.signal)).credentials, accountId: account.id, source: 'file',
-      label: account.label ?? defaultLabel(account.ak),
-    }),
+    resolveAccount: async (account, signal) => {
+      const { credentials: key, expected } = await resolveAccountAccess(account, signal ?? lifecycle.signal)
+      return { key, expected, accountId: account.id, source: 'file', label: account.label ?? defaultLabel(account.ak) }
+    },
     onSwitch: (change) => recordActivity({ activity }, 'account.autoswitch', 'success', { reason: change.reason }),
   })
 
@@ -370,7 +394,7 @@ export function apply(ctx, config = {}) {
     if (changed || firstPublication) ctx.emit('llm/models-updated', PROVIDER_ID)
   }
   let refreshing = null
-  let refreshInput = null
+  let refreshInput: string | null = null
   let refreshGeneration = 0
   const inputSignature = () => {
     const located = locateStore()
@@ -394,12 +418,17 @@ export function apply(ctx, config = {}) {
     const stored = resolved.accountId && locateStore().store.accounts.find(account => account.id === resolved.accountId)
     const identity = parseIdentity(resolved.key.securityToken)
     const candidate = listCandidates().find(entry => entry.source === resolved.source && entry.accountId === resolved.accountId)
-    const principal = stored?.identityKey ?? (identity.domainId && identity.userId ? accountIdentityKey(identity) : null)
+    const confirmed = identity.domainId && identity.userId ? accountIdentityKey({ domainId: identity.domainId, userId: identity.userId }) : null
+    if (stored?.identityKey && confirmed && stored.identityKey !== confirmed) throw new InputError('当前凭证与账号主体不一致，请重新登录')
+    const principal = stored?.identityKey ?? confirmed
       ?? ['credential-source', resolved.source, stored?.ak ?? candidate?.key.ak ?? resolved.key.ak]
     return createHash('sha256').update(JSON.stringify([new URL(settings.gateway || DEFAULT_GATEWAY).href.replace(/\/$/, ''), principal, 1])).digest('hex')
   }
+  // A failed local write must retry the original IDs, even across a scope switch.
+  const pendingBaselines = new Map<string, string[]>()
+  const baselineNotices = new Set<string>()
   let catalogFailed = false
-  const catalogActivity = async (result, error) => {
+  const catalogActivity = async (result, error?: unknown) => {
     const failed = Boolean(error || result.error || result.source !== 'gateway')
     if (failed && !catalogFailed) {
       await recordActivity({ activity }, 'catalog.refresh', 'error', { reason: activityReason(error ?? (result.error ? { message: result.error } : null)) })
@@ -430,23 +459,35 @@ export function apply(ctx, config = {}) {
         if (!isCurrent()) return staleResult()
         const scope = scopeOf(resolved)
         const changedScope = catalog.scope !== scope
+        const identity = parseIdentity(resolved.key.securityToken)
+        catalogOwner = { input, scope, gateway: gateway.gateway, accountId: resolved.accountId,
+          tenant: identity.domainId && identity.userId ? identity.domainId.trim() : undefined }
         if (changedScope) catalog.deferFallback = true
         const scopeDeps = { settings, catalog, ctx, profileModels, signal: lifecycle.signal }
         if (!await activateCatalogScope(scopeDeps, scope, isCurrent)) return staleResult()
         profileModels.migrate()
-        // A matching cache is sufficient for a one-shot host. Revalidate in the background.
-        if (changedScope && catalog.loadPersisted(CATALOG_CACHE, scope)) publishCatalog(true)
-        const priorIds = catalog.models().map(model => model.id)
-        const hadLiveBaseline = catalog.source === 'gateway' || catalog.source === 'cache'
+        reloadSelection(scopeDeps)
+        const confirmBaseline = async () => {
+          if (selectionIds(currentSelection(settings)) !== null) { pendingBaselines.delete(scope); return }
+          const ids = pendingBaselines.get(scope) ?? catalog.models().map(model => model.id)
+          pendingBaselines.set(scope, ids)
+          catalog.configure({ enabledIds: ids, overrides: settings.modelOverrides })
+          await applyPreferences({ ...scopeDeps, isCurrent, baseline: true, confirmedIds: ids }, current =>
+            isCurrent() && catalog.scope === scope && selectionIds(currentSelection(current)) === null
+              ? { enabledModelIds: ids.length ? ids : null } : {})
+          if (selectionIds(currentSelection(settings)) !== null) pendingBaselines.delete(scope)
+          if (isCurrent()) baselineNotices.add(scope)
+        }
+        // A matched v2 cache can supply legacy "all" IDs exactly once. The
+        // authoritative scope survives both cache replacement and removal.
+        if (changedScope && catalog.loadPersisted(CATALOG_CACHE, scope)) {
+          await confirmBaseline()
+          if (!isCurrent()) return staleResult()
+          publishCatalog(true)
+        }
         const result = await catalog.refresh(gateway, { scope, revision: healthSignature(resolved.key, settings.gateway), signal: lifecycle.signal, isCurrent })
         if (!isCurrent() || result.stale) return staleResult()
-        if (result.changes?.added?.length && hadLiveBaseline && priorIds.length > 0 && settings.enabledModelIds === null) {
-          // Keep new models out of the picker even while the profile write is pending.
-          catalog.configure({ enabledIds: priorIds, overrides: settings.modelOverrides })
-          await applyPreferences({ ...scopeDeps, isCurrent }, current => isCurrent() && catalog.scope === scope && current.enabledModelIds === null
-            ? { enabledModelIds: priorIds }
-            : {})
-        }
+        if (result.source === 'gateway' && !result.error) await confirmBaseline()
         if (!isCurrent()) return staleResult()
         // A successful revalidation advances the cache timestamp even on an identical roster.
         if (result.source === 'gateway' && !result.error && profileModels.canCacheCatalog) catalog.persist(CATALOG_CACHE)
@@ -455,16 +496,22 @@ export function apply(ctx, config = {}) {
         return result
       } catch (error) {
         if (!isCurrent()) return staleResult()
-        logger(`刷新失败：${error?.message ?? error}`)
+        logger(`刷新失败：${errorMessage(error)}`)
         publishCatalog(false)
         await catalogActivity({ source: catalog.source }, error)
-        return { changed: false, source: catalog.source, error: String(error?.message ?? error) }
+        return { changed: false, source: catalog.source, error: errorMessage(error) }
       } finally {
         if (refreshing === pending) refreshing = null
       }
     })()
     refreshing = pending
     return pending
+  }
+
+  // Recording a legacy principal can change both the credential fingerprint
+  // and the model selection scope. Rebind before returning from the probe.
+  const backfillIdentity = async (...args: Parameters<typeof rememberAccountIdentity>) => {
+    if (await rememberAccountIdentity(...args) && catalogOwner && refreshInput !== inputSignature()) await refresh()
   }
 
   // Registration is synchronous. Await only a usable cache, the first discovery
@@ -482,7 +529,7 @@ export function apply(ctx, config = {}) {
   })
   void refresh().catch(error => {
     if (lifecycle.signal.aborted) return
-    logger(`启动模型刷新失败：${error?.message ?? error}`)
+    logger(`启动模型刷新失败：${errorMessage(error)}`)
     finishStartup?.()
   })
 
@@ -505,7 +552,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => {
     let disposed = false
     let timer
-    let running = null
+    let running: Promise<ReturnType<typeof newCheckinSummary> | null> | null = null
     const enabled = () => !disposed && !lifecycle.signal.aborted && settings.dailyCheckinEnabled === true
     const canRun = () => {
       const now = new Date()
@@ -522,7 +569,7 @@ export function apply(ctx, config = {}) {
         next = nextDailyCheckinAt(now, retryAt)
       } catch (error) {
         // A local read failure must not reject run().finally() or disable future runs.
-        logger(`无法读取签到计划：${message(error)}`)
+        logger(`无法读取签到计划：${errorMessage(error)}`)
         next = nextDailyCheckinAt(now, now.getTime() + DEFAULT_REFRESH_MS)
       }
       timer = setTimeout(() => {
@@ -541,23 +588,23 @@ export function apply(ctx, config = {}) {
       clearTimeout(timer)
       timer = undefined
       running = (async () => {
-        const targets = []
-        const credentialFailures = []
+        const targets: CheckinTarget[] = []
+        const credentialFailures: PreparationFailure[] = []
         for (const account of readStore().accounts) {
           if (!canRun()) break
           if (!hasAccount(account.id)) continue
           const now = new Date()
-          const pendingRead = readCheckinState().readFailures[account.id]
+          const pendingRead = readFailureToday(readCheckinState(), account.id, now)
           if (pendingRead?.day === todayKey(now) && !['ready', 'not_attempted'].includes(retryStatus(pendingRead, now).retryState)) continue
           try {
-            const target = await prepareCheckinTarget(account, settings.gateway, lifecycle.signal, ownedFetch)
+            const target = await prepareCheckinTarget(account, settings.gateway, lifecycle.signal, ownedFetch, backfillIdentity)
             targets.push(target)
           } catch (error) {
             const shouldContinue = () => canRun() && matchesStoredAccount(account)
             if (!shouldContinue()) continue
             const failure = await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: lifecycle.signal, shouldContinue })
-            credentialFailures.push({ id: account.id, ok: false, reason: message(error), ...retryStatus(failure) })
-            logger(`每日自动签到跳过账号「${account.label ?? defaultLabel(account.ak)}」：${error?.message ?? error}`)
+            credentialFailures.push({ id: account.id, ok: false, reason: errorMessage(error), ...retryStatus(failure) })
+            logger(`每日自动签到跳过账号「${account.label ?? defaultLabel(account.ak)}」：${errorMessage(error)}`)
           }
         }
         if (!canRun()) return null
@@ -575,7 +622,7 @@ export function apply(ctx, config = {}) {
         await recordActivity({ activity }, 'checkin.auto', outcome.status, outcome.details)
         return summary
       })().catch((error) => {
-        logger(`每日自动签到失败：${error?.message ?? error}`)
+        logger(`每日自动签到失败：${errorMessage(error)}`)
         void recordActivity({ activity }, 'checkin.auto', 'error', { reason: activityReason(error) })
         return null
       }).finally(() => { running = null; schedule() })
@@ -618,7 +665,7 @@ export function apply(ctx, config = {}) {
     }
 
     const deps = {
-      credentials, accountPool, catalog, scopeOf, client, refresh, logger, settings, ctx, settingsNs, profileModels,
+      credentials, accountPool, catalog, scopeOf, client, refresh, backfillIdentity, logger, settings, ctx, settingsNs, profileModels,
       get lastRequest() { return lastRequest },
       get lastFailure() {
         if (lastFailure) return lastFailure
@@ -626,6 +673,8 @@ export function apply(ctx, config = {}) {
         return previous ? { at: previous.at, reason: previous.details.reason, phase: previous.details.phase } : null
       },
       get catalogLoading() { return Boolean(refreshing) },
+      get baselineAdopted() { return catalog.scope !== null && baselineNotices.has(catalog.scope) },
+      get baselinePending() { return catalog.scope !== null && pendingBaselines.has(catalog.scope) || !profileModels.canCacheCatalog },
       get selectionIncomplete() {
         // A fallback roster can hide enabled models and overrides on disabled
         // models. Inspect the saved selection before /models filters it down.
@@ -638,7 +687,7 @@ export function apply(ctx, config = {}) {
       isCatalogCurrent: () => !lifecycle.signal.aborted && catalog.scope === settings.modelSelectionScope && refreshInput === inputSignature(),
       rescheduleCatalog: () => rescheduleCatalog(),
       rescheduleDailyCheckin: (runNow) => rescheduleDailyCheckin(runNow),
-      invalidateAccounts: () => { healthCache.clear(); healthChecks.clear(); tripleCache.clear(); triplePending.clear() },
+      invalidateAccounts: () => { shared = null; healthCache.clear(); healthChecks.clear(); tripleCache.clear(); triplePending.clear() },
     }
 
     const browserAuth = new BrowserAuthorization({ onFinished: sessionId => { void closeIsolatedBrowser(sessionId) }, onAuthorized: async (grant, signal) => {
@@ -656,8 +705,6 @@ export function apply(ctx, config = {}) {
       if (identified.unconfirmedDuplicate) throw new ProbeError('existing_identity_unavailable')
       signal.throwIfAborted()
       const saved = await saveAccountsWithPreferences(deps, () => addBrowserAccount(grant, { signal, identity }))
-      credentials.invalidate()
-      deps.invalidateAccounts()
       rescheduleDailyCheckin(true)
       void refresh()
       return { id: saved.account.id, added: saved.added }
@@ -743,7 +790,7 @@ export function apply(ctx, config = {}) {
       }), req.codeartsSignal))
     }
 
-    for (const [path, history] of [['/activities', activity], ['/officeace/activities', officeActivity]]) {
+    for (const [path, history] of [['/activities', activity], ['/officeace/activities', officeActivity]] as const) {
       route(path, () => ({ ok: true, records: history.read(), limit: ACTIVITY_LIMIT }))
       route(path + '/clear', async (req) => {
         await readJsonBody(req)
@@ -755,7 +802,8 @@ export function apply(ctx, config = {}) {
     }
 
     route('/status', () => buildStatus(deps))
-    route('/models', () => buildModels(deps))
+    const readModels = createModelReader(deps)
+    route('/models', (req, url) => readModels(url.searchParams.get('view'), req.method === 'GET' ? req.headers?.['if-none-match'] : undefined))
     // A legacy `codearts` selection is ambiguous when both plugins are installed.
     // Advertise whether the same model can be explicitly selected through Dock;
     // the Host selection API owns the actual session/default write.
@@ -811,7 +859,7 @@ export function apply(ctx, config = {}) {
 // ── route handlers ─────────────────────────────────────────────────────────
 
 /** Aggregate checks expose counts and a fixed cause without account identity. */
-function accountCheckActivityOutcome(accounts) {
+function accountCheckActivityOutcome(accounts): Pick<ActivityRecord, 'status' | 'details'> {
   const available = accounts.filter((account) => account.health?.state === 'available').length
   const unavailable = accounts.length - available
   const reason = accounts.find((account) => account.health?.state !== 'available')?.health?.state ?? 'unknown'
@@ -828,7 +876,7 @@ function checkinActivityReason(failure) {
 }
 
 /** No available welfare is a skipped action; several failures still count once. */
-function checkinActivityOutcome(summary) {
+function checkinActivityOutcome(summary): Pick<ActivityRecord, 'status' | 'details'> {
   const { attempted, claimed, partial, skipped, failed, failures } = summary
   return {
     status: failed + partial === 0 ? 'success' : claimed + partial + skipped > 0 ? 'warning' : 'error',
@@ -893,87 +941,16 @@ async function buildStatus(deps) {
     settings: {
       composerChip: deps.settings.composerChip !== false,
       dailyCheckinEnabled: deps.settings.dailyCheckinEnabled === true,
-      accountAutoSwitchEnabled: deps.settings.accountAutoSwitchEnabled === true,
-      accountPoolIds: (deps.settings.accountPoolIds ?? []).filter(id => located.store.accounts.some(a => a.id === id)),
+      ...routingFor(located.store, deps.settings),
       refreshIntervalMs: deps.settings.refreshIntervalMs ?? DEFAULT_REFRESH_MS,
       gateway: deps.settings.gateway ?? null,
     },
   }
 }
 
-/** Bind a probe to the limits and settings used to build its request. */
-function modelTestRevision(model, override) {
-  return createHash('sha256').update(JSON.stringify([
-    model.id, model.context, model.maxOutput, model.supportsImages, model.allowOff,
-    model.strengths, model.defaultStrength, override?.context, override?.images,
-    override?.allowOff, override?.defaultStrength,
-  ])).digest('base64url')
-}
-
-async function buildModels(deps) {
-  // Effective models, not the raw roster: `defaultStrength` here is what the
-  // ADAPTER will use, so a page that reported the upstream value would show one
-  // thing and send another.
-  const raw = deps.catalog.models()
-  const declared = new Map(raw.map(model => [model.id, model]))
-  const all = raw.map((model) => deps.catalog.effective(model)).filter(Boolean)
-  const overrides = deps.catalog.overrides ?? {}
-  const selection = deps.catalog.enabledIds === null ? null : new Set(deps.catalog.enabledIds)
-  // The account roster may still be waiting for credit and check-in probes.
-  const testAccountId = deps.credentials.accountId ?? null
-  const testAccount = deps.credentials.source === 'file' && testAccountId
-    ? locateStore().store.accounts.find(account => account.id === testAccountId) : null
-  return {
-    ok: true,
-    scope: deps.catalog.scope,
-    loading: deps.catalogLoading,
-    selectionNeedsAccount: deps.profileModels.managed && deps.catalog.scope === null,
-    selectionIncomplete: deps.selectionIncomplete,
-    providerEnabled: deps.settings.registerProvider !== false,
-    testSource: deps.credentials.source ?? null,
-    testAccountId,
-    testAccountLabel: testAccount ? testAccount.label ?? defaultLabel(testAccount.ak) : null,
-    source: deps.catalog.source,
-    refreshedAt: deps.catalog.refreshedAt ?? null,
-    changes: deps.catalog.lastChanges ?? null,
-    error: deps.catalog.lastError ?? null,
-    // The selection, so the card can render the ticks and the "changed" marker.
-    enabledIds: selection === null ? null : all.filter(model => selection.has(model.id)).map(model => model.id),
-    total: all.length,
-    models: all.map((model) => {
-      const upstream = declared.get(model.id)
-      const { strengths, defaultStrength } = reasoningLevels(model)
-      return {
-        enabled: selection === null || selection.has(model.id),
-        testRevision: modelTestRevision(upstream, overrides[model.id]),
-        overrides: overrides[model.id] ?? null,
-        id: model.id,
-        name: model.name,
-        context: model.context,
-        maxOutput: model.maxOutput,
-        minContextWindow: MIN_CONTEXT_WINDOW,
-        defaults: {
-          context: upstream.context,
-        },
-        ratio: model.ratio ?? null,
-        supportsImages: model.supportsImages,
-        declaredImages: upstream.supportsImages === true,
-        allowOff: model.allowOff !== false,
-        declaredStrengths: model.strengths,
-        declaredDefaultStrength: normalizeEffort(upstream.defaultStrength) ?? null,
-        strengths,
-        defaultStrength: defaultStrength ?? null,
-        description: model.description ?? null,
-        promo: resolveModelPromo(model) ?? null,
-        promoCandidates: model.promoCandidates ?? [],
-      }
-    }),
-  }
-}
-
 // Ignore display-only metadata and lower priority accounts when comparing reads.
-function accountInputSignature(source, gateway) {
-  const candidates = listCandidates(source).map(candidate => [
+function accountInputSignature(source, gateway, snapshot?) {
+  const candidates = listCandidates(source, snapshot).map(candidate => [
     candidate.source, candidate.accountId, healthSignature(candidate.key, gateway),
   ])
   return createHash('sha256').update(JSON.stringify(candidates)).digest('hex')
@@ -983,11 +960,12 @@ async function buildAccount(deps) {
   const display = { composerChip: deps.settings.composerChip !== false, refreshIntervalMs: deps.settings.refreshIntervalMs }
   try {
     const { client, resolved } = await deps.client()
-    const signature = accountInputSignature(resolved.source, deps.settings.gateway)
+    const before = resolved.source === 'file' ? locateStore() : undefined
+    const signature = accountInputSignature(resolved.source, deps.settings.gateway, before)
     const identity = parseIdentity(resolved.key.securityToken)
     const accountId = resolved.accountId ?? deps.credentials.accountId ?? resolved.source
     // Compare the stored account revision rather than a rotating STS token.
-    const stored = resolved.source === 'file' ? activeAccount(locateStore().store) : null
+    const stored = before && activeAccount(before.store)
     const localIdentity = stored && stored.id === accountId ? healthSignature(stored, deps.settings.gateway) : null
     const cached = localIdentity && deps.healthCache.get(accountId)
     let creditError
@@ -995,7 +973,11 @@ async function buildAccount(deps) {
       readCredit(client, { strict: true }).catch(error => { creditError = error; return null }),
       readRoles(client),
     ])
-    if (deps.signal.aborted || signature !== accountInputSignature(resolved.source, deps.settings.gateway)) {
+    // Pair the balance with routing from the same revision used to validate it.
+    // A pool edit may change the preferred member without changing the login.
+    const after = locateStore()
+    if (deps.signal.aborted || signature !== accountInputSignature(resolved.source, deps.settings.gateway, after)
+      || (before && (!localIdentity || after.error))) {
       return { ...display, ok: false, stale: true, stage: 'gateway', health: accountHealth(), error: '账号已变更，请重新读取积分' }
     }
     // A subsequent pool read must not restore a superseded balance or error.
@@ -1011,6 +993,7 @@ async function buildAccount(deps) {
       ok: true,
       account: identity.accountName ?? null,
       accountId,
+      ...(!after.error && { routingSnapshot: { activeId: after.store.activeId, routing: accountRouting(deps, after.store) } }),
       userId: identity.userId ?? null,
       source: resolved.source,
       sourceLabel: resolved.label,
@@ -1028,7 +1011,7 @@ async function buildAccount(deps) {
       ...display,
       stage: error instanceof CredentialError || error instanceof AccountStoreError ? 'credentials' : 'gateway',
       health: accountHealth({ error }),
-      error: error?.message ?? String(error),
+      error: errorMessage(error),
     }
   }
 }
@@ -1038,15 +1021,13 @@ async function handleSave(req, deps) {
   if (typeof body.ak !== 'string' || typeof body.sk !== 'string') {
     throw new HttpError(400, 'ak 和 sk 都必须是字符串')
   }
-  const saved = await saveAccountInput({ ak: body.ak, sk: body.sk }, deps)
+  const saved = await saveAccountInput({ ak: body.ak, sk: body.sk }, deps, req.codeartsSignal)
   return { ok: true, ak: maskKey(saved.account.ak), sk: maskKey(saved.account.sk) }
 }
 
 async function handleClear(req, deps) {
   await readJsonBody(req)
-  await saveAccountsWithPreferences(deps, async () => ({ store: await clearAccounts() }))
-  deps.invalidateAccounts()
-  deps.credentials.invalidate()
+  await saveAccountsWithPreferences(deps, async () => ({ store: await clearAccounts(req.codeartsSignal) }))
   deps.accountPool.clear()
   deps.rescheduleDailyCheckin(false)
   void deps.refresh()
@@ -1071,12 +1052,20 @@ async function resolveAccountAccess(account, signal) {
   if (account.authType !== 'browser') return { expected: account, credentials: await exchangeAccountKey(account, signal) }
   const expected = await resolveBrowserAccount(account, { signal })
   const { ak, sk, securityToken, expiresAt } = expected
+  if (!securityToken || !expiresAt || !Number.isFinite(Date.parse(expiresAt))) throw new CredentialError('浏览器账号凭证不完整，请重新授权。')
   return { expected, credentials: { ak, sk, securityToken, expiresAt: Date.parse(expiresAt) } }
 }
 
-async function prepareCheckinTarget(account, gateway, signal, fetch) {
+async function prepareCheckinTarget(account, gateway, signal, fetch, backfillIdentity) {
   const { credentials, expected } = await resolveAccountAccess(account, signal)
   const isCurrent = () => !signal.aborted && matchesStoredAccount(expected)
+  const principal = parseIdentity(credentials.securityToken)
+  if (principal.userId && principal.domainId && isCurrent()) {
+    if (expected.identityKey && accountIdentityKey({ domainId: principal.domainId, userId: principal.userId }) !== expected.identityKey) {
+      throw new Error('账号身份已变化，请重新登录后再签到')
+    }
+    if (!expected.identityKey) await backfillIdentity(account.id, { domainId: principal.domainId, userId: principal.userId }, expected, { signal, shouldContinue: isCurrent })
+  }
   return { id: account.id, client: new MadaoClient({ credentials, gateway, fetch }), preparedAt: new Date(), isCurrent, expected }
 }
 
@@ -1093,11 +1082,18 @@ async function inspectAccount(account, deps, force = false) {
   const day = todayKey()
   const existing = deps.healthChecks.get(account.id)
   if (existing?.signature === signature && existing.day === day) return existing.promise
-  const operation = (async () => {
+  const inspection = async () => {
     let expected = account
     const isCurrent = () => !deps.signal?.aborted && gateway === deps.settings.gateway && matchesStoredAccount(expected)
     if (force) tripleCache.delete(account.id)
-    const entry = { ...publicAccount(account, readStore()), credit: null, creditCheckedAt: null, creditIdentity: signature, checkin: null, error: null }
+    const entry: ReturnType<typeof publicAccount> & {
+      credit: { remain: number; total: number | null; plan: string | null; expiring: number } | null
+      creditCheckedAt: number | null
+      creditIdentity: string
+      checkin: Record<string, unknown> | null
+      error: string | null
+      health?: ReturnType<typeof accountHealth>
+    } = { ...publicAccount(account, readStore()), credit: null, creditCheckedAt: null, creditIdentity: signature, checkin: null, error: null }
     let failure
     try {
       const access = await resolveAccountAccess(account, deps.signal)
@@ -1108,14 +1104,14 @@ async function inspectAccount(account, deps, force = false) {
       // A statistics failure does not invalidate a separate welfare-list read.
       const credit = await readCredit(client, { strict: true }).catch(error => {
         failure = error
-        entry.error = message(error)
+        entry.error = errorMessage(error)
         return null
       })
       if (credit) {
         entry.credit = { remain: credit.remain, total: credit.total, plan: credit.plan ?? null, expiring: credit.expiringTotal ?? 0 }
         entry.creditCheckedAt = Date.now()
       }
-      const checkin = await readCheckin(client, { now: new Date(), state: readCheckinState(), accountId: account.id })
+      const checkin: CheckinView & Partial<ReturnType<typeof retryStatus>> & { reason?: string } = await readCheckin(client, { now: new Date(), state: readCheckinState(), accountId: account.id })
       entry.checkin = {
         available: checkin.available,
         claimable: checkin.claimable,
@@ -1158,14 +1154,14 @@ async function inspectAccount(account, deps, force = false) {
       // A failed optional identity lookup must not hide a valid balance or check-in.
       if (!expected.identityKey && isCurrent()) {
         try {
-          const principal = identity.domainId && identity.userId ? identity : await readAccountIdentity(client)
-          await rememberAccountIdentity(account.id, principal, expected, { signal: deps.signal, shouldContinue: isCurrent })
+          const principal = identity.domainId && identity.userId ? { domainId: identity.domainId, userId: identity.userId } : await readAccountIdentity(client)
+          await deps.backfillIdentity(account.id, principal, expected, { signal: deps.signal, shouldContinue: isCurrent })
         } catch {}
       }
     } catch (error) {
       failure = error
-      entry.error = message(error)
-      const pending = readCheckinState().readFailures[account.id]
+      entry.error = errorMessage(error)
+      const pending = readFailureToday(readCheckinState(), account.id, new Date())
       if (pending?.day === todayKey()) entry.checkin = { available: false, claimable: false, claimedToday: false, amount: 0, title: null, reason: pending.error, campaigns: [], unavailable: [], ...retryStatus(pending) }
     }
     entry.health = accountHealth({ error: failure, credit: entry.credit })
@@ -1177,7 +1173,8 @@ async function inspectAccount(account, deps, force = false) {
     if (todayKey() === day) deps.healthCache.set(account.id, entry)
     else entry.checkin = null
     return entry
-  })()
+  }
+  const operation = inspection()
   deps.healthChecks.set(account.id, { signature, day, promise: operation })
   try { return await operation } finally {
     if (deps.healthChecks.get(account.id)?.promise === operation) deps.healthChecks.delete(account.id)
@@ -1189,7 +1186,7 @@ function staleAccountInspection(account, store) {
     creditIdentity: null, health: accountHealth(), stale: true, error: '账号凭证已变更，请重新检查' } : null
 }
 
-function healthSignature(account, gateway) {
+function healthSignature(account, gateway?: string) {
   const expiresAt = account.authType === 'browser' ? Date.parse(account.expiresAt) : account.expiresAt
   return createHash('sha256').update(JSON.stringify([account.ak, account.sk, account.securityToken, account.authType, expiresAt, gateway])).digest('hex')
 }
@@ -1226,9 +1223,11 @@ function currentInspections(inspections, store, gateway) {
 /** A local snapshot for opening the composer. Never probe accounts or the gateway. */
 function accountRouting(deps, store) {
   const ids = new Set(store.accounts.map(account => account.id))
+  const routing = routingFor(store, deps.settings)
   return {
-    enabled: deps.settings.accountAutoSwitchEnabled === true,
-    memberIds: [...new Set(deps.settings.accountPoolIds ?? [])].filter(id => ids.has(id)),
+    enabled: routing.accountAutoSwitchEnabled,
+    memberIds: routing.accountPoolIds,
+    candidateIds: orderedPoolMembers(store.accounts, store.activeId, routing.accountPoolIds).map(account => account.id),
     environmentOverride: Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()),
     cooldowns: deps.accountPool.cooldowns.filter(entry => ids.has(entry.id)),
     lastSwitch: deps.accountPool.lastSwitch,
@@ -1247,8 +1246,9 @@ async function handleAccounts(deps) {
   })
   // The user can switch or remove an account while the probes are running.
   const current = readStore()
-  const rows = new Map(currentInspections(inspections, current, deps.settings.gateway).map(row => [row.id, row]))
-  const poolIds = new Set(deps.settings.accountPoolIds ?? [])
+  const rows = new Map<string, ReturnType<typeof publicAccount>>(
+    currentInspections(inspections, current, deps.settings.gateway).map(row => [row.id, row]))
+  const poolIds = new Set(routingFor(current, deps.settings).accountPoolIds)
   const accounts = current.accounts.map(account => ({
     ...(rows.get(account.id) ?? staleAccountInspection(account, current)), inPool: poolIds.has(account.id),
   }))
@@ -1295,12 +1295,13 @@ async function exchangeAccountKey(account, signal) {
   if (cached && cached.sourceSignature === signature && Date.now() < cached.expiresAt - 300_000) return cached
   let pending = triplePending.get(account.id)
   if (pending?.signature !== signature) {
-    const operation = (async () => {
+    const exchange = async () => {
       const sts = await getSts(account.ak, account.sk)
       const triple = { sourceSignature: signature, ak: sts.ak, sk: sts.sk, securityToken: sts.securityToken, expiresAt: Date.parse(sts.expiresAt) }
       if (triplePending.get(account.id)?.promise === operation) tripleCache.set(account.id, triple)
       return triple
-    })().finally(() => { if (triplePending.get(account.id)?.promise === operation) triplePending.delete(account.id) })
+    }
+    const operation = exchange().finally(() => { if (triplePending.get(account.id)?.promise === operation) triplePending.delete(account.id) })
     pending = { signature, promise: operation }
     triplePending.set(account.id, pending)
   }
@@ -1320,17 +1321,15 @@ async function handleAccountAdd(req, deps) {
     ak: typeof body.ak === 'string' ? body.ak : '',
     sk: typeof body.sk === 'string' ? body.sk : '',
     label: typeof body.label === 'string' ? body.label : undefined,
-  }, deps)
+  }, deps, req.codeartsSignal)
   return { ok: true, added: result.added, id: result.account.id }
 }
 
-async function saveAccountInput(input, deps) {
+async function saveAccountInput(input, deps, signal) {
   let prepared
-  try { prepared = await prepareAccountEntries([input], { gateway: deps.settings.gateway }) }
-  catch (error) { throw new HttpError(400, message(error)) }
-  const result = await saveAccountsWithPreferences(deps, () => addAccount(prepared.entries[0]))
-  deps.invalidateAccounts()
-  deps.credentials.invalidate()
+  try { prepared = await prepareAccountEntries([input], { gateway: deps.settings.gateway, signal }) }
+  catch (error) { throw new HttpError(400, errorMessage(error)) }
+  const result = await saveAccountsWithPreferences(deps, () => addAccount(prepared.entries[0], signal))
   deps.rescheduleDailyCheckin(true)
   void deps.refresh()
   return result
@@ -1351,44 +1350,28 @@ async function saveAccountInput(input, deps) {
  * secrets stay on the Host and never enter the browser.
  */
 async function handleAccountPreview(req, deps) {
-  const body = await readJsonBody(req)
+  const body = await readJsonBody(req, { accountImport: true })
   const text = typeof body.text === 'string' ? body.text : ''
   const parsed = parseImport(text)
   if (parsed.accounts.length === 0) {
     throw new HttpError(400, '没有从这段内容里认出任何 AK/SK 对。支持华为云 credentials.csv、每行 AK,SK、或本插件导出的 JSON。')
   }
-  let prepared
-  try { prepared = await prepareAccountEntries(parsed.accounts, { gateway: deps.settings.gateway, readOnly: true }) }
-  catch (error) { throw new HttpError(400, message(error)) }
-  const store = prepared.store
-  const known = new Set(store.accounts.map((account) => account.id))
-  const knownKeys = new Set(store.accounts.map(account => account.ak))
-  const knownIdentities = new Set(store.accounts.filter(account => account.identityKey).map(account => account.identityKey))
-  return {
-    ok: true,
-    total: parsed.accounts.length,
-    skipped: parsed.skipped,
-    accounts: prepared.entries.map((entry, index) => {
-      const existing = known.has(entry.id ?? accountIdOf(entry.ak)) || knownKeys.has(entry.ak) || Boolean(entry.identityKey && knownIdentities.has(entry.identityKey))
-      known.add(entry.id ?? accountIdOf(entry.ak)); knownKeys.add(entry.ak)
-      if (entry.identityKey) knownIdentities.add(entry.identityKey)
-      return { index, label: entry.label ?? null, akMasked: maskKey(entry.ak), existing }
-    }),
-  }
+  let accounts
+  try { accounts = await previewAccountEntries(parsed.accounts, { gateway: deps.settings.gateway, signal: req.codeartsSignal }) }
+  catch (error) { throw new HttpError(400, errorMessage(error)) }
+  return { ok: true, total: accounts.length, skipped: parsed.skipped, accounts }
 }
 
 async function handleAccountImport(req, deps) {
-  const body = await readJsonBody(req)
+  const body = await readJsonBody(req, { accountImport: true })
   const parsed = parseImport(typeof body.text === 'string' ? body.text : '')
   if (parsed.accounts.length === 0) {
     throw new HttpError(400, '没有从这段内容里认出任何 AK/SK 对。支持华为云 credentials.csv、每行 AK,SK、或导出过的 JSON。')
   }
   let prepared
-  try { prepared = await prepareAccountEntries(parsed.accounts, { gateway: deps.settings.gateway }) }
-  catch (error) { throw new HttpError(400, message(error)) }
-  const result = await saveAccountsWithPreferences(deps, () => addAccounts(prepared.entries))
-  deps.invalidateAccounts()
-  deps.credentials.invalidate()
+  try { prepared = await prepareAccountEntries(parsed.accounts, { gateway: deps.settings.gateway, signal: req.codeartsSignal }) }
+  catch (error) { throw new HttpError(400, errorMessage(error)) }
+  const result = await saveAccountsWithPreferences(deps, () => addAccounts(prepared.entries, req.codeartsSignal, parsed.activeId))
   deps.rescheduleDailyCheckin(true)
   void deps.refresh()
   return {
@@ -1404,12 +1387,6 @@ async function handleAccountRemove(req, deps) {
   const body = await readJsonBody(req)
   if (typeof body.id !== 'string' || !body.id.trim()) throw new HttpError(400, '缺少账号 id')
   await removeAccountWithPreferences(deps, body.id)
-  tripleCache.delete(body.id)
-  triplePending.delete(body.id)
-  deps.healthCache.delete(body.id)
-  deps.healthChecks.delete(body.id)
-  deps.accountPool.clear(body.id)
-  deps.credentials.invalidate()
   deps.rescheduleDailyCheckin(false)
   void deps.refresh()
   return { ok: true }
@@ -1423,10 +1400,10 @@ async function handleAccountActivate(req, deps) {
     if (typeof body.id !== 'string') throw new HttpError(400, '缺少账号 id')
     if (!readStore().accounts.some((account) => account.id === body.id)) throw new HttpError(404, '账号不存在')
   }
-  const result = await activateAccountWithPreferences(deps, body, () => Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()))
-  deps.credentials.invalidate()
+  const result = await activateAccountWithPreferences(deps, body,
+    () => Boolean(process.env[ENV_AK]?.trim() && process.env[ENV_SK]?.trim()), store => accountRouting(deps, store))
   void deps.refresh()
-  return { ...result, routing: accountRouting(deps, readStore()) }
+  return result
 }
 
 async function handleAccountRename(req, deps) {
@@ -1459,20 +1436,22 @@ async function handleAccountExport(req) {
 /**
  * Save the model selection and apply it without a restart.
  *
- * `enabledIds: null` restores "offer everything", which is what a user gets by
- * pressing reset — distinct from an empty array, which would mean "offer
- * nothing" and leave the picker empty with no way back.
+ * `enabledIds: null` snapshots the current roster. An ordinary explicit
+ * selection must still contain at least one usable model.
  */
 async function handleModelSelection(req, deps) {
   const body = await readJsonBody(req, { modelPreferences: true })
   const scope = deps.catalog.scope
   const isCurrent = () => canSaveModelSelection(deps, scope)
   if (!isCurrent() || body.scope !== undefined && body.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
-  const selection = { enabledModelIds: body.enabledIds, modelOverrides: body.overrides ?? {} }
+  const selection = { enabledModelIds: body.enabledIds, modelOverrides: body.overrides ?? {},
+    scope: body.scope, selectionRevision: body.selectionRevision, catalogRevision: body.catalogRevision,
+    discardWithdrawn: body.discardWithdrawn === true }
   const saved = await applyPreferences({ ...deps, isCurrent, userSave: true }, selection)
   if (saved?.stale || saved?.ok === false) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
   if (deps.signal?.aborted || deps.catalog.scope !== scope) throw new HttpError(409, '账号或模型目录已变更，请刷新后重试')
-  return { ok: true, enabled: deps.catalog.visible().length, total: deps.catalog.models().length }
+  return { ok: true, scope, selectionRevision: saved.selectionRevision, catalogRevision: saved.catalogRevision,
+    enabled: deps.catalog.visible().length, total: deps.catalog.models().length }
 }
 
 /** Probe a draft with an isolated session; never write it into preferences. */
@@ -1531,6 +1510,13 @@ async function handleModelTest(req, deps) {
   const { defaultStrength: defaultEffort } = reasoningLevels(effective)
   if (body.capabilities !== undefined && typeof body.capabilities !== 'boolean') throw new InputError('测试模式格式不正确')
   if (body.items !== undefined && (!Array.isArray(body.items) || body.items.length > 30 || !body.items.every(item => typeof item === 'string' && item.length > 0 && item.length <= 100))) throw new InputError('测试项目格式不正确')
+  const probeModel = { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }
+  if (body.capabilities === true) {
+    let items
+    try { items = selectCapabilityTests(probeModel, body.items) }
+    catch (error) { throw new InputError(errorMessage(error)) }
+    if (!items.some(item => item.supported)) return { ok: false, elapsedMs: 0, results: items.map(unsupportedCapability) }
+  }
   const controller = new AbortController()
   const cancel = () => controller.abort()
   req.codeartsSignal?.addEventListener('abort', cancel, { once: true })
@@ -1538,6 +1524,7 @@ async function handleModelTest(req, deps) {
   const started = Date.now()
   let timer
   const run = async () => {
+    controller.signal.throwIfAborted()
     const resolved = await deps.credentials.resolve()
     controller.signal.throwIfAborted()
     // Renewal may fall back to a different account even with unchanged inputs.
@@ -1584,7 +1571,7 @@ async function handleModelTest(req, deps) {
             return client.streamChat(request)
           },
         }
-        const capabilities = await testModelCapabilities({ client: checkedClient, model: { ...effective, supportsImages: model.supportsImages === true && effective.supportsImages === true }, items: body.items, signal: controller.signal })
+        const capabilities = await testModelCapabilities({ client: checkedClient, model: probeModel, items: body.items, signal: controller.signal })
         controller.signal.throwIfAborted()
         assertCurrent(model)
         return capabilities
@@ -1599,7 +1586,9 @@ async function handleModelTest(req, deps) {
       })) {
         if (event.text?.trim()) sawText = true
         if (event.error) throw new Error(event.error)
-        if (event.finish === 'error') throw new Error('码道上游报告对话失败')
+        if (isFailureFinish(event.finish) || isFailureFinish(event.stepFinish)) throw new Error('码道上游报告对话失败')
+        if (!isTextProbeEvent(event)) throw new Error('模型测试未收到有效的纯文本回复')
+        if (event.done) break
       }
       controller.signal.throwIfAborted()
       assertCurrent(model)
@@ -1625,7 +1614,7 @@ async function handleModelTest(req, deps) {
   } catch (error) {
     if (controller.signal.reason instanceof HttpError) throw controller.signal.reason
     if (error instanceof HttpError) throw error
-    return { ok: false, elapsedMs: Date.now() - started, error: message(error), ...(body.capabilities === true ? {} : { credit: null }) }
+    return { ok: false, elapsedMs: Date.now() - started, error: errorMessage(error), ...(body.capabilities === true ? {} : { credit: null }) }
   } finally {
     clearTimeout(timer)
     req.codeartsSignal?.removeEventListener('abort', cancel)
@@ -1638,25 +1627,25 @@ async function handleCheckinStatus(deps) {
   const now = new Date()
   const state = readCheckinState()
   const results = await mapAccountsWithConcurrency(store.accounts, async (account) => {
-    const entry = { signature: healthSignature(account), state: null, error: null }
+    const entry: CheckinInspection = { signature: healthSignature(account), state: null, error: null }
     try {
-      const target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch)
+      const target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch, deps.backfillIdentity)
       entry.signature = healthSignature(target.expected)
       entry.state = await readCheckin(target.client, { now, state, accountId: account.id })
     } catch (error) {
       // Keep one account's gateway/credential failure isolated from the pool.
-      entry.error = error?.message ?? String(error)
+      entry.error = errorMessage(error)
     }
-    return [account.id, entry]
+    return [account.id, entry] as const
   })
-  const byId = new Map(results)
+  const byId = new Map<string, CheckinInspection>(results)
   const current = readStore()
   const checkedAt = new Date()
   const sameDay = todayKey(now) === todayKey(checkedAt)
   const accounts = current.accounts.map(account => {
     const entry = byId.get(account.id)
     const row = { id: account.id, label: account.label ?? defaultLabel(account.ak) }
-    if (!sameDay || entry?.signature !== healthSignature(account)) {
+    if (!sameDay || !entry || entry.signature !== healthSignature(account)) {
       return { ...row, state: null, error: '账号或签到日期已变更，请重新读取' }
     }
     return { ...row, state: entry.state, error: entry.error }
@@ -1680,7 +1669,7 @@ async function handleCheckinClaim(req, deps) {
   const withSummary = (result) => ({ ...result, summary: addCheckinResult(newCheckinSummary(), account.id, result) })
   let target
   try {
-    target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch)
+    target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch, deps.backfillIdentity)
     const result = await deps.serializeCheckin(async () => {
       if (todayKey() !== expectedDay) throw new HttpError(409, '签到日期已变更，请重新签到')
       await clearCheckinCredentialFailure(account.id, { now: target.preparedAt, signal: deps.signal, shouldContinue: target.isCurrent })
@@ -1707,7 +1696,7 @@ async function handleCheckinClaim(req, deps) {
     const failure = await recordCheckinReadFailure(account.id, error, { signal: deps.signal, shouldContinue, ...(target
       ? { prefix: '执行签到失败', phase: 'benefits' }
       : { prefix: '准备签到凭证失败', phase: 'credentials' }) })
-    return withSummary({ ok: false, claimed: false, reason: error?.message ?? String(error), ...retryStatus(failure) })
+    return withSummary({ ok: false, claimed: false, reason: errorMessage(error), ...retryStatus(failure) })
   } finally {
     deps.rescheduleDailyCheckin(false)
   }
@@ -1718,13 +1707,13 @@ async function handleCheckinClaimAll(req, deps) {
   await readJsonBody(req)
   const expectedDay = todayKey()
   const store = readStore()
-  const targets = []
-  const credentialFailures = []
+  const targets: CheckinTarget[] = []
+  const credentialFailures: PreparationFailure[] = []
   for (const account of store.accounts) {
     if (todayKey() !== expectedDay) throw new HttpError(409, '签到日期已变更，请重新签到')
     if (!hasAccount(account.id)) continue
     try {
-      const target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch)
+      const target = await prepareCheckinTarget(account, deps.settings.gateway, deps.signal, deps.fetch, deps.backfillIdentity)
       targets.push(target)
     } catch (error) {
       // An account whose key cannot be exchanged is skipped, not fatal.
@@ -1732,7 +1721,7 @@ async function handleCheckinClaimAll(req, deps) {
       const shouldContinue = () => matchesStoredAccount(account)
       if (!shouldContinue()) continue
       const failure = await recordCheckinReadFailure(account.id, error, { prefix: '准备签到凭证失败', phase: 'credentials', signal: deps.signal, shouldContinue })
-      credentialFailures.push({ id: account.id, ok: false, reason: message(error), ...retryStatus(failure) })
+      credentialFailures.push({ id: account.id, ok: false, reason: errorMessage(error), ...retryStatus(failure) })
     }
   }
   const summary = await deps.serializeCheckin(async () => {
@@ -1750,7 +1739,7 @@ async function handleCheckinClaimAll(req, deps) {
 }
 
 async function handleTest(deps) {
-  const steps = []
+  const steps: Array<{ step: string; ok: boolean; detail: string }> = []
   try {
     const { client, resolved } = await deps.client()
     steps.push({ step: '凭证', ok: true, detail: resolved.label })
@@ -1763,7 +1752,7 @@ async function handleTest(deps) {
         detail: `keyId ${key.keyId}，剩余 ${Math.round((key.expiresAt - Date.now()) / 1000)} 秒`,
       })
     } catch (error) {
-      steps.push({ step: '会话密钥', ok: false, detail: message(error) })
+      steps.push({ step: '会话密钥', ok: false, detail: errorMessage(error) })
       return { ok: false, steps }
     }
 
@@ -1795,7 +1784,7 @@ async function handleTest(deps) {
     steps.push({
       step: '凭证',
       ok: false,
-      detail: error instanceof CredentialError ? error.message : message(error),
+      detail: error instanceof CredentialError ? error.message : errorMessage(error),
     })
     return { ok: false, steps }
   }
@@ -1823,7 +1812,7 @@ async function handleBenefits(deps) {
     }
     return { ok: true, items }
   } catch (error) {
-    return { ok: false, error: message(error), items: [] }
+    return { ok: false, error: errorMessage(error), items: [] }
   }
 }
 
@@ -1836,15 +1825,26 @@ async function handleClaim(req, deps) {
     const { client, resolved } = await deps.client()
     const signature = accountInputSignature(resolved.source, deps.settings.gateway)
     const shouldContinue = () => !deps.signal.aborted && signature === accountInputSignature(resolved.source, deps.settings.gateway)
-    const result = await deps.serializeCheckin(() => claimBenefit(client, campaignId, { expectedDay, shouldContinue }))
-    if (!result.ok) return { ok: false, error: result.reason }
+    // The older single-campaign route shares the exact same reservation as
+    // the scheduler and the account page. Keep its original reply contract.
+    const identity = parseIdentity(resolved.key.securityToken)
+    const accountId = resolved.accountId ?? (identity.domainId && identity.userId
+      ? 'subject-' + accountIdentityKey({ domainId: identity.domainId, userId: identity.userId })
+      : 'source-' + createHash('sha256').update(JSON.stringify([resolved.source, resolved.key.ak])).digest('hex'))
+    let reply
+    const result = await deps.serializeCheckin(() => claimDaily(client, {
+      accountId, campaignId, expectedDay, shouldContinue, signal: deps.signal,
+      onReply(value) { reply = value },
+    }))
+    if (!result.claimed) return { ok: false, error: !shouldContinue() ? '领取已取消' :
+      result.reasons[0] ?? result.campaigns[0]?.reason ?? '活动当前不可领取' }
     if (resolved.accountId) {
       deps.healthCache.delete(resolved.accountId)
       deps.healthChecks.delete(resolved.accountId)
     }
-    return { ok: true, reply: result.reply }
+    return { ok: true, reply }
   } catch (error) {
-    return { ok: false, error: message(error) }
+    return { ok: false, error: errorMessage(error) }
   }
 }
 
@@ -1852,9 +1852,8 @@ async function handleClaim(req, deps) {
 
 /** An HTTP failure with an explicit status. */
 class HttpError extends Error {
-  constructor(status, messageText) {
+  constructor(readonly status: number, messageText: string) {
     super(messageText)
-    this.status = status
   }
 }
 
@@ -1898,7 +1897,7 @@ function isSameOrigin(req) {
 
   const host = String(req.headers?.host ?? '')
   const protocol = req.socket?.encrypted ? 'https:' : 'http:'
-  let own = null
+  let own: string | null = null
   if (host !== '') {
     // Host is client-controlled even when the TCP peer is loopback. Checking
     // only Host == Origin would let a DNS-rebound public domain export keys.
@@ -1962,6 +1961,16 @@ async function handleRoute(req, res, handler, signal) {
     const mutating = MUTATING_PATHS.has(path)
     if (mutating ? req.method === 'POST' : req.method === 'GET' || req.method === 'POST') {
       const value = await handler(req, url)
+      if (path === '/models') {
+        const { body, tag } = value
+        if (req.method !== 'GET') return sendJson(res, 200, body)
+        res.setHeader('ETag', tag)
+        if (req.headers?.['if-none-match'] === tag) {
+          res.writeHead(304, { 'Cache-Control': 'no-store' })
+          return res.end()
+        }
+        return sendJson(res, 200, body)
+      }
       return json(res, 200, value)
     }
     if (mutating) res.setHeader('Allow', 'POST')
@@ -1969,7 +1978,7 @@ async function handleRoute(req, res, handler, signal) {
   } catch (error) {
     const status = error instanceof HttpError ? error.status : error instanceof InputError ? error.status ?? 400 : 500
     const code = error instanceof OfficeLoginError ? error.code : undefined
-    return json(res, status, { ok: false, error: message(error), code })
+    return json(res, status, { ok: false, error: errorMessage(error), code, ...(error instanceof SelectionConflict ? error.snapshot : {}) })
   } finally {
     res.removeListener?.('close', closed)
     req.removeListener?.('aborted', closed)
@@ -2036,15 +2045,19 @@ function isLocalBrowserOrigin(req) {
 }
 
 /** Read and parse a JSON request body. */
-async function readJsonBody(req, { modelPreferences = false } = {}) {
-  const chunks = []
+async function readJsonBody(req, { modelPreferences = false, accountImport = false } = {}) {
+  const chunks: Uint8Array[] = []
   let size = 0
   // Model lists can span many enterprise catalog pages. Other actions stay small.
   const ordinaryLimit = 64 * 1024
-  // A UTF-8 model id may occur in both the enabled list and its overrides.
-  const limit = modelPreferences ? 16 * 1024 * 1024 : ordinaryLimit
-  for await (const chunk of req) {
-    size += chunk.length
+  // JSON wrapping can double quotes, backslashes, tabs and newlines in a
+  // backup. Bound the transport separately from the decoded UTF-8 file.
+  const accountFileLimit = 8 * 1024 * 1024
+  const limit = modelPreferences ? 16 * 1024 * 1024 : accountImport ? 2 * accountFileLimit + ordinaryLimit : ordinaryLimit
+  for await (const part of req) {
+    req.codeartsSignal?.throwIfAborted()
+    const chunk = typeof part === 'string' ? Buffer.from(part) : part
+    size += chunk.byteLength
     if (size > limit) throw new HttpError(413, '请求体过大')
     chunks.push(chunk)
   }
@@ -2056,26 +2069,28 @@ async function readJsonBody(req, { modelPreferences = false } = {}) {
     throw new HttpError(400, '请求体不是合法 JSON')
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '请求体必须为 JSON 对象')
-  if (size > ordinaryLimit && !['enabledIds', 'enabledModelIds', 'modelOverrides', 'overrides'].some(key => Object.hasOwn(body, key))) {
-    throw new HttpError(413, '请求体过大')
+  if (size > ordinaryLimit) {
+    if (accountImport) {
+      if (typeof body.text !== 'string' || Object.keys(body).length !== 1) throw new HttpError(413, '请求体过大')
+      if (Buffer.byteLength(body.text) > accountFileLimit) throw new HttpError(413, '账号文件不能超过 8 MiB')
+    } else if (!modelPreferences || !['enabledIds', 'enabledModelIds', 'modelOverrides', 'overrides'].some(key => Object.hasOwn(body, key))) {
+      throw new HttpError(413, '请求体过大')
+    }
   }
   return body
 }
 
 /** Answer with JSON. */
 function json(res, status, value) {
-  const body = JSON.stringify(value)
+  return sendJson(res, status, JSON.stringify(value))
+}
+
+function sendJson(res, status, body) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   })
   res.end(body)
-}
-
-/** Extract a message from any thrown value. */
-function message(error) {
-  if (error instanceof GatewayError) return error.message
-  return error?.message ?? String(error)
 }
 
 /**

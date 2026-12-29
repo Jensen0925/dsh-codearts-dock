@@ -152,6 +152,16 @@ test('invalid tool arguments fail once and prevent the dependent tool-result pro
   assert.ok(!JSON.stringify(result).includes('never-replay'))
 })
 
+test.each(['length', 'max_tokens', 'MAX-TOKENS'])('a %s finish suppresses a dependent probe even with valid JSON', async finish => {
+  const f = fixture(async function* () {
+    yield { toolCalls: [{ id: 'offline_call', function: { name: 'codearts_capability_echo', arguments: '{"value":"codearts-probe"}' } }] }
+    yield { finish }
+  })
+  const result = await f.run({ items: ['tool-result'] })
+  assert.deepEqual(result.results.map(item => item.status), ['failed', 'skipped'])
+  assert.equal(f.calls.length, 1)
+})
+
 test('wrong or excessive replies fail without exposing the response body', async () => {
   for (const reply of ['private-model-output', 'x'.repeat(8193)]) {
     const f = fixture(async function* () { yield { text: reply } })

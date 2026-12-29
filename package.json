@@ -1,7 +1,7 @@
 {
   "name": "dsh-codearts-dock",
   "version": "1.10.0",
-  "displayName": "CodeArts Dock · 码道驿站",
+  "displayName": "Maguo Dock · 码果驿站",
   "description": "在 DeepSeek Harness 中分别登录华为云码道和果办 OfficeAce，管理账号、积分和模型。支持流式回复、可见思考与工具调用。第三方非官方插件。",
   "type": "module",
   "packageManager": "pnpm@10.0.0",
@@ -77,8 +77,11 @@
   "license": "MIT",
   "scripts": {
     "test": "pnpm run build:client && pnpm run check:legal && node --import tsx/esm scripts/test.ts",
+    "test:quick": "pnpm test --once",
+    "test:browser": "pnpm run build:client && node --import tsx/esm scripts/check-client-interactions.ts",
     "test:live": "node --import tsx/esm tests/live-probe.ts",
     "test:compare": "node --import tsx/esm scripts/compare-revisions.ts",
+    "bench:models": "node --import tsx/esm scripts/benchmark-models.ts",
     "bench:protocol": "node --import tsx/esm scripts/benchmark-protocol.ts",
     "check:legal": "node --import tsx/esm scripts/check-legal.ts",
     "check:release": "pnpm run build && node --import tsx/esm scripts/check-release.ts && pnpm run verify:entry",

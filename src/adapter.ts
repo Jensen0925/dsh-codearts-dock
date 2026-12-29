@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Shared LLM adapter for CodeArts and OpenAI-compatible OfficeAce gateways.
  *
@@ -17,7 +16,11 @@
  *     -> Host `StreamChunk`s (block-start, delta, block-end, usage, finish)
  */
 
-import { GatewayError, MadaoClient } from './gateway.js'
+import { needsImages, satisfies, type RequestIntent, type CodeArtsModel } from './request-plan.js'
+import { accountSwitchReason, RouteUnavailable } from './pool.js'
+import { DEFAULT_GATEWAY, GatewayError, MadaoClient } from './gateway.js'
+import { StreamCompletion } from './protocol/completion.js'
+import { completionByteLength } from './protocol/sse.js'
 import { reportChatFailure } from './chat-lifecycle.js'
 import { parseIdentity } from './account.js'
 import { resolveModelPromo } from './promo.js'
@@ -42,7 +45,7 @@ function withOwner(signal, owner) {
 function interruption(signal, owner, channel) {
   if (!signal?.aborted) return
   if (owner?.aborted && signal.reason === owner.reason) {
-    return { kind: 'error', failure: { message: '码道驿站已卸载或重载，请确认插件启用后继续', code: 'PLUGIN_UNLOADED' } }
+    return { kind: 'error', failure: { message: '码果驿站已卸载或重载，请确认插件启用后继续', code: 'PLUGIN_UNLOADED' } }
   }
   // Harness deadlines can originate from a different copy of dsh-timeout.
   const reason = signal.reason
@@ -74,12 +77,16 @@ function parseToolArguments(value) {
 export function waitWithSignal(work, signal) {
   if (!signal) return work
   let onAbort
+  const abortError = () => Object.assign(new Error('已取消'), { name: 'AbortError' })
   const cancelled = new Promise((_resolve, reject) => {
-    onAbort = () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
+    onAbort = () => reject(abortError())
     if (signal.aborted) onAbort()
     else signal.addEventListener('abort', onAbort, { once: true })
   })
-  return Promise.race([work, cancelled]).finally(() => signal.removeEventListener('abort', onAbort))
+  return Promise.race([cancelled, work]).finally(() => {
+    signal.removeEventListener('abort', onAbort)
+    if (signal.aborted) throw abortError()
+  })
 }
 
 export async function* cancellableEvents(events, signal) {
@@ -97,14 +104,28 @@ export async function* cancellableEvents(events, signal) {
   }
 }
 
-function assertHostContext(model) {
-  if (supportsHostContext(model)) return
-  const message = `${model.name}：当前宿主默认压缩预算至少需要 128K 上下文（${MIN_CONTEXT_WINDOW} tokens），当前仅为 ${model.context}。请恢复默认上下文或选择更大窗口模型。`
-  const code = 'INVALID_MODEL_CONTEXT'
+function invalidRequest(message, code = 'INVALID_REQUEST') {
   // Host normalization accepts an adapter-owned data snapshot for thrown failures.
-  throw Object.assign(new GatewayError(message, { status: 422, code }), {
+  return Object.assign(new GatewayError(message, { status: 422, code }), {
     failure: Object.freeze({ message, code, status: 422 }),
   })
+}
+
+function assertHostContext(model, required = 0) {
+  if (!supportsHostContext(model)) {
+    throw invalidRequest(`${model.name}：当前宿主默认压缩预算至少需要 128K 上下文（${MIN_CONTEXT_WINDOW} tokens），当前仅为 ${model.context}。请恢复默认上下文或选择更大窗口模型。`, 'INVALID_MODEL_CONTEXT')
+  }
+  if (required > (model?.context ?? 0)) throw invalidRequest('模型的上下文长度已变化，请重新选择模型', 'INVALID_MODEL_CONTEXT')
+}
+
+function limitOutput(requested, limit) {
+  return limit == null ? requested : Math.min(requested ?? limit, limit)
+}
+
+type PreparedRoute = {
+  id: string; scope?: string | null; context?: number; maxOutput?: number; known: boolean
+  gateway?: string; model?: CodeArtsModel; live: boolean
+  plan?: ReturnType<ReturnType<typeof import('./pool.js').createAccountPool>['snapshot']>
 }
 
 /**
@@ -186,7 +207,7 @@ export function createCodeArtsAdapter(deps) {
 /** Credential switches can create several clients for the same gateway session. */
 const sessionHeartbeats = new Map()
 const clientHeartbeats = new WeakMap()
-function acquireBusySession(client, ownerSignal, sessions = sessionHeartbeats) {
+function acquireBusySession(client, ownerSignal, sessions = sessionHeartbeats, signal) {
   let sessionKey
   if (typeof client.gateway === 'string' && typeof client.defaultSessionId === 'string' && client.defaultSessionId !== '') {
     try { sessionKey = JSON.stringify([new URL(client.gateway).href.replace(/\/+$/, ''), client.defaultSessionId]) }
@@ -213,11 +234,17 @@ function acquireBusySession(client, ownerSignal, sessions = sessionHeartbeats) {
   }
   if (state.active++ === 0) enqueue('busy')
   let released = false
-  return () => {
+  const release = () => {
     if (released) return
     released = true
+    signal?.removeEventListener('abort', cancel)
     if (--state.active === 0) enqueue('idle')
   }
+  // Let a synchronously cancelled dispatch send its queued busy transition
+  // before releasing the slot, even when the Host never pulls another chunk.
+  const cancel = () => queueMicrotask(release)
+  signal?.addEventListener('abort', cancel, { once: true })
+  return release
 }
 
 /**
@@ -303,7 +330,8 @@ export class GatewayAdapter extends LlmAdapter {
   }
 
   /** Resolve one model's exact metadata. */
-  async resolveModel(provider, modelId) {
+  async resolveModel(provider, modelId, signal?: AbortSignal) {
+    signal?.throwIfAborted()
     if (provider !== this.providerId) {
       throw new GatewayError(`${this.channel}适配器不服务于 provider "${provider}"`)
     }
@@ -327,12 +355,30 @@ export class GatewayAdapter extends LlmAdapter {
     }
   }
 
+  #snapshot(modelId): PreparedRoute {
+    const id = this.#canonicalId(modelId)
+    const model = this.#effective(this.deps.catalog.find(id))
+    return {
+      id, scope: this.deps.catalog.scope, plan: this.deps.accountPool?.snapshot?.(), gateway: this.deps.gateway?.(),
+      model: model && { ...model, strengths: [...(model.strengths ?? [])] }, live: this.deps.catalog.source === 'gateway',
+      context: model?.context, maxOutput: model?.maxOutput, known: !!model,
+    }
+  }
+
   /** Bind model metadata and dispatch to one adapter generation. */
-  async prepareCall(provider, modelId) {
-    const resolved = await this.resolveModel(provider, modelId)
+  async prepareCall(provider, modelId, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const route = this.#snapshot(modelId)
+    const resolved = await this.resolveModel(provider, modelId, signal)
+    signal?.throwIfAborted()
     return {
       model: resolved,
-      stream: (options) => this.stream(options),
+      stream: (options) => {
+        if (options.provider !== provider || options.model !== modelId) {
+          throw invalidRequest(`${this.channel}请求与准备调用的模型不一致`)
+        }
+        return this.#dispatch({ ...options }, route)
+      },
     }
   }
 
@@ -346,8 +392,16 @@ export class GatewayAdapter extends LlmAdapter {
    * @param {any} options Host generation options.
    * @returns {AsyncGenerator<any>} Host stream chunks.
    */
-  async *stream(options) {
-    const caller = options.signal
+  stream(options) {
+    const route = this.deps.accountPool?.snapshot && !options.signal?.aborted ? this.#snapshot(options.model) : undefined
+    return this.#dispatch({ ...options }, route)
+  }
+
+  async *#dispatch(options, prepared?: PreparedRoute) {
+    const plan = prepared?.plan
+    // All CodeArts candidates share the original overall streaming deadline.
+    // An optional gateway's own independent lifetime remains untouched.
+    const caller = plan ? withOwner(options.signal, AbortSignal.timeout(15 * 60_000)) : options.signal
     const owner = this.deps.signal
     options = { ...options, signal: withOwner(caller, owner) }
     // After a hot reload the old generation's owner signal is aborted while
@@ -360,32 +414,83 @@ export class GatewayAdapter extends LlmAdapter {
     if (options.provider !== this.providerId) {
       throw new GatewayError(`${this.channel}适配器不服务于 provider "${options.provider}"`)
     }
-    assertHostContext(this.#effective(this.deps.catalog.find(this.#canonicalId(options.model))))
-    const binding = this.deps.accountPool?.bind(liveSignal, options.model)
+    // Resolve once before asynchronous account work. A refresh must not
+    // redirect a display alias or change the budget between retry attempts.
+    const modelId = this.#canonicalId(options.model)
+    const scope = this.deps.catalog.scope
+    const model = this.#effective(this.deps.catalog.find(modelId))
+    if (prepared && (prepared.id !== modelId || prepared.scope !== scope || (prepared.known && !model))) {
+      throw invalidRequest(`${this.channel}账号或模型已变化，请重新选择模型`)
+    }
+    assertHostContext(model, prepared?.context)
+    if (options.maxTokens != null && (!Number.isSafeInteger(options.maxTokens) || options.maxTokens <= 0)) {
+      throw invalidRequest('最大输出长度必须为正整数')
+    }
+    const plannedOutput = limitOutput(options.maxTokens, prepared?.maxOutput)
+    options.maxTokens = limitOutput(plannedOutput, model?.maxOutput)
+    const route = { modelId, model, scope, context: prepared?.context ?? model?.context }
+    const gateway = prepared ? prepared.gateway : this.deps.gateway?.()
+    const source = prepared ? prepared.model : model
+    const levels = reasoningInfo(source)
+    const intent: RequestIntent = {
+      id: modelId, scope, context: route.context, output: plan ? plannedOutput : options.maxTokens,
+      live: (prepared?.live ?? true) && this.deps.catalog.source === 'gateway',
+      model: source && { ...source, strengths: levels?.efforts.map(e => e.id) ?? [] },
+      images: needsImages(options.messages),
+      effort: options.reasoningEffort === 'none' ? 'off' : options.reasoningEffort ?? levels?.defaultEffort,
+    }
+    if (plan && intent.effort != null) options.reasoningEffort = intent.effort
+    const binding = this.deps.accountPool?.bind(liveSignal, modelId, intent, plan)
+    const assertGateway = () => {
+      if (this.deps.gateway?.() !== gateway || (plan?.owner && plan.owner.gateway !== (gateway ?? DEFAULT_GATEWAY).replace(/\/+$/, ''))) {
+        throw new RouteUnavailable()
+      }
+    }
+    const assertRoute = () => {
+      if (!binding?.assertCurrent) return
+      assertGateway()
+      if (source && this.deps.catalog.scope === scope) {
+        const latest = this.#effective(this.deps.catalog.find(modelId))
+        const abilities = latest && { ...latest, strengths: reasoningInfo(latest)?.efforts.map(e => e.id) ?? [] }
+        if (!satisfies(abilities, intent) || source.catalogSource !== latest?.catalogSource) throw new RouteUnavailable()
+      }
+      binding.assertCurrent()
+    }
     let resolved
     try {
       options.signal?.throwIfAborted()
+      if (plan) assertGateway()
       resolved = await waitWithSignal(binding ? binding.resolve() : this.deps.credentials.resolve(), options.signal)
       options.signal?.throwIfAborted()
     } catch (error) {
       const reason = interruption(options.signal, owner, this.channel)
       if (reason) { yield this.#finish(reason, 'credentials'); return }
       this.#reportError(error, 'credentials')
+      if (error instanceof RouteUnavailable) {
+        yield this.#finish({ kind: 'error', failure: describeFailure(error, this.channel) }, 'credentials')
+        return
+      }
       // Credential resolution has always rejected stream acquisition directly.
       throw error
     }
 
+    // A preflight rejection of an already selected backup should explain
+    // the skip without masking the last actual provider failure.
+    let previousAttempt
     // Only retry before any observable output; a partially streamed reply is never replayed.
     while (true) {
-      const client = await this.#client(resolved)
+      const client = await this.#client(resolved, gateway)
       let failure
       let finishChunk
       let emitted = false
       let hasOutput = false
       const onDispatch = () => {
+        assertRoute()
+        binding?.recordDispatch?.()
+        previousAttempt = undefined
         try { this.deps.onRequest?.({ source: resolved.source, accountId: resolved.accountId }) } catch {}
       }
-      for await (const chunk of this.#streamAttempt(options, caller, client, error => { failure = error }, onDispatch)) {
+      for await (const chunk of this.#streamAttempt(options, caller, client, route, error => { failure = error }, onDispatch, assertRoute)) {
         // Let the attempt's finally release the session before the Host stops
         // pulling at the terminal chunk.
         if (chunk.type === 'finish') finishChunk = chunk
@@ -398,6 +503,15 @@ export class GatewayAdapter extends LlmAdapter {
       if (!finishChunk) return
       const phase = hasOutput ? 'partial' : 'before_output'
       if (!failure || finishChunk.reason?.kind !== 'error') { yield this.#finish(finishChunk.reason, phase); return }
+      // Harness reserves ACCOUNT_QUOTA for its own billing service. Keep
+      // providerCode and status, and use its provider-neutral balance code.
+      if (binding?.assertCurrent && accountSwitchReason(failure) === 'insufficient') finishChunk.reason.failure.code = 'QUOTA'
+      if (failure instanceof RouteUnavailable && previousAttempt && !emitted) {
+        previousAttempt.finishChunk.reason.failure.message += '。备用账号或模型授权已变化，已跳过'
+        this.#reportError(previousAttempt.failure, phase)
+        yield previousAttempt.finishChunk
+        return
+      }
       if (!emitted && !liveSignal?.aborted) {
         let next
         try { next = await waitWithSignal(Promise.resolve(binding?.next(failure)), liveSignal) } catch {
@@ -405,11 +519,17 @@ export class GatewayAdapter extends LlmAdapter {
         }
         const reason = interruption(liveSignal, lifetimeOwner, this.channel)
         if (reason) { yield this.#finish(reason, 'credentials'); return }
-        if (next) { options = { ...options, signal: liveSignal }; resolved = next; continue }
+        if (next) {
+          previousAttempt = { failure, finishChunk }
+          options = { ...options, signal: liveSignal }
+          resolved = next
+          continue
+        }
       } else if (!liveSignal?.aborted) binding?.recordFailure?.(failure)
       // Keep usage attributed to its account, but usage alone is not reply
       // content and must not block the Host's independent retry policy.
       const detail = finishChunk.reason.failure
+      if (binding?.skipReason) detail.message += '。' + binding.skipReason
       if (hasOutput && RETRYABLE_CODES.includes(detail.code)) detail.code = 'STREAM_CLOSED'
       if (!caller?.aborted) this.#reportError(failure, phase)
       yield finishChunk
@@ -417,16 +537,12 @@ export class GatewayAdapter extends LlmAdapter {
     }
   }
 
-  async *#streamAttempt(options, caller, client, onFailure, onDispatch) {
-    const modelId = this.#canonicalId(options.model)
-    const model = this.#effective(this.deps.catalog.find(modelId))
-    assertHostContext(model)
-
+  async *#streamAttempt(options, caller, client, route, onFailure, onDispatch, assertRoute) {
+    const { modelId, model } = route
     /** @type {number} */ let nextIndex = 0
     // Only contiguous deltas belong to the same text or reasoning block.
     let contentBlock
-    let sawText = false
-    let sawReasoning = false
+    const completion = new StreamCompletion(detail => new GatewayError(this.channel + detail, { code: 'INVALID_RESPONSE' }))
     /** Open tool-call blocks, keyed by the upstream call index. */
     const toolBlocks = new Map()
     /** Upstream calls seen, including index/id-only prefix fragments. */
@@ -437,9 +553,6 @@ export class GatewayAdapter extends LlmAdapter {
     /** Accumulated arguments and names, keyed by upstream call index. */
     const toolArgs = new Map()
     const toolNames = new Map()
-    let sawToolCall = false
-    /** Finish reason seen on the wire, emitted once the stream settles. */
-    let pendingFinish
     let completionBytes = 0
     /** Release only this stream's share of the client's session. */
     let releaseSession
@@ -454,13 +567,16 @@ export class GatewayAdapter extends LlmAdapter {
       yield { type: 'block-end', index, block: { type, text } }
     }
 
-    const closeAll = function* () {
+    const closeAll = function* (validated = false) {
       yield* closeContent()
+      // A malformed footer must not turn a truncated call into a complete one.
+      if (completion.truncated) return
       for (const [callIndex, blockIndex] of toolBlocks) {
         const name = toolNames.get(callIndex)
         const args = toolArgs.get(callIndex)
-        if (typeof name !== 'string' || name.trim() === '' || typeof args !== 'string' || args === '') continue
-        if (parseToolArguments(args) === undefined) continue
+        // On failure, only close blocks that were already complete. On the
+        // success path every block has just passed validation as a group.
+        if (!validated && (!name?.trim() || !args || parseToolArguments(args) === undefined)) continue
         yield {
           type: 'block-end',
           index: blockIndex,
@@ -488,6 +604,16 @@ export class GatewayAdapter extends LlmAdapter {
       const legacyImageTarget = Object.hasOwn(target, 'maxBytes')
       const messages = await toGatewayMessages(options, attachments, legacyImageTarget)
       options.signal?.throwIfAborted()
+      // Credentials and attachments can outlive a same-account refresh. Only
+      // the original route can tighten the budget of an in-flight attempt.
+      if (this.deps.catalog.scope === route.scope) {
+        const current = this.#effective(this.deps.catalog.find(modelId))
+        if (model && !current) throw invalidRequest(`${this.channel}模型已变化，请重新选择模型`)
+        if (current?.id === modelId) {
+          assertHostContext(current, route.context)
+          options.maxTokens = limitOutput(options.maxTokens, current.maxOutput)
+        }
+      }
       // Negotiation can await a shared exchange. Keep this waiter bound to the
       // old generation right up to the chat POST, then detach that owner only.
       if (this.deps.chats) {
@@ -505,7 +631,7 @@ export class GatewayAdapter extends LlmAdapter {
         // completed response with no content".
         model: modelId,
         messages,
-        maxTokens: options.maxTokens ?? model?.maxOutput,
+        maxTokens: options.maxTokens,
         temperature: options.temperature,
         ...(options.stop ? { stop: options.stop } : {}),
         ...(options.tools && options.tools.length > 0
@@ -514,24 +640,30 @@ export class GatewayAdapter extends LlmAdapter {
         ...(reasoningEffort ? { reasoningEffort } : {}),
         signal: options.signal,
         onDispatch: () => {
-          detachPreparation?.()
           onDispatch()
+          detachPreparation?.()
         },
       }
 
+      // An attachment read may race with a removal. Check here and again
+      // after session negotiation at the actual POST boundary.
+      assertRoute()
       // The heartbeat only optimises the gateway's session quota; it must not
       // hold a model request behind a slow or unreachable heartbeat endpoint.
-      if (typeof client.heartbeat === 'function') releaseSession = acquireBusySession(client, this.deps.chats?.controller.signal ?? owner, this.deps.chats?.heartbeats)
+      if (typeof client.heartbeat === 'function') {
+        releaseSession = acquireBusySession(client, this.deps.chats?.controller.signal ?? owner, this.deps.chats?.heartbeats, options.signal)
+      }
 
       // Injected transports have no separate gateway negotiation phase.
       if (!(client instanceof MadaoClient)) request.onDispatch()
       for await (const event of cancellableEvents(client.streamChat(request), options.signal)) {
         options.signal?.throwIfAborted()
 
-        const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
-        completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
+        completionBytes += completionByteLength(event)
         if (completionBytes > MAX_COMPLETION_BYTES) throw new GatewayError(`${this.channel}回复超过总大小限制`, { code: 'INVALID_RESPONSE' })
 
+        // Injected transports follow the same completion contract as both gateways.
+        completion.observe(event)
         for (const type of ['reasoning', 'text']) {
           const text = event[type]
           if (!text) continue
@@ -542,14 +674,13 @@ export class GatewayAdapter extends LlmAdapter {
             yield { type: 'block-start', index: contentBlock.index, blockType: type }
           }
           options.signal?.throwIfAborted()
-          if (type === 'text') sawText = true
-          else sawReasoning = true
           contentBlock.text += text
           yield { type: `${type}-delta`, index: contentBlock.index, text }
         }
 
         if (event.toolCalls?.length) {
-          sawToolCall = true
+          // A later parallel delta can already own the first free position.
+          const reserved = new Set(event.toolCalls.map(call => call?.index))
           for (const [position, delta] of event.toolCalls.entries()) {
             options.signal?.throwIfAborted()
             if (!delta || typeof delta !== 'object' || Array.isArray(delta) ||
@@ -559,12 +690,15 @@ export class GatewayAdapter extends LlmAdapter {
             if (delta.id != null && delta.id !== '' && (typeof delta.id !== 'string' || delta.id.trim() === '')) {
               throw new GatewayError(`${this.channel}返回了无效的工具调用标识`, { code: 'INVALID_RESPONSE' })
             }
+            if (delta.type != null && delta.type !== 'function') {
+              throw new GatewayError(`${this.channel}返回了不支持的工具调用类型`, { code: 'INVALID_RESPONSE' })
+            }
             let callIndex = delta.index
             if (callIndex === undefined && delta.id) {
               callIndex = toolIndexes.get(delta.id)
               if (callIndex === undefined) {
                 callIndex = position
-                while (seenToolCalls.has(callIndex)) callIndex++
+                while (seenToolCalls.has(callIndex) || reserved.has(callIndex)) callIndex++
               }
             }
             if (callIndex === undefined) {
@@ -642,20 +776,17 @@ export class GatewayAdapter extends LlmAdapter {
           }
         }
 
-        // The gateway's own order is text/reasoning, then `finish`, then the
-        // `usage` frame, then `[DONE]`. Returning on `finish` would therefore
-        // discard the token counts, so the reason is recorded and the finish
-        // chunk is emitted once the stream is actually over.
-        if (event.finish) {
-          pendingFinish = mapFinishReason(event.finish, sawToolCall, this.channel)
-        }
-
         if (event.done) break
       }
 
       // Token exhaustion can cut through a name or JSON argument. Preserve that
       // finish reason so the Host assembler discards the truncated tool calls.
-      if (pendingFinish?.kind !== 'max-tokens') {
+      const kind = completion.result()
+      if (kind === 'max-tokens') {
+        // Even syntactically complete arguments can be a prefix of the
+        // intended request. Never publish an authoritative tool block here.
+        yield* closeContent()
+      } else {
         for (const callIndex of seenToolCalls) {
           const name = toolNames.get(callIndex)
           const args = toolArgs.get(callIndex)
@@ -666,30 +797,15 @@ export class GatewayAdapter extends LlmAdapter {
             throw new GatewayError(`${this.channel}工具调用参数必须是完整的 JSON 对象`, { code: 'INVALID_RESPONSE' })
           }
         }
+        yield* closeAll(true)
       }
-
-      // Reasoning alone does not establish why visible output is absent. Keep
-      // diagnostics out of assistant text and preserve the provider's content.
-      if (
-        !sawText &&
-        sawReasoning &&
-        !sawToolCall &&
-        (pendingFinish === undefined || pendingFinish.kind === 'stop')
-      ) {
-        throw new GatewayError(`${this.channel}回复仅包含思考，未收到正文或工具调用`, { code: 'INVALID_RESPONSE' })
-      }
-
-      // Settle: close open blocks, then finish with whatever reason arrived.
-      yield* closeAll()
       options.signal?.throwIfAborted()
-      yield {
-        type: 'finish',
-        reason: pendingFinish ?? (sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }),
-      }
+      yield { type: 'finish', reason: { kind } }
     } catch (error) {
+      // Closing a partial block yields to the Host, which can stop the call.
+      yield* closeAll()
       const reason = interruption(options.signal, owner, this.channel)
       if (!reason) onFailure(error)
-      yield* closeAll()
       yield { type: 'finish', reason: reason ?? { kind: 'error', failure: describeFailure(error, this.channel) } }
     } finally {
       detachPreparation?.()
@@ -717,11 +833,10 @@ export class GatewayAdapter extends LlmAdapter {
   }
 
   /** Build (or reuse) the gateway client for the current credential. */
-  async #client(resolved) {
+  async #client(resolved, gateway) {
     // A provider can bind its own transport directly, without a CodeArts session.
     if (resolved.client) return resolved.client
     const key = { ...resolved.key }
-    const gateway = this.deps.gateway?.()
     const previous = this.clientBinding
     if (previous && previous.gateway === gateway &&
       ['ak', 'sk', 'securityToken'].every(field => previous.key[field] === key[field])) return previous.client
@@ -798,6 +913,15 @@ const REASONING_LABELS = {
   max: '最高',
 }
 
+type GatewayPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+type GatewayMessage =
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string | GatewayPart[] }
+  | { role: 'assistant'; content: string | null; tool_calls?: Array<{
+    id: string; type: 'function'; function: { name: string; arguments: string }
+  }> }
+  | { role: 'tool'; content: string; tool_call_id: string }
+
 /**
  * Convert Host messages into OpenAI chat messages.
  *
@@ -817,8 +941,7 @@ const REASONING_LABELS = {
  * @returns {Promise<Array<object>>} gateway messages.
  */
 async function toGatewayMessages(options, attachments, legacyImageTarget = false) {
-  /** @type {Array<object>} */
-  const messages = []
+  const messages: GatewayMessage[] = []
   const attachmentBudget = { bytes: 0 }
 
   if (typeof options.system === 'string' && options.system !== '') {
@@ -846,7 +969,7 @@ async function toGatewayMessages(options, attachments, legacyImageTarget = false
           .filter((block) => block?.type === 'tool-call')
           .map((block) => ({
             id: block.id,
-            type: 'function',
+            type: 'function' as const,
             function: { name: block.name, arguments: block.arguments },
           }))
         if (text === '' && toolCalls.length === 0) break
@@ -903,7 +1026,7 @@ async function toGatewayContent(content, attachments, signal, attachmentBudget, 
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
 
-  const parts = []
+  const parts: GatewayPart[] = []
   for (const block of content) {
     if (block?.type === 'text' && typeof block.text === 'string') {
       parts.push({ type: 'text', text: block.text })
@@ -965,7 +1088,8 @@ async function encodeImage(ref, source, signal, attachmentBudget, legacyImageTar
     }
   } catch (error) {
     signal?.throwIfAborted()
-    if (error instanceof GatewayError || error?.name === 'AbortError') throw error
+    if (error instanceof GatewayError ||
+        typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') throw error
     return null
   }
   return null
@@ -988,33 +1112,6 @@ function toGatewayTool(tool) {
 }
 
 /**
- * Map an upstream finish reason onto the Host vocabulary.
- * @param {string} finish upstream reason.
- * @param {boolean} sawToolCall whether any tool call was streamed.
- * @returns {any} Host finish reason.
- */
-function mapFinishReason(finish, sawToolCall, channel) {
-  switch (finish) {
-    case 'tool_calls':
-    case 'tool-calls':
-    case 'function_call':
-      if (!sawToolCall) throw new GatewayError(`${channel}声明了工具调用完成，但未返回工具调用`, { code: 'INVALID_RESPONSE' })
-      return { kind: 'tool-calls' }
-    case 'error':
-      throw new GatewayError(`${channel}上游报告对话失败`, { code: 'INVALID_RESPONSE' })
-    case 'length':
-    case 'max-tokens':
-    case 'max_tokens':
-      return { kind: 'max-tokens' }
-    case 'content_filter':
-      return { kind: 'stop' }
-    default:
-      // Some gateways report `stop` even for a tool-call turn.
-      return sawToolCall ? { kind: 'tool-calls' } : { kind: 'stop' }
-  }
-}
-
-/**
  * Turn a thrown error into a Host failure.
  *
  * The gateway's queue codes are translated rather than relayed, because the
@@ -1024,17 +1121,18 @@ function mapFinishReason(finish, sawToolCall, channel) {
  */
 function describeFailure(error, channel) {
   if (error instanceof GatewayError) {
-    const dedicated = error.code === CONTEXT_WINDOW_EXCEEDED_CODE || (error.providerCode === undefined &&
-      ['INVALID_MODEL_CONTEXT', 'INVALID_RESPONSE', 'ACCOUNT_POOL_EMPTY', 'ACCOUNT_POOL_UNAVAILABLE'].includes(error.code))
+    const { code: original, status } = error
+    const dedicated = original && (original === CONTEXT_WINDOW_EXCEEDED_CODE || (error.providerCode === undefined &&
+      ['INVALID_MODEL_CONTEXT', 'INVALID_RESPONSE', 'ACCOUNT_POOL_EMPTY', 'ACCOUNT_POOL_UNAVAILABLE'].includes(original)))
+    const retryCode = original && RETRYABLE_CODES.includes(original) ? original : undefined
     const transientCode = providerRetryCode({ message: error.message, code: error.providerCode ?? error.code, type: error.providerType })
-    const code = dedicated ? error.code
-      : error.status === 429 ? 'RATE_LIMITED'
-      : error.status >= 400 && error.status < 500 ? 'INVALID_REQUEST'
-      : error.status >= 500 ? 'PROVIDER_ERROR'
+    const code = dedicated ? original
+      : status === 429 ? 'RATE_LIMITED'
+      : status !== undefined && status >= 400 && status < 500 ? 'INVALID_REQUEST'
+      : status !== undefined && status >= 500 ? 'PROVIDER_ERROR'
       : transientCode ?? (error.retryable
-        ? (['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'].includes(error.code) ? error.code : 'REQUEST_FAILED')
-        : ['REQUEST_FAILED', 'PROVIDER_ERROR', 'RATE_LIMITED'].includes(error.code) ? 'INVALID_RESPONSE'
-        : error.code ?? 'INVALID_RESPONSE')
+        ? retryCode ?? 'REQUEST_FAILED'
+        : retryCode ? 'INVALID_RESPONSE' : original ?? 'INVALID_RESPONSE')
     const providerCode = error.providerCode ?? (error.providerType === undefined && error.code !== code ? error.code : undefined)
     return {
       message: error.message,

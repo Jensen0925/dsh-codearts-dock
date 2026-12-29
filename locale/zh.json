@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "CodeArts Dock · 码道驿站",
+    "title": "Maguo Dock · 码果驿站",
     "description": "在 DeepSeek Harness 中管理华为云码道和果办 OfficeAce 的账号、模型与积分。果办内置浏览器授权，无需另装插件或填写 API Key。支持流式回复、可见思考与工具调用。第三方非官方插件。需自备有效账号与服务权限，调用可能产生费用。",
     "detail": "docs/DETAIL.zh.md"
   }

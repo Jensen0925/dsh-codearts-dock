@@ -1,13 +1,16 @@
 import type { GenerateOptions, LlmRuntime, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { GatewayAdapter, cancellableEvents, waitWithSignal } from '../adapter.js'
+import type { Capabilities } from '../request-plan.js'
+import { DelegationError, hostCapabilities, prepareDelegation } from './host-call.js'
 import { GatewayError } from '../gateway.js'
+import { isTextProbeEvent } from '../protocol/completion.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE } from '../provider-errors.js'
 import { InputError, StateConflictError } from '../preferences.js'
 import { OfficeAceClient, canSwitchAccount } from './transport.js'
 import type { OfficeAuthorization } from './auth.js'
 import { HOST_PROVIDER, OFFICEACE, compatible, findVisibleModel, modelsFrom, visibleModels, type Account, type Model, type OfficeAceStore } from './store.js'
 
-export type Host = Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo' | 'stream'>
+export type Host = Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo'> & Partial<Pick<LlmRuntime, 'prepareCall'>>
 export function hasHost(llm: Host) {
   // Optional provider discovery must not block native and gateway accounts.
   try { return llm.listProviders().some(entry => entry.id === HOST_PROVIDER) }
@@ -77,7 +80,7 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
         const token = active.grant.token
         return { source: 'officeace', accountId: active.id, client: {
           streamChat(request: Parameters<OfficeAceClient['streamChat']>[0]) {
-            if (store.active !== active || active.grant.token !== token) throw routeError()
+            if (!store.isCurrent() || store.active !== active || active.grant.token !== token) throw routeError()
             onRequest?.(active.id)
             return client.streamChat(request)
           },
@@ -102,7 +105,7 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
       streamChat(request: Parameters<OfficeAceClient['streamChat']>[0]) {
         // Encoding attachments can yield after a backup is selected. Recheck
         // the opt-in and account snapshot before recording or sending a retry.
-        if (store.active !== active || (account !== active && store.revision !== snapshot.revision)) throw routeError()
+        if (!store.isCurrent() || store.active !== active || (account !== active && store.revision !== snapshot.revision)) throw routeError()
         if (account !== active) onSwitch?.(cause)
         onRequest?.(account.id)
         return new OfficeAceClient(account).streamChat(request)
@@ -119,7 +122,7 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
   }
 }
 
-const routeError = () => new GatewayError('果办账号或模型已变化，请重新选择已启用的模型', { code: 'INVALID_REQUEST', status: 422 })
+const routeError = () => new GatewayError('果办账号或模型已变化，请在果办诊断页刷新状态后重新选择已启用的模型', { code: 'INVALID_REQUEST', status: 422 })
 
 /** The host owns its authorization and native chunks. A gateway uses the same
  * message / tool / usage conversion as CodeArts, with an independent client. */
@@ -179,7 +182,7 @@ export class OfficeAceAdapter extends GatewayAdapter {
     }
     if (generation.aborted || account !== this.store.active) throw routeError()
     live.throwIfAborted()
-    if (!compatible(modelsFrom([{ ...info, id }])[0])) throw routeError()
+    if (info.id !== id || (info.provider != null && info.provider !== HOST_PROVIDER) || !compatible(modelsFrom([{ ...info, id }])[0])) throw routeError()
     return { ...info, provider }
   }
 
@@ -187,12 +190,13 @@ export class OfficeAceAdapter extends GatewayAdapter {
     const account = this.account(provider, id)
     const generation = this.hostSignal
     const model = await this.resolveModel(provider, id, signal)
+    const expected = account.kind === 'host' ? hostCapabilities(model) : undefined
     return {
       model,
       stream: (options: GenerateOptions) => {
         if (this.store.active !== account || provider !== options.provider || id !== options.model) throw routeError()
         // Dispatch is lazy. A caller may reuse its options before the first pull.
-        return this.dispatch({ ...options }, account, generation)
+        return this.dispatch({ ...options }, account, generation, expected)
       },
     }
   }
@@ -202,50 +206,64 @@ export class OfficeAceAdapter extends GatewayAdapter {
     return this.dispatch({ ...options }, account, this.hostSignal)
   }
 
-  private async *dispatch(options: GenerateOptions, account: Account, generation: AbortSignal): AsyncGenerator<any> {
+  private async *dispatch(options: GenerateOptions, account: Account, generation: AbortSignal, expected?: Capabilities): AsyncGenerator<any> {
     const signal = options.signal ? AbortSignal.any([options.signal, this.owner]) : this.owner
     let hasOutput = false
     let preparingHost = account.kind === 'host'
     try {
       signal.throwIfAborted()
+      let dispatchHost: (() => AsyncIterable<StreamChunk>) | undefined
       if (account.kind === 'host') {
         if (generation.aborted || !hasHost(this.llm)) throw routeError()
         // Invalidate pending lookups on provider reload, not streams already dispatched.
-        const live = await waitWithSignal(this.llm.listModels(HOST_PROVIDER), AbortSignal.any([signal, generation]))
-        if (generation.aborted || !live.some(m => m.id === options.model)) throw routeError()
+        const preparing = AbortSignal.any([signal, generation])
+        const live = await waitWithSignal(this.llm.listModels(HOST_PROVIDER), preparing)
+        if (generation.aborted || !live.some(m => m.id === options.model) || this.store.active !== account) throw routeError()
+        dispatchHost = await prepareDelegation(this.llm, expected ?? findVisibleModel(account, options.model)!,
+          { ...options, signal }, preparing)
+        if (generation.aborted || !hasHost(this.llm)) throw routeError()
       }
       signal.throwIfAborted()
-      if (this.store.active !== account) throw routeError()
+      if (this.store.active !== account || !this.store.isCurrent()) throw routeError()
       preparingHost = false
-      const events = account.kind === 'host'
-        ? cancellableEvents(this.llm.stream({ ...options, provider: HOST_PROVIDER, signal }), signal)
+      const events = dispatchHost
+        ? cancellableEvents(dispatchHost(), signal)
         : super.stream(options)
       if (account.kind === 'host') this.onRequest?.(account.id)
+      let terminal: StreamChunk | undefined
       for await (const chunk of events) {
         if (account.kind === 'host') signal.throwIfAborted()
         if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') hasOutput = true
+        // A host may deliver a complete block without preceding deltas.
+        if (chunk.type === 'block-end' && !hasOutput) {
+          const { block } = chunk
+          hasOutput = block.type === 'tool-call' || (block.type === 'text' || block.type === 'reasoning') && !!block.text
+        }
         if (chunk.type === 'finish' && !signal.aborted) {
           if (chunk.reason.kind === 'error') this.report(account, chunk.reason.failure, hasOutput ? 'partial' : 'before_output')
           else if (chunk.reason.kind !== 'aborted') this.report(account)
           if (account.kind === 'host' && ['error', 'aborted'].includes(chunk.reason.kind)) {
             const cancelled = chunk.reason.kind === 'aborted'
             const overflow = !cancelled && chunk.reason.failure?.code === CONTEXT_WINDOW_EXCEEDED_CODE
-            yield { type: 'finish', reason: { kind: chunk.reason.kind, failure: {
+            terminal = { type: 'finish', reason: { kind: chunk.reason.kind, failure: {
               code: cancelled ? 'ABORTED' : overflow ? CONTEXT_WINDOW_EXCEEDED_CODE : 'INVALID_RESPONSE',
               message: cancelled ? '已取消' : overflow ? '果办模型的上下文长度超出限制' : 'Harness 果办请求失败，请检查原提供方授权和模型权限',
             } } }
-            return
+            break
           }
         }
+        // Consumers may stop pulling at finish. Close the delegated iterator first.
+        if (chunk.type === 'finish') { terminal = chunk; break }
         yield chunk
-        if (chunk.type === 'finish') return
       }
-      if (account.kind === 'host') throw new InputError('果办对话流未返回完成信号')
+      if (terminal) yield terminal
+      else if (account.kind === 'host') throw new InputError('果办对话流未返回完成信号')
     } catch (error) {
-      if (preparingHost && generation.aborted && !signal.aborted) throw routeError()
+      if (preparingHost && generation.aborted && !signal.aborted) throw new DelegationError('果办提供方已变化，请重新准备调用')
       if (!signal.aborted) this.report(account, error, hasOutput ? 'partial'
         : account.kind === 'native' && error instanceof InputError ? 'credentials' : 'before_output')
-      if (account.kind !== 'host' || signal.aborted) throw error
+      if (account.kind !== 'host' || signal.aborted || error instanceof DelegationError) throw error
+      if (preparingHost) throw new DelegationError('Harness 果办准备失败，请检查提供方授权并刷新目录')
       throw new GatewayError('Harness 果办调用失败，请检查提供方授权并刷新目录', { code: 'REQUEST_FAILED' })
     }
   }
@@ -257,7 +275,7 @@ export async function testOfficeModel(llm: Host, account: Account, model: Model,
   const maxTokens = Math.min(model.maxOutput ?? 128, 128)
   const checkAccount = () => {
     signal.throwIfAborted()
-    if (store.active !== account) throw new StateConflictError('果办账号或模型已变化，请重新测试')
+    if (store.active !== account || !store.isCurrent()) throw new StateConflictError('果办账号或模型已变化，请重新测试')
   }
   checkAccount()
   const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'Reply with OK.' }] }]
@@ -267,7 +285,9 @@ export async function testOfficeModel(llm: Host, account: Account, model: Model,
     if (!hasHost(llm)) throw unavailable()
     if (!(await waitWithSignal(llm.listModels(HOST_PROVIDER), signal)).some(model => model.id === id)) throw routeError()
     checkAccount()
-    const events: AsyncIterable<StreamChunk> = llm.stream({ provider: HOST_PROVIDER, model: id, messages, signal, maxTokens })
+    const dispatch = await prepareDelegation(llm, model, { provider: HOST_PROVIDER, model: id, messages, signal, maxTokens }, signal)
+    checkAccount()
+    const events = dispatch()
     for await (const chunk of cancellableEvents(events, signal)) {
       if (chunk.type === 'text-delta' && chunk.text.trim()) hasText = true
       if (chunk.type === 'block-end' && chunk.block.type === 'text' && chunk.block.text.trim()) hasText = true
@@ -285,7 +305,7 @@ export async function testOfficeModel(llm: Host, account: Account, model: Model,
       reasoningEffort: model.defaultStrength, signal,
     })) {
       if (event.text?.trim()) hasText = true
-      if (event.toolCalls?.length || event.finish && !['stop', 'length', 'max-tokens', 'max_tokens'].includes(event.finish)) break
+      if (!isTextProbeEvent(event)) break
       if (event.done) complete = true
     }
   }

@@ -9,6 +9,7 @@
 import { BENEFITS_PATH, BENEFIT_CLAIM_PATH, CREDIT_STATISTICS_PATH, ROLES_PATH, CURRENT_USER_PATH, GatewayError } from './gateway.js'
 import { errorMessage } from './errors.js'
 import { beijingDayKey } from './checkin-time.js'
+import { failureHttpStatus, isNegativeFlag, readBusinessFailure } from './provider-errors.js'
 
 /**
  * @typedef {object} CreditInfo
@@ -93,6 +94,7 @@ export async function readCredit(client, { strict = false } = {}) {
 export async function readRoles(client) {
   try {
     const reply = await client.getJson(ROLES_PATH)
+    checkAccountResponse(reply, '角色查询被上游拒绝')
     const roles = reply?.enterprise_roles ?? reply?.data?.enterprise_roles ?? []
     return Array.isArray(roles) ? roles.filter((role) => typeof role === 'string') : []
   } catch {
@@ -103,6 +105,7 @@ export async function readRoles(client) {
 /** Identify the authenticated principal with a signed, read-only upstream request. */
 export async function readAccountIdentity(client): Promise<{ domainId: string; userId: string }> {
   const reply = await client.getJson(CURRENT_USER_PATH)
+  checkAccountResponse(reply, '无法确认华为云账号身份，请重试。')
   const value = reply?.data ?? reply
   const domainId = value?.domain_id
   const userId = value?.user_id
@@ -204,7 +207,7 @@ export function parseCampaignId(value: unknown): number | undefined {
 }
 
 export function isRewardGone(item) {
-  return ['CONFIRMED', 'CLAIMED', 'CONSUMED'].includes(item?.status)
+  return typeof item?.status === 'string' && ['CONFIRMED', 'CLAIMED', 'CONSUMED'].includes(item.status.trim().toUpperCase())
 }
 
 export function isBenefitExpired(item, now: Date) {
@@ -214,20 +217,15 @@ export function isBenefitExpired(item, now: Date) {
 }
 
 /** A successful HTTP status can still carry a business rejection. */
-function checkAccountResponse(reply, fallback: string) {
+function checkAccountResponse(reply, fallback: string, claim = false) {
   for (const body of [reply, reply?.data]) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) continue
-    const rejectedCode = [body.code, body.error_code, body.error?.code].find(
-      code => code != null && ![0, '0', 200, '200', 'SUCCESS', 'success'].includes(code),
-    )
-    const failed = typeof body.status === 'string' && /^(?:fail|failed|failure|error|partial_success)$/i.test(body.status.trim())
-    if (body.ok !== false && body.success !== false && !failed && !body.error && rejectedCode === undefined) continue
+    const failure = readBusinessFailure(body)
+    const rejectedClaim = claim && (body.data === false || isNegativeFlag(body.claimed))
+    if (!failure && !rejectedClaim) continue
     const message = [body.message, body.msg, body.error_msg, body.error?.message, body.error]
       .find(text => typeof text === 'string' && text.trim())
-    throw new GatewayError(message ?? fallback, {
-      code: rejectedCode === undefined ? undefined : String(rejectedCode),
-      status: /^(?:401|403|429|5\d\d)$/.test(String(rejectedCode)) ? Number(rejectedCode) : undefined,
-    })
+    throw new GatewayError(message ?? fallback, failure)
   }
 }
 
@@ -259,13 +257,15 @@ export async function listBenefits(client) {
   function normalizeBenefit(item, campaignId: number) {
     const amount = rewardAmount(item.benefitAmount)
     const pendingAmount = rewardAmount(item.pendingTotalAmount)
+    const status = typeof item.status === 'string' ? item.status.trim().toUpperCase() : null
+    const inactive = status !== null && ['EXPIRED', 'DISABLED', 'ENDED', 'INELIGIBLE', 'NOT_ELIGIBLE'].includes(status)
     return {
       campaignId,
       title: String(item.title ?? ''),
       type: String(item.type ?? ''),
       triggerMode: item.extra?.triggerMode ?? null,
-      status: item.status ?? null,
-      claimable: item.claimable === true && !isRewardGone(item),
+      status,
+      claimable: item.claimable === true && !inactive && !isRewardGone(item),
       amount: amount ?? 0,
       ...(pendingAmount === undefined ? {} : { pendingAmount }),
       unit: String(item.benefitUnit ?? 'CREDIT'),
@@ -340,17 +340,18 @@ export async function claimBenefit(client, campaignId, { shouldContinue = () => 
     if (!reply || typeof reply !== 'object' || Array.isArray(reply) || !Object.keys(reply).length) {
       return { ok: false, reason: '上游领取结果格式无效，请稍后重试。', failure: { status: 502, code: 'INVALID_RESPONSE' } }
     }
-    checkAccountResponse(reply, '领取请求被上游拒绝')
+    checkAccountResponse(reply, '领取请求被上游拒绝', true)
     return { ok: true, reply, campaign: target }
   } catch (error) {
     if (!posted && !shouldContinue()) return { ok: false, reason: '领取已取消', cancelled: true }
     // Keep actionable text compatible, but preserve bounded failure facts for
     // controlled retries. Never pass a response body or credential object on.
-    const source = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; status?: unknown } : {}
+    const source = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; status?: unknown; statusCode?: unknown } : {}
+    const status = failureHttpStatus(source)
     const failure = {
       ...(typeof source.name === 'string' ? { name: source.name.slice(0, 64) } : {}),
       ...(typeof source.code === 'string' || typeof source.code === 'number' ? { code: String(source.code).slice(0, 80) } : {}),
-      ...(typeof source.status === 'number' && Number.isInteger(source.status) ? { status: source.status } : {}),
+      ...(status === undefined ? {} : { status }),
     }
     return { ok: false, reason: errorMessage(error), failure }
   }

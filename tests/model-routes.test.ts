@@ -52,11 +52,15 @@ const chat = vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(as
   if (mode === 'gateway') throw Object.assign(new GatewayError('测试网关限流，请稍后重试'), { status: 429 })
   if (mode === 'empty') { yield { done: true }; return }
   if (mode === 'timeout') {
-    await new Promise<void>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+    const { signal } = request
+    assert.ok(signal)
+    await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
     return
   }
   yield { text: 'OK' }
   if (mode === 'error-finish') { yield { finish: 'error' }; return }
+  if (mode === 'mixed-tool') yield { toolCalls: [{ type: 'function', function: { name: 'lookup', arguments: '{}' } }] }
+  if (mode === 'tool-finish') yield { finish: 'tool_calls' }
   if (streamUsage) yield { usage: streamUsage }
   yield { done: true }
 })
@@ -86,6 +90,11 @@ const request = (path: string, body?: unknown, method = body === undefined ? 'GE
   routes.get(req.url.split('?')[0])!(req, { setHeader() {}, writeHead: (value) => { status = value }, end: (text) => resolve({ status, body: JSON.parse(text) }) })
 })
 
+async function save(path: string, body: object) {
+  const { scope, selectionRevision, catalogRevision } = (await request('/models')).body
+  return request(path, { scope, selectionRevision, catalogRevision, ...body })
+}
+
 test('legacy selection migration only advertises enabled Dock models and does not save on read', async () => {
   await request('/refresh')
   const before = readPreferences()
@@ -96,16 +105,16 @@ test('legacy selection migration only advertises enabled Dock models and does no
   assert.equal((await request('/models/migration')).body.available, false)
   assert.deepEqual(readPreferences(), before)
   assert.equal(modelEvents.length, eventsBefore, 'checking a migration never changes either provider')
-  assert.equal((await request('/models/select', { enabledIds: ['unknown-model'], overrides: {} })).status, 400)
+  assert.equal((await save('/models/select', { enabledIds: ['unknown-model'], overrides: {} })).status, 400)
   assert.deepEqual(readPreferences(), before)
   const old = upstream.model_id
   upstream.model_id = 'another-model'
   await request('/refresh')
-  assert.equal((await request('/models/select', { enabledIds: ['another-model'], overrides: {} })).status, 200)
+  assert.equal((await save('/models/select', { enabledIds: ['another-model'], overrides: {} })).status, 200)
   upstream.model_id = old
   await request('/refresh')
-  assert.equal((await request('/models/migration?model=test-model')).body.available, false)
-  await request('/models/select', { enabledIds: null, overrides: {} })
+  assert.equal((await request('/models/migration?model=test-model')).body.available, true, 'saving another model cannot clear the temporarily hidden choice')
+  await save('/models/select', { enabledIds: null, overrides: {} })
   assert.ok(modelEvents.length > eventsBefore)
   assert.ok(modelEvents.every(provider => provider === 'codearts-dock'), 'Dock changes only invalidate Dock models')
 })
@@ -113,7 +122,7 @@ test('legacy selection migration only advertises enabled Dock models and does no
 test('context selection persists and the catalog preserves its upstream default', async () => {
   assert.equal((await request('/refresh')).body.ok, true)
   const overrides = { 'test-model': { context: 262144, images: true } }
-  assert.equal((await request('/models/select', { enabledIds: null, overrides })).status, 200)
+  assert.equal((await save('/models/select', { enabledIds: null, overrides })).status, 200)
   assert.deepEqual(readPreferences().modelOverrides, overrides)
   const model = (await request('/models')).body.models[0]
   assert.equal(model.context, 262144)
@@ -403,7 +412,7 @@ test('small contexts are rejected consistently before saving or making model tes
       ['/preferences/save', { scope, modelOverrides: { 'test-model': { context } } }],
       ['/models/test', { modelId: 'test-model', overrides: { context } }],
     ] as const) {
-      const result = await request(path, body)
+      const result = path === '/models/test' ? await request(path, body) : await save(path, body)
       assert.equal(result.status, 400, `${path}: ${context}`)
       assert.match(result.body.error, /128K/)
     }
@@ -431,7 +440,7 @@ test.each([
 })
 
 test('clearing context restores the default while retaining capability settings', async () => {
-  const result = await request('/models/select', { enabledIds: null, overrides: { 'test-model': { context: null, images: true } } })
+  const result = await save('/models/select', { enabledIds: null, overrides: { 'test-model': { context: null, images: true } } })
   assert.equal(result.status, 200)
   assert.deepEqual(readPreferences().modelOverrides, { 'test-model': { images: true } })
   const model = (await request('/models')).body.models[0]
@@ -446,9 +455,23 @@ test('invalid model requests reject before calling the gateway or modifying pref
   for (const body of [null, [], {}, { modelId: 'missing' }, { modelId: 'test-model', overrides: [] }, { modelId: 'test-model', overrides: { context: '65536' } }, { modelId: 'test-model', overrides: { context: 2097153 } }]) {
     assert.equal((await request('/models/test', body)).status, 400, JSON.stringify(body))
   }
-  assert.equal((await request('/models/select', { enabledIds: null, overrides: { 'test-model': { context: 1023 } } })).status, 400)
+  assert.equal((await save('/models/select', { enabledIds: null, overrides: { 'test-model': { context: 1023 } } })).status, 400)
   assert.equal(sent.length, requestsBefore)
   assert.deepEqual(readPreferences(), before)
+})
+
+test('empty, unsupported and invalid capability selections never open a gateway session', async () => {
+  await request('/refresh')
+  const before = [resolveCredential.mock.calls.length, heartbeats.length, sent.length]
+  const probe = (items: string[]) => request('/models/test', { modelId: upstream.model_id, capabilities: true, items })
+  const empty = await probe([])
+  assert.equal(empty.body.ok, false)
+  assert.deepEqual(empty.body.results, [])
+  const unsupported = await probe(['images'])
+  assert.equal(unsupported.body.ok, false)
+  assert.deepEqual(unsupported.body.results.map(item => item.status), ['skipped'])
+  assert.equal((await probe(['text', 'missing'])).status, 400)
+  assert.deepEqual([resolveCredential.mock.calls.length, heartbeats.length, sent.length], before)
 })
 
 test('each model ceiling protects selection saves, preferences saves and draft tests', async () => {
@@ -461,7 +484,7 @@ test('each model ceiling protects selection saves, preferences saves and draft t
     ['/preferences/save', { scope, modelOverrides: overrides }],
     ['/models/test', { modelId: 'test-model', overrides: overrides['test-model'] }],
   ] as const) {
-    const result = await request(path, body)
+    const result = path === '/models/test' ? await request(path, body) : await save(path, body)
     assert.equal(result.status, 400, path)
     assert.match(result.body.error, /不能超过模型上限 1048576/)
   }
@@ -469,16 +492,19 @@ test('each model ceiling protects selection saves, preferences saves and draft t
   assert.deepEqual(readPreferences(), before, 'invalid saves leave persisted selections intact')
 
   const legal = { 'test-model': { context: 131072 } }
-  assert.equal((await request('/preferences/save', { scope, modelOverrides: legal })).status, 200)
+  assert.equal((await save('/preferences/save', { scope, modelOverrides: legal })).status, 200)
   assert.equal((await request('/models')).body.models[0].context, 131072)
   assert.deepEqual(readPreferences().modelOverrides, legal)
-  assert.equal((await request('/models/select', { enabledIds: before.enabledModelIds ?? null, overrides: before.modelOverrides ?? {} })).status, 200)
+  assert.equal((await save('/models/select', { enabledIds: before.enabledModelIds ?? null, overrides: before.modelOverrides ?? {} })).status, 200)
 })
 
 test('model tests expose gateway, missing text and credential failures without changing settings', async () => {
   const before = readPreferences()
   try {
-    for (const [failure, pattern] of [['gateway', /限流/], ['empty', /未返回正文/], ['credentials', /凭证/], ['error-finish', /上游报告对话失败/]] as const) {
+    for (const [failure, pattern] of [
+      ['gateway', /限流/], ['empty', /未返回正文/], ['credentials', /凭证/], ['error-finish', /上游报告对话失败/],
+      ['mixed-tool', /纯文本/], ['tool-finish', /纯文本/],
+    ] as const) {
       mode = failure
       const result = await request('/models/test', { modelId: 'test-model', overrides: {} })
       assert.equal(result.body.ok, false)
@@ -516,7 +542,7 @@ test('settings, ordinary tests and capability probes agree on the permitted thin
     await request('/refresh')
     for (const allowOff of [true, false]) {
       const overrides = { [modelId]: { allowOff, defaultStrength: 'off' } }
-      assert.equal((await request('/models/select', { enabledIds: null, overrides })).status, 200)
+      assert.equal((await save('/models/select', { enabledIds: null, overrides })).status, 200)
       const model = (await request('/models')).body.models[0]
       const expected = allowOff ? 'off' : 'high'
       assert.equal(model.defaultStrength, expected)
@@ -545,7 +571,7 @@ test('settings, ordinary tests and capability probes agree on the permitted thin
   } finally {
     thinking = { strengths: ['high', 'max'] }
     await request('/refresh')
-    await request('/models/select', { enabledIds: previous.enabledModelIds ?? null, overrides: previous.modelOverrides ?? {} })
+    await save('/models/select', { enabledIds: previous.enabledModelIds ?? null, overrides: previous.modelOverrides ?? {} })
   }
 })
 
@@ -554,4 +580,61 @@ afterAll(async () => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   rmSync(scratch, { recursive: true, force: true })
+})
+
+test('a catalog validator covers the complete response, including failure and selection metadata', async () => {
+  const get = (tag?: string) => new Promise<{ status: number; tag: string; text: string }>(resolve => {
+    const url = '/plugins/dsh-codearts-dock/models'
+    const req = Object.assign(Readable.from([]), {
+      method: 'GET', url, headers: tag ? { 'if-none-match': tag } : {}, socket: { remoteAddress: '127.0.0.1' },
+    })
+    let status: number, actual: string
+    routes.get(url)!(req, {
+      setHeader(name, value) { if (name === 'ETag') actual = value },
+      writeHead(code, headers) { status = code; assert.equal(headers['Cache-Control'], 'no-store') },
+      end(text = '') { resolve({ status, tag: actual, text }) },
+    })
+  })
+  await request('/refresh')
+  const first = await get()
+  assert.equal(first.status, 200)
+  assert.match(first.tag, /^"[A-Za-z0-9_-]{43}"$/)
+  assert.deepEqual(await get(first.tag), { status: 304, tag: first.tag, text: '' })
+  const { scope, selectionRevision, enabledIds } = JSON.parse(first.text)
+  assert.equal((await request('/models/select', { scope, selectionRevision, enabledIds, overrides: {} })).status, 200)
+  const updated = await get(first.tag)
+  assert.equal(updated.status, 200)
+  assert.notEqual(updated.tag, first.tag)
+  assert.notEqual(JSON.parse(updated.text).selectionRevision, selectionRevision)
+  catalogFailure = true
+  try {
+    await request('/refresh')
+    const failed = await get(updated.tag)
+    assert.equal(failed.status, 200)
+    assert.notEqual(failed.tag, updated.tag)
+    assert.match(JSON.parse(failed.text).error, /目录暂时不可用/)
+  } finally {
+    catalogFailure = false
+    await request('/refresh')
+  }
+})
+
+test('compact picker and card views agree with the editor and omit form data', async () => {
+  await request('/refresh')
+  const { body: editor } = await request('/models')
+  const { body: card } = await request('/models?view=summary')
+  const { body: picker } = await request('/models?view=promotions')
+  const enabled = editor.models.filter(row => row.enabled)
+  assert.deepEqual(card.counts, {
+    total: editor.models.length, enabled: enabled.length,
+    compatible: enabled.filter(row => row.context >= row.minContextWindow).length,
+  })
+  assert.equal(card.source, editor.source)
+  assert.equal(card.providerEnabled, editor.providerEnabled)
+  assert.equal('models' in card, false)
+  assert.deepEqual(picker.models, editor.models.filter(row => row.promo).map(({ id, promo }) => ({ id, promo })))
+  for (const view of [picker, card]) {
+    assert.equal('selectionRevision' in view, false)
+    assert.equal('enabledIds' in view, false)
+  }
 })

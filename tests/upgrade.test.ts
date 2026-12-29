@@ -184,6 +184,9 @@ test.each([
   {},
   { version: 999, accounts: [] },
   { version: 2, accounts: [{ ak: 'TEST_BROKEN_AK' }] },
+  { ak: 'TEST_TEMP_AK', sk: 'TEST_TEMP_SK', expiresAt: '2026-10-01T00:00:00Z' },
+  { ak: 'TEST_TEMP_AK', sk: 'TEST_TEMP_SK', authType: 'browser', securityToken: 'TEST_TOKEN\n',
+    expiresAt: '2026-10-01T00:00:00Z', browserAuth: { clientId: 'test', authorizationMethod: 'ticket' } },
   { version: 2, accounts: [], activeId: 'missing-account' },
 ])('a schema-invalid legacy credential %j does not mask the later valid credential source', (invalidDocument) => {
   const nested = mkdtempSync(join(scratch, 'invalid-schema-import-'))

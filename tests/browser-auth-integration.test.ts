@@ -1080,6 +1080,8 @@ test('preview never consumes a near-expiry or expired browser refresh token, whi
   const identity = { domainId: 'TEST_PREVIEW_REFRESH_DOMAIN', userId: 'TEST_PREVIEW_REFRESH_USER', userName: 'Serena_' }
   await isolatedAccountScenario(identity, async () => {
     const authorized = await authorizeCurrentIdentity()
+    // Finish any first-discovery baseline write before asserting that preview is read-only.
+    await request('/refresh')
     for (const expired of [false, true]) {
       const disk = JSON.parse(await readFile(CREDENTIAL_PATH, 'utf8'))
       const account = disk.accounts.find(account => account.id === authorized.accountId)
@@ -1090,12 +1092,16 @@ test('preview never consumes a near-expiry or expired browser refresh token, whi
       const preferences = readPreferences()
       const exchanges = tokenExchanges
       const preview = await request('/accounts/preview', { text: source })
-      assert.equal(preview.status, expired ? 400 : 200)
+      assert.equal(preview.status, 200)
       assert.equal(tokenExchanges, exchanges, 'a read-only preview must never rotate an upstream refresh token')
       assert.equal(await readFile(CREDENTIAL_PATH, 'utf8'), before)
       assert.deepEqual(readPreferences(), preferences)
-      if (!expired) assert.equal(preview.body.accounts[0].existing, true)
-      else {
+      if (!expired) {
+        assert.equal(preview.body.accounts[0].existing, true)
+        assert.equal(preview.body.accounts[0].verificationPending, undefined)
+      } else {
+        assert.equal(preview.body.accounts[0].verificationPending, true)
+        assert.ok(!Object.hasOwn(preview.body.accounts[0], 'existing'), 'a stale local ID cannot establish membership')
         const confirmed = await request('/accounts/import', { text: source })
         assert.equal(confirmed.status, 200)
         assert.equal(tokenExchanges, exchanges + 1)
@@ -1110,6 +1116,55 @@ test('preview never consumes a near-expiry or expired browser refresh token, whi
   })
 })
 
+test('an expired backup cannot establish an identity during mixed preview or bypass verification on confirmation', async () => {
+  const identity = { domainId: 'TEST_BACKUP_DOMAIN', userId: 'TEST_BACKUP_USER', userName: '浏览器账号' }
+  await isolatedAccountScenario(identity, async () => {
+    const authorized = await authorizeCurrentIdentity()
+    await request('/refresh')
+    const before = accounts.readStore()
+    const browser = before.accounts.find(account => account.id === authorized.accountId)!
+    const other = { ...identity, userId: 'TEST_BACKUP_OTHER_USER', userName: '另一个账号' }
+    const normal = { ak: 'TEST_BACKUP_OTHER_AK', sk: 'TEST_BACKUP_OTHER_SK', label: other.userName }
+    permanentCredentials.set(normal.ak, { sk: normal.sk, identity: other })
+    const expired = { ...browser, label: identity.userName, expiresAt: new Date(Date.now() - 60000).toISOString(),
+      identityKey: accounts.accountIdentityKey(other) }
+    const text = JSON.stringify({ accounts: [expired, normal] })
+    const exchanges = tokenExchanges
+    const preview = await request('/accounts/preview', { text })
+    assert.equal(preview.status, 200)
+    assert.equal(preview.body.total, 2)
+    assert.deepEqual(preview.body.accounts, [
+      { index: 0, label: expired.label, akMasked: accounts.maskKey(expired.ak), verificationPending: true },
+      { index: 1, label: normal.label, akMasked: accounts.maskKey(normal.ak), existing: false },
+    ])
+    assert.equal(tokenExchanges, exchanges)
+    assertPublic(preview.body)
+    assert.deepEqual(accounts.readStore(), before)
+    const ticket = { ...expired, browserAuth: { clientId: browser.browserAuth!.clientId, authorizationMethod: 'ticket' } }
+    const rejected = await request('/accounts/preview', { text: JSON.stringify([ticket]) })
+    assert.equal(rejected.status, 400)
+    assert.match(rejected.body.error, /第 1 个账号.*无法续期/)
+    assert.equal(tokenExchanges, exchanges)
+    assertPublic(rejected.body)
+    const reordered = JSON.stringify({ accounts: [normal, expired] })
+    tokenMode = 'failure'
+    try {
+      const failed = await request('/accounts/import', { text: reordered })
+      assert.equal(failed.status, 400)
+      assert.match(failed.body.error, /第 2 个账号.*续期/)
+      assert.equal(tokenExchanges, exchanges + 1)
+      assert.deepEqual(accounts.readStore(), before)
+      assertPublic(failed.body)
+    } finally { tokenMode = 'success' }
+    const result = await request('/accounts/import', { text })
+    assert.equal(result.status, 400)
+    assert.match(result.body.error, /第 1 个账号.*身份验证失败/)
+    assert.equal(tokenExchanges, exchanges + 2)
+    assert.deepEqual(accounts.readStore(), before, 'a failed verification must not partially import a mixed backup')
+    assertPublic(result.body)
+  })
+})
+
 test('an imported local ID cannot delete an unrelated unknown account even when the imported principal is already known', async () => {
   const identity = { domainId: 'TEST_JSON_COLLISION_DOMAIN', userId: 'TEST_JSON_COLLISION_KNOWN', userName: 'Serena_' }
   await isolatedAccountScenario(identity, async () => {
@@ -1117,6 +1172,8 @@ test('an imported local ID cannot delete an unrelated unknown account even when 
     const unknown = await accounts.addAccount({ ak: 'HPUA_TEST_JSON_COLLISION_UNKNOWN', sk: 'TEST_JSON_COLLISION_UNKNOWN_SECRET', label: '必须保留的其他账号' })
     await request('/accounts/activate', { id: browser.accountId })
     await request('/preferences/save', { accountAutoSwitchEnabled: true, accountPoolIds: [unknown.account.id] })
+    // Activation starts a separate asynchronous catalog sync. Isolate its writes from the rejected import.
+    assert.equal((await request('/refresh')).body.ok, true)
     const ak = 'HPUA_TEST_JSON_COLLISION_NEW_KNOWN_KEY'
     permanentCredentials.set(ak, { sk: 'TEST_JSON_COLLISION_KNOWN_SECRET', identity })
     const text = JSON.stringify({ accounts: [{ id: unknown.account.id, ak, sk: 'TEST_JSON_COLLISION_KNOWN_SECRET', identityKey: accounts.accountIdentityKey(identity) }] })

@@ -40,7 +40,7 @@ check('凭证文件权限 0600', () => walk(resolve(root, 'src')).some((path) =>
 check('无第三方遥测域名', () => ![...walk(resolve(root, 'src')), resolve(root, 'client.js')].some((path) => /google-analytics\.com|sentry\.io|api\.segment\.io|mixpanel\.com|posthog|amplitude/i.test(readFileSync(path, 'utf8'))))
 check('package.json 有 license 字段', () => has('package.json', /"license": "MIT"/))
 check('package.json 无死链接', () => !/"(repository|bugs|homepage)"[^}]*github\.com\/Jensen0925\/dsh-connect-codearts/.test(file('package.json')))
-check('README 使用公开发行名称', () => /CodeArts Dock/.test(firstLines('README.md', 10)))
+check('README 使用公开发行名称', () => /Maguo Dock/.test(firstLines('README.md', 10)))
 check('无旧版仅限自用的发行声明', () => !/仓库已删除|未公开发布|不通过 npm/.test(`${file('README.md')}\n${file('DISCLAIMER.md')}`))
 check('新文档已列入 files', () => has('package.json', /DISCLAIMER\.md/) && has('package.json', /SECURITY\.md/))
 check('.gitignore 排除凭证文件', () => has('.gitignore', /credentials\.json/))

@@ -2,7 +2,10 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, copyFileSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { CONFIG_DIR } from '../paths.js'
+import { beijingDayKey } from '../checkin-time.js'
+import { tryReserveLocalTask, withLocalWriteLock } from '../local-write-lock.js'
 import { validateContextOverrides } from '../catalog.js'
 import { MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from '../context-budget.js'
 import { InputError, StateConflictError, validateSelection, type ModelSelection } from '../preferences.js'
@@ -13,6 +16,7 @@ import { readGrant, type Grant } from './auth.js'
 export const HOST_PROVIDER = 'officeace'
 export const OFFICEACE = { id: 'officeace-dock', name: '果办 OfficeAce', channel: '果办' }
 const FILE = join(CONFIG_DIR, 'officeace.json')
+const BACKUP = FILE + '.bak'
 const LIMIT_BYTES = 8 * 1024 * 1024
 const MAX_MODELS = 2048
 
@@ -54,7 +58,7 @@ export function validState(state: State): boolean {
   if (!Number.isSafeInteger(state.revision) || state.revision < 0) return false
   const ids = new Set<string>()
   for (const account of state.accounts) {
-    if (ids.has(account.id)) return false
+    if (ids.has(account.id) || !Number.isSafeInteger(account.updatedAt)) return false
     ids.add(account.id)
     if (account.kind === 'native' && account.claimedAt !== undefined
       && (!Number.isSafeInteger(account.claimedAt) || account.claimedAt <= 0)) return false
@@ -200,6 +204,7 @@ export class OfficeAceStore {
   #state = empty()
   #unreadable = false
   #fileSignature?: string
+  #needsClaimMigration = false
 
   constructor() {
     try {
@@ -210,81 +215,155 @@ export class OfficeAceStore {
       const raw = JSON.parse(readFileSync(FILE, 'utf8'))
       if (raw?.version !== 1 || !Array.isArray(raw.accounts) || typeof raw.autoSwitch !== 'boolean') throw new Error()
       const accounts: Account[] = raw.accounts.map(readAccount)
-      const ids = new Set(accounts.map(account => account.id))
-      if (ids.size !== accounts.length || (ids.size ? !ids.has(raw.activeId) : raw.activeId !== null)) throw new Error()
-      const stateRevision = Number.isSafeInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0
-      this.#state = { version: 1, revision: stateRevision, accounts, activeId: raw.activeId, autoSwitch: raw.autoSwitch }
-      if (!validState(this.#state)) throw new Error()
+      // Only pre-revision files lack per-account check-in ownership.
+      const legacy = !Object.hasOwn(raw, 'revision')
+      const state: State = { version: 1, revision: legacy ? 0 : raw.revision, accounts, activeId: raw.activeId, autoSwitch: raw.autoSwitch }
+      if (!validState(state)) throw new Error()
+      this.#state = state
+      this.#needsClaimMigration = legacy
     } catch (error: any) {
       if (error?.code !== 'ENOENT') this.#unreadable = true
     }
   }
 
   get state() {
-    if (this.#unreadable) throw new InputError('果办配置 officeace.json 无法读取。请备份并检查文件后重载插件，原文件未修改')
+    if (this.#unreadable) throw new InputError('果办配置 officeace.json 无法读取，原文件未修改。请先备份并修复文件，再到果办诊断页刷新状态')
     return this.#state
   }
 
   get active() { return this.#state.accounts.find(a => a.id === this.#state.activeId) }
   get revision() { return this.#state.revision }
+  get needsClaimMigration() { return this.#needsClaimMigration }
 
-  // Check-in metadata does not invalidate the account or its catalog revision.
-  // A late reply must never restore a removed account or follow an account switch.
-  recordClaim(account: NativeAccount, at = Date.now()) {
-    const current = this.state
-    const saved = current.accounts.find(a => a.id === account.id)
-    if (saved?.kind !== 'native' || saved.grant.subject !== account.grant.subject) return
+  /** Prepared calls and writes are bound to a snapshot. Never silently move a
+   * request to a different account when another instance replaces the file. */
+  isCurrent() {
+    if (this.#unreadable) return false
+    try { return fileSignature(FILE)?.id === this.#fileSignature }
+    catch { return false }
+  }
+
+  #latest() {
+    return this.isCurrent() ? this : new OfficeAceStore()
+  }
+
+  /** Only explicit status reads adopt an external snapshot. Replacing the
+   * account objects also invalidates preparations using the previous document. */
+  reload() {
+    const latest = this.#latest()
+    if (latest === this || (latest.#unreadable && this.#unreadable)) return false
+    this.#state = latest.#state
+    this.#unreadable = latest.#unreadable
+    this.#fileSignature = latest.#fileSignature
+    this.#needsClaimMigration = latest.#needsClaimMigration
+    return true
+  }
+
+  /** Other instances may already have confirmed today's reward or replaced the grant. */
+  checkClaimOwner(account: NativeAccount, day: string) {
+    const latest = this.#latest()
+    const active = latest.active
+    if (this.active !== account || day !== beijingDayKey() || active?.kind !== 'native' ||
+        active.id !== account.id || active.grant.subject !== account.grant.subject) {
+      throw new StateConflictError('果办账号或签到日期已变化，请重新查询积分')
+    }
+    if (active.claimedAt && beijingDayKey(new Date(active.claimedAt)) === day) {
+      account.claimedAt = active.claimedAt
+      return active.claimedAt
+    }
+    if (latest !== this) throw new StateConflictError('果办配置已变化，请刷新后重试')
+  }
+
+  restoreClaim(account: NativeAccount, at: number) {
+    if (!this.#needsClaimMigration || !this.state.accounts.includes(account)) return
+    account.claimedAt = at
+    this.#write(this.state)
+  }
+
+  // Only merge the receipt, never a stale grant, selection or active account.
+  // An external switch can finish while the reward is in flight.
+  async recordClaim(account: NativeAccount, at: number, signal: AbortSignal): Promise<{ conflict: boolean; claimedAt?: number }> {
+    const saved = this.state.accounts.find(a => a.id === account.id)
+    if (saved?.kind !== 'native' || saved.grant.subject !== account.grant.subject) return { conflict: true }
     saved.claimedAt = at
-    const next = { ...current, revision: current.revision + 1 }
-    try { this.#write(next) }
-    catch { /* A local write failure must not turn a confirmed reward into a failed claim. */ }
-    this.#state = next
-    return saved.claimedAt
+    try {
+      return await withLocalWriteLock(FILE, async () => {
+        const latest = this.#latest()
+        const target = latest.state.accounts.find(a => a.id === account.id)
+        if (target?.kind !== 'native' || target.grant.subject !== account.grant.subject) return { conflict: true }
+        target.claimedAt = Math.max(target.claimedAt ?? 0, at)
+        latest.#writeLocked(latest.state)
+        return { conflict: target !== latest.active, claimedAt: target.claimedAt }
+      }, signal)
+    } catch {
+      // Preserve the remote acknowledgement in memory if local I/O fails.
+      return { conflict: saved !== this.active, claimedAt: at }
+    }
   }
 
   // Persist rotation without invalidating prepared calls bound to this account.
   // A credential rotation is not a configuration change: keep State.revision
   // so the request that triggered the refresh still matches its snapshot.
-  // Account replacement or deletion invalidates its grant by reference.
-  rotate(grant: Grant, previous: Grant['token'], token: Grant['token'], signal: AbortSignal) {
-    const current = this.state
-    const account = current.accounts.find(a => a.kind === 'native' && a.grant === grant)
-    if (!account || account.kind !== 'native' || previous !== grant.token) throw new StateConflictError('果办授权已变化，请重试')
-    signal.throwIfAborted()
-    account.grant = { ...grant, token }
-    this.#write(current)
-    grant.token = token
+  // Compare the original account ID and grant even after an external reload.
+  async rotate(id: string, grant: Grant, previous: Grant['token'], token: Grant['token'], signal: AbortSignal) {
+    await withLocalWriteLock(FILE, async () => {
+      signal.throwIfAborted()
+      const latest = this.#latest()
+      const target = latest.state.accounts.find(a => a.id === id)
+      // A concurrent rename, switch or receipt must not lose an already
+      // completed rotation. Only patch the exact grant that was renewed.
+      if (target?.kind !== 'native' || previous !== grant.token || !isDeepStrictEqual(target.grant, grant)) {
+        throw new StateConflictError('果办授权已变化，请刷新后重试')
+      }
+      const accounts = latest.state.accounts.map(row => row === target ? { ...target, grant: { ...grant, token } } : row)
+      latest.#writeLocked({ ...latest.state, accounts })
+      target.grant.token = token
+      if (latest !== this || target.grant !== grant) throw new StateConflictError('果办配置已变化，请刷新后重试')
+    }, signal)
   }
 
   // Network work happens before this small synchronous commit. An old discovery
   // must never restore an account removed or replaced while the request was out.
   commit(previous: State, patch: Partial<State>, signal: AbortSignal) {
     signal.throwIfAborted()
-    if (this.state.revision !== previous.revision) throw new StateConflictError('果办配置已变化，请刷新后重试')
+    if (this.state !== previous || this.state.revision !== previous.revision) throw new StateConflictError('果办配置已变化，请刷新后重试')
     const next = { ...previous, ...patch, revision: previous.revision + 1 }
     this.#write(next)
     this.#state = next
   }
 
   #write(next: State) {
+    const release = tryReserveLocalTask(FILE)
+    if (!release) throw new StateConflictError('其他实例正在保存果办配置，请稍后重试')
+    try { this.#writeLocked(next) } finally { release() }
+  }
+
+  #writeLocked(next: State) {
     if (!validState(next)) throw new InputError('果办配置状态无效，已拒绝写入')
     const text = JSON.stringify(next)
     if (Buffer.byteLength(text) > LIMIT_BYTES) throw new InputError('果办配置过大，请减少账号或模型数量')
     const tmp = FILE + '.' + randomUUID() + '.tmp'
     try {
       mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 })
-      writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
-      // Flush the new file before the rename publishes it: a crash must leave
-      // either the old valid file or the new valid file, never an empty inode.
-      try { const fd = openSync(tmp, 'r+'); try { fsyncSync(fd) } finally { closeSync(fd) } } catch {}
+      // Do not publish the replacement if flushing its contents failed.
+      writeFileSync(tmp, text, { flag: 'wx', mode: 0o600, flush: true })
       const signature = fileSignature(tmp)
       if (!signature || fileSignature(FILE)?.id !== this.#fileSignature) {
-        throw new InputError('果办配置文件已在其他位置更改，请重载插件后重试')
+        throw new StateConflictError('果办配置文件已在其他位置更改，请刷新后重试')
       }
-      try { copyFileSync(FILE, FILE + '.bak') } catch { /* First write has no previous file. */ }
+      const retained = new Set(next.accounts.map(account => account.id))
+      if (this.#state.accounts.some(account => !retained.has(account.id))) {
+        // An account removal also applies to the managed backup. Fail the
+        // removal before publishing the new state if cleanup is impossible.
+        if (retained.size) copyFileSync(tmp, BACKUP)
+        else rmSync(BACKUP, { force: true })
+      } else if (this.#fileSignature) {
+        try { copyFileSync(FILE, BACKUP) } catch { /* Ordinary backups are best effort. */ }
+      }
       renameSync(tmp, FILE)
       try { const fd = openSync(CONFIG_DIR, 'r'); try { fsyncSync(fd) } finally { closeSync(fd) } } catch { /* Windows cannot fsync a directory. */ }
       this.#fileSignature = signature.id
+      this.#needsClaimMigration = false
     } catch (error) {
       try { rmSync(tmp, { force: true }) } catch {}
       if (error instanceof InputError) throw error

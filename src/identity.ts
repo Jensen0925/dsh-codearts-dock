@@ -1,3 +1,3 @@
-/** Stable identity owned exclusively by CodeArts Dock. Never alias `codearts`. */
+/** Stable identity owned exclusively by Maguo Dock. Never alias `codearts`. */
 export const PROVIDER_ID = 'codearts-dock'
-export const PROVIDER_NAME = '码道驿站 CodeArts Dock'
+export const PROVIDER_NAME = '码果驿站 Maguo Dock'

@@ -1,10 +1,11 @@
 /** Profile-backed model choices. The catalog and account data stay outside Cordis. */
 import { isDeepStrictEqual } from 'node:util'
 import { PROVIDER_ID } from './identity.js'
-import { normalizeSavedModelOverrides, serializePreferences, StateConflictError, validateSelection, type ModelSelection } from './preferences.js'
+import { readStoredSelection, selectionIds, type StoredSelection } from './model-selection.js'
+import { normalizeSavedModelOverrides, serializePreferences, StateConflictError } from './preferences.js'
 
-type Scopes = Record<string, ModelSelection>
-type ProfileRow = { scope: string; enabledModelIds: string[]; modelOverrides: ModelSelection['modelOverrides'] }
+type Scopes = Record<string, StoredSelection>
+type ProfileRow = StoredSelection & { scope: string; enabledModelIds: string[] }
 const scopeKey = /^[a-f0-9]{64}$/
 
 function readRows(rows: ProfileRow[]): Scopes {
@@ -13,8 +14,8 @@ function readRows(rows: ProfileRow[]): Scopes {
     if (typeof row.scope !== 'string' || !scopeKey.test(row.scope) || Object.hasOwn(scopes, row.scope)) {
       throw new StateConflictError('宿主模型配置中的账号范围无效或重复，请检查 modelSelections')
     }
-    scopes[row.scope] = validateSelection({
-      enabledModelIds: row.enabledModelIds?.length === 0 ? null : row.enabledModelIds,
+    scopes[row.scope] = readStoredSelection({
+      ...row,
       modelOverrides: normalizeSavedModelOverrides(row.modelOverrides ?? {}),
     })
   }
@@ -24,8 +25,8 @@ function readRows(rows: ProfileRow[]): Scopes {
 function toRows(scopes: Scopes): ProfileRow[] {
   // Whitelist model fields. Never copy the plugin settings object into the profile.
   return Object.entries(scopes).map(([scope, selection]) => {
-    const { enabledModelIds, modelOverrides } = validateSelection(selection)
-    return { scope, enabledModelIds: enabledModelIds ?? [], modelOverrides }
+    const value = readStoredSelection(selection)
+    return { scope, ...value, enabledModelIds: value.enabledModelIds ?? [] }
   })
 }
 
@@ -53,27 +54,37 @@ export function installModelSettings({ ctx, config, settingsNs, settings, catalo
   }
 
   // Loader commits volatile snapshots before emitting. Queue behind the initiating
-  // save so our own notification is a no-op, and external edits never write back.
-  const sync = () => {
+  // save so our own notification is a no-op. Only a legacy all-selection
+  // needs a follow-up snapshot of the IDs it represents.
+  const sync = (scopes = readRows(rows())) => {
     if (signal.aborted) return
-    const scopes = readRows(rows())
     baseline = scopes
     pending = undefined
     managed = true
     settings.modelSelectionScopes = scopes
     const scope = settings.modelSelectionScope
     if (!scope || catalog.scope !== scope) return
-    const selection = scopes[scope] ?? { enabledModelIds: null, modelOverrides: {} }
-    if (isDeepStrictEqual(selection.enabledModelIds, settings.enabledModelIds)
+    let selection = scopes[scope] ?? { enabledModelIds: null, modelOverrides: {} }
+    // The native Settings editor still represents "all" as []. Snapshot its
+    // actual roster once so the next discovery cannot silently grant new IDs.
+    if (selectionIds(selection) === null && catalog.source !== 'fallback') {
+      const ids = catalog.models().map(model => model.id)
+      selection = { ...selection, ...(ids.length ? { enabledModelIds: ids } : { confirmedEmpty: true }) }
+      settings.modelSelectionScopes = { ...scopes, [scope]: selection }
+      pending = 'selection'
+      migrate()
+    }
+    if (isDeepStrictEqual(selectionIds(selection), catalog.enabledIds)
       && isDeepStrictEqual(selection.modelOverrides, settings.modelOverrides)) return
-    Object.assign(settings, selection)
-    catalog.configure({ enabledIds: selection.enabledModelIds, overrides: selection.modelOverrides })
+    settings.enabledModelIds = selection.enabledModelIds
+    settings.modelOverrides = selection.modelOverrides
+    catalog.configure({ enabledIds: selectionIds(selection), overrides: selection.modelOverrides })
     ctx.emit('llm/models-updated', PROVIDER_ID)
   }
   if (typeof ref?.get === 'function') {
     ctx.on?.('loader/volatile-update', paths => {
       if (!paths.some(path => path[0] === 'modelSelections')) return
-      void serializePreferences(settings, sync).catch(() => logger('宿主模型配置无效，保留上次选择'))
+      void serializePreferences(settings, () => sync()).catch(() => logger('宿主模型配置无效，保留上次选择'))
     })
   }
 
@@ -121,7 +132,7 @@ export function installModelSettings({ ctx, config, settingsNs, settings, catalo
     void serializePreferences(settings, async () => {
       if (!pending || signal.aborted) return
       const scopes: Scopes = settings.modelSelectionScopes
-      if (!Object.values(scopes).some(item => item.enabledModelIds !== null || Object.keys(item.modelOverrides).length)) return
+      if (!Object.values(scopes).some(item => selectionIds(item) !== null || Object.keys(item.modelOverrides).length)) return
       await write(scopes)
     }).catch(() => {
       if (!signal.aborted) logger('模型偏好暂未写入宿主，保留原配置，刷新时重试')
@@ -149,6 +160,13 @@ export function installModelSettings({ ctx, config, settingsNs, settings, catalo
     get managed() { return managed },
     // Keep the old on-disk baseline until the profile can exclude new models.
     get canCacheCatalog() { return pending !== 'selection' },
+    reload() {
+      if (!active || signal.aborted) return
+      const descriptor = service?.describe?.().find(row => row.ns === settingsNs)
+      if (!descriptor) return
+      const latest = readRows(descriptor.value?.modelSelections ?? [])
+      if (!isDeepStrictEqual(latest, baseline)) sync(latest)
+    },
     migrate, save,
   }
 }

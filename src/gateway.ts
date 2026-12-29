@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * The 码道 (CodeArts Agent) gateway client.
  *
@@ -31,7 +30,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { signRequest } from './protocol/sign.js'
 import { completeKeyExchange, createEcdhPair, deriveRequestEnvelope, openChunk } from './protocol/crypto.js'
-import { parseStreamEvent, SseDecoder, StreamProtocolError } from './protocol/sse.js'
+import { StreamCompletion } from './protocol/completion.js'
+import { completionByteLength, parseStreamEvent, SseDecoder, StreamProtocolError, type ParsedEvent } from './protocol/sse.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerFailureSummary, providerRetryCode, readProviderFailure } from './provider-errors.js'
 import { readResponseText, ResponseSizeError } from './http-response.js'
 
@@ -100,6 +100,7 @@ export class GatewayError extends Error {
   /** Original provider facts, retained when `code` is normalized for the Host. */
   providerCode?: string
   providerType?: string
+  scope?: string
   /** Whether retrying the failed operation could succeed. */
   retryable: boolean
 
@@ -110,23 +111,76 @@ export class GatewayError extends Error {
    * @param {string} [details.code] gateway business code.
    * @param {boolean} [details.retryable] whether a retry could succeed.
    */
-  constructor(message: string, { status, code, providerCode, providerType, retryable = false }: { status?: number; code?: string; providerCode?: string; providerType?: string; retryable?: boolean } = {}) {
+  constructor(message: string, { status, code, providerCode, providerType, scope, retryable = false }: { status?: number; code?: string; providerCode?: string; providerType?: string; scope?: string; retryable?: boolean } = {}) {
     super(message)
     this.name = 'GatewayError'
     this.status = status
     this.code = code
     this.providerCode = providerCode
     this.providerType = providerType
+    this.scope = scope
     this.retryable = retryable
   }
 }
 
+type GatewayFetch = (url: URL, init: RequestInit) => Promise<Response>
+type GatewayOptions = {
+  credentials: { ak: string; sk: string; securityToken: string }
+  gateway?: string
+  fetch?: GatewayFetch
+  identity?: Partial<typeof DEFAULT_IDENTITY>
+  language?: string
+  sessionId?: string
+  streamIdleTimeoutMs?: number
+  streamFinishTimeoutMs?: number
+  streamTimeoutMs?: number
+  maxStreamBytes?: number
+  maxCompletionBytes?: number
+  requestTimeoutMs?: number
+}
+type SessionKey = { keyId: string; key: Buffer; expiresAt: number }
+type RequestOptions = { signal?: AbortSignal }
+type ChatRequest = RequestOptions & {
+  model: string
+  messages: readonly object[]
+  maxTokens?: number
+  temperature?: number
+  reasoningEffort?: string
+  tools?: readonly object[]
+  stop?: string | readonly string[]
+  onDispatch?: () => void
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+}
+
+function transportMessage(error: unknown): string {
+  return String(typeof error === 'object' && error !== null && 'message' in error ? error.message ?? error : error)
+}
+
 export class MadaoClient {
+  readonly gateway: string
+  readonly credentials: GatewayOptions['credentials']
+  readonly identity: typeof DEFAULT_IDENTITY
+  readonly language: string
+  readonly sessionId: string | null
+  readonly defaultSessionId: string
+  fetch: GatewayFetch
+  streamIdleTimeoutMs: number
+  streamFinishTimeoutMs: number
+  streamTimeoutMs: number
+  maxStreamBytes: number
+  maxCompletionBytes: number
+  requestTimeoutMs: number
+  sessionKey: SessionKey | null
+  negotiating: Promise<SessionKey> | null
+
   /**
    * @param {object} options client options.
    * @param {{ak: string, sk: string, securityToken: string}} options.credentials the signed triple.
    * @param {string} [options.gateway] gateway root override.
-   * @param {typeof fetch} [options.fetch] fetch implementation, for tests.
+   * @param {GatewayFetch} [options.fetch] fetch implementation, for tests.
    * @param {object} [options.identity] client identity overrides.
    * @param {string} [options.language] language header value.
    * @param {string} [options.sessionId] fixed `user-session-id`.
@@ -137,7 +191,7 @@ export class MadaoClient {
    * @param {number} [options.maxCompletionBytes] combined text, reasoning and tool payload budget.
    * @param {number} [options.requestTimeoutMs] whole-operation deadline for plain JSON requests.
    */
-  constructor(options) {
+  constructor(options: GatewayOptions) {
     this.gateway = (options.gateway ?? DEFAULT_GATEWAY).replace(/\/+$/, '')
     this.credentials = options.credentials
     this.fetch = options.fetch ?? globalThis.fetch.bind(globalThis)
@@ -161,7 +215,7 @@ export class MadaoClient {
     }
     this.maxStreamBytes = options.maxStreamBytes ?? DEFAULT_MAX_STREAM_BYTES
     this.maxCompletionBytes = options.maxCompletionBytes ?? DEFAULT_MAX_COMPLETION_BYTES
-    for (const field of ['maxStreamBytes', 'maxCompletionBytes']) {
+    for (const field of ['maxStreamBytes', 'maxCompletionBytes'] as const) {
       if (!Number.isSafeInteger(this[field]) || this[field] <= 0) throw new RangeError(`${field} must be a positive safe integer`)
     }
     this.sessionKey = null
@@ -193,7 +247,7 @@ export class MadaoClient {
   }
 
   /** Signatures and temporary tokens are scoped to the configured endpoint. */
-  async #signedFetch(url, options, onDispatch?: () => void) {
+  async #signedFetch(url: URL, options: RequestInit, onDispatch?: () => void) {
     options.signal?.throwIfAborted()
     onDispatch?.()
     const response = await this.fetch(url, { ...options, redirect: 'error' })
@@ -220,7 +274,7 @@ export class MadaoClient {
    * @param {AbortSignal} [signal] cancel only this caller's wait.
    * @returns {Promise<{keyId: string, key: Buffer, expiresAt: number}>} the key.
    */
-  async ensureSessionKey(signal?: AbortSignal) {
+  async ensureSessionKey(signal?: AbortSignal): Promise<SessionKey> {
     signal?.throwIfAborted()
     if (this.sessionKey && Date.now() < this.sessionKey.expiresAt - REFRESH_MARGIN_MS) {
       return this.sessionKey
@@ -232,8 +286,8 @@ export class MadaoClient {
     }
     // Each caller may stop waiting without cancelling an exchange shared by others.
     if (!signal) return this.negotiating
-    let onAbort
-    const cancelled = new Promise((_resolve, reject) => {
+    let onAbort: () => void
+    const cancelled = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
       if (signal.aborted) onAbort()
       else signal.addEventListener('abort', onAbort, { once: true })
@@ -242,10 +296,10 @@ export class MadaoClient {
   }
 
   /** Run one P-256 agreement and cache its result. */
-  async negotiate() {
+  async negotiate(): Promise<SessionKey> {
     const controller = new AbortController()
-    let timer
-    const timeout = new Promise((_resolve, reject) => {
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         reject(new GatewayError('等待码道会话密钥协商超时', { code: 'REQUEST_FAILED', retryable: true }))
         controller.abort()
@@ -261,7 +315,7 @@ export class MadaoClient {
   }
 
   /** Fetch and derive one key; only a non-expired negotiation may update the cache. */
-  async #exchangeSessionKey(signal) {
+  async #exchangeSessionKey(signal: AbortSignal): Promise<SessionKey> {
     const pathname = KEY_EXCHANGE_PATH
     const url = new URL(this.gateway + pathname)
     const pair = createEcdhPair()
@@ -334,9 +388,9 @@ export class MadaoClient {
   /**
    * GET a plain (unsealed) JSON endpoint.
    * @param {string} pathname request path, including any query string.
-   * @returns {Promise<any>} the parsed body.
+   * @returns the parsed body, validated by the endpoint-specific reader.
    */
-  async getJson(pathname, options = {}) {
+  async getJson(pathname: string, options: RequestOptions = {}) {
     return this.#requestJson('GET', pathname, undefined, options)
   }
 
@@ -344,14 +398,14 @@ export class MadaoClient {
    * POST a plain (unsealed) JSON body and read the JSON reply.
    * @param {string} pathname request path.
    * @param {unknown} body JSON-serialisable request body.
-   * @returns {Promise<any>} the parsed body.
+   * @returns the parsed body, validated by the endpoint-specific reader.
    */
-  async postJson(pathname, body, options = {}) {
+  async postJson(pathname: string, body: unknown, options: RequestOptions = {}) {
     return this.#requestJson('POST', pathname, body, options)
   }
 
   /** Shared implementation for the unsealed JSON endpoints. */
-  async #requestJson(method, pathname, body, { signal } = {}) {
+  async #requestJson(method: 'GET' | 'POST', pathname: string, body: unknown, { signal }: RequestOptions): Promise<unknown> {
     if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' })
     // Sign the path and carry the query separately: the signature covers the
     // canonical path only.
@@ -370,8 +424,8 @@ export class MadaoClient {
     const onAbort = () => controller.abort(Object.assign(new Error('已取消'), { name: 'AbortError' }))
     signal?.addEventListener('abort', onAbort, { once: true })
     const timer = setTimeout(() => controller.abort(new GatewayError('等待码道网关 JSON 响应超时', { code: 'REQUEST_FAILED', retryable: true })), this.requestTimeoutMs)
-    let onCancelled
-    const cancelled = new Promise((_resolve, reject) => {
+    let onCancelled: (() => void) | undefined
+    const cancelled = new Promise<never>((_resolve, reject) => {
       onCancelled = () => reject(controller.signal.reason)
       controller.signal.addEventListener('abort', onCancelled, { once: true })
     })
@@ -402,7 +456,7 @@ export class MadaoClient {
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
-      controller.signal.removeEventListener('abort', onCancelled)
+      if (onCancelled) controller.signal.removeEventListener('abort', onCancelled)
     }
   }
 
@@ -417,10 +471,10 @@ export class MadaoClient {
    * @param {'busy'|'idle'} status current session state.
    * @returns {Promise<boolean>} whether the gateway accepted it.
    */
-  async heartbeat(status) {
+  async heartbeat(status: 'busy' | 'idle') {
     const controller = new AbortController()
-    let timer
-    const timeout = new Promise((_resolve, reject) => {
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => { controller.abort(); reject(new Error('heartbeat timeout')) }, 5000)
     })
     try {
@@ -472,11 +526,13 @@ export class MadaoClient {
    * @param {() => void} [request.onDispatch] runs immediately before the chat POST.
    * @returns {AsyncGenerator<import('./protocol/sse.js').ParsedEvent>} parsed events.
    */
-  async *streamChat(request) {
+  async *streamChat(request: ChatRequest): AsyncGenerator<ParsedEvent, void> {
     request.signal?.throwIfAborted()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.streamTimeoutMs)
     const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal
+    const stopTimer = () => clearTimeout(timer)
+    signal.addEventListener('abort', stopTimer, { once: true })
     try {
       const terminal = yield* this.#streamChat({ ...request, signal })
       signal.throwIfAborted()
@@ -492,20 +548,16 @@ export class MadaoClient {
       if (controller.signal.aborted) throw new GatewayError('码道对话请求超过总时限', { code: 'REQUEST_FAILED', retryable: true })
       // A transport may abort key exchange, fetch or a body read on its own.
       // Only the caller's signal can establish that the request was cancelled.
-      if (error?.name === 'AbortError') throw new GatewayError('码道网络连接意外中断，请重试', { code: 'REQUEST_FAILED', retryable: true })
+      if (isAbortError(error)) throw new GatewayError('码道网络连接意外中断，请重试', { code: 'REQUEST_FAILED', retryable: true })
       if (error instanceof StreamProtocolError) throw invalidResponse(error.message)
       throw error
     } finally {
+      signal.removeEventListener('abort', stopTimer)
       clearTimeout(timer)
     }
   }
 
-  async *#streamChat(request) {
-    const session = await this.ensureSessionKey(request.signal)
-    const pathname = CHAT_PATH
-    const url = new URL(this.gateway + pathname)
-    const timestamp = Date.now()
-
+  async *#streamChat(request: ChatRequest & { signal: AbortSignal }): AsyncGenerator<ParsedEvent, ParsedEvent | void> {
     const body = {
       model: request.model,
       messages: request.messages,
@@ -521,8 +573,14 @@ export class MadaoClient {
         : {}),
     }
 
-    const plaintext = JSON.stringify(body)
+    let plaintext
+    try { plaintext = JSON.stringify(body) }
+    catch { throw new GatewayError('码道对话请求无法转换为 JSON', { status: 400, code: 'INVALID_REQUEST' }) }
     if (Buffer.byteLength(plaintext, 'utf8') > MAX_CHAT_REQUEST_BYTES) throw new GatewayError('码道对话请求超过大小限制', { status: 413, code: 'INVALID_REQUEST' })
+    const session = await this.ensureSessionKey(request.signal)
+    const pathname = CHAT_PATH
+    const url = new URL(this.gateway + pathname)
+    const timestamp = Date.now()
     const envelope = deriveRequestEnvelope({
       key: session.key,
       keyId: session.keyId,
@@ -547,17 +605,17 @@ export class MadaoClient {
       ? AbortSignal.any([request.signal, idleAbortController.signal])
       : idleAbortController.signal
     let idleTimedOut = false
-    const waitForProgress = (operation, deadline = Infinity) => {
-      let timer
-      let onAbort
+    const waitForProgress = <T>(operation: Promise<T>, deadline = Infinity) => {
+      let timer: NodeJS.Timeout | undefined
+      let onAbort: (() => void) | undefined
       const callerAbort = request.signal
-        ? new Promise((_resolve, reject) => {
+        ? new Promise<never>((_resolve, reject) => {
             onAbort = () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
             if (request.signal.aborted) onAbort()
             else request.signal.addEventListener('abort', onAbort, { once: true })
           })
         : null
-      const timeout = new Promise((_resolve, reject) => {
+      const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           idleTimedOut = true
           idleAbortController.abort()
@@ -598,8 +656,8 @@ export class MadaoClient {
           retryable: true,
         })
       }
-      if (error instanceof GatewayError || error?.name === 'AbortError') throw error
-      throw new GatewayError(`无法连接码道网关：${error?.message ?? error}`, { retryable: true })
+      if (error instanceof GatewayError || isAbortError(error)) throw error
+      throw new GatewayError(`无法连接码道网关：${transportMessage(error)}`, { retryable: true })
     }
 
     if (!response.ok) {
@@ -633,20 +691,31 @@ export class MadaoClient {
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const frames = new SseDecoder()
     let index = 0
-    let sawFinish = false
+    const completion = new StreamCompletion(detail => invalidResponse('码道' + detail))
     let finishDeadline = Infinity
     let streamBytes = 0
     let completionBytes = 0
 
     const reader = response.body.getReader()
     let bodyComplete = false
+    let released = false
+    // A consumer may pause at a yield forever. Release the reader on abort
+    // even if the transport ignores its signal and no further pull arrives.
+    const release = () => {
+      if (released) return
+      released = true
+      if (!bodyComplete) void reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+    request.signal?.addEventListener('abort', release, { once: true })
     try {
       while (true) {
         request.signal?.throwIfAborted()
-        if (sawFinish && performance.now() >= finishDeadline) break
+        if (completion.finished && performance.now() >= finishDeadline) break
         let item
         try {
           item = await waitForProgress(reader.read(), finishDeadline)
+          request.signal?.throwIfAborted()
         } catch (error) {
           if (request.signal?.aborted) {
             throw Object.assign(new Error('已取消'), { name: 'AbortError' })
@@ -654,15 +723,15 @@ export class MadaoClient {
           // The provider's finish reason is authoritative. The gateway may
           // still send a separate usage frame and [DONE], but losing either
           // after a finished answer must not trigger a replay of the request.
-          if (sawFinish) break
+          if (completion.finished) break
           if (idleTimedOut) {
             throw new GatewayError('等待码道对话流数据超时', {
               code: 'REQUEST_FAILED',
               retryable: true,
             })
           }
-          if (error?.name === 'AbortError') throw error
-          throw new GatewayError(`读取码道对话流失败：${error?.message ?? error}`, {
+          if (isAbortError(error)) throw error
+          throw new GatewayError(`读取码道对话流失败：${transportMessage(error)}`, {
             code: 'REQUEST_FAILED',
             retryable: true,
           })
@@ -695,33 +764,28 @@ export class MadaoClient {
           if (sealed) index += 1
           for (const event of parseFrames(plaintext)) {
             if (event.error) {
-              throw streamFailure(event)
+              throw streamFailure(event, event.error)
             }
-            if (event.done) return event
-            if (event.finish === 'error' || event.stepFinish === 'error') throw invalidResponse('码道上游报告对话失败')
-            const content = [event.text, event.reasoning, ...(event.toolCalls ?? []).flatMap(call => [call?.function?.name, call?.function?.arguments])]
-            completionBytes += content.reduce((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0), 0)
+            completion.observe(event)
+            if (event.done) {
+              completion.result()
+              return event
+            }
+            completionBytes += completionByteLength(event)
             if (completionBytes > this.maxCompletionBytes) throw invalidResponse('码道回复超过总大小限制')
-            if (sawFinish && (event.finish || event.text || event.reasoning || event.toolCalls?.length || event.stepFinish)) {
-              throw invalidResponse('码道对话流在最终完成信号之后继续返回内容')
-            }
-            const finishesNow = event.finish && !sawFinish
-            if (finishesNow) sawFinish = true
             yield event
             request.signal?.throwIfAborted()
             // Consumer backpressure is not network idle time: start draining
             // once the Host has consumed the finish event. Already buffered
             // usage must survive a slow render/assembler before this resumes.
-            if (finishesNow) finishDeadline = performance.now() + this.streamFinishTimeoutMs
+            if (event.finish) finishDeadline = performance.now() + this.streamFinishTimeoutMs
           }
         }
         if (item.done) break
       }
     } finally {
-      // Some transports never settle cancel(). Cleanup must release this
-      // generator promptly even when the transport ignores cancellation.
-      if (!bodyComplete) void reader.cancel().catch(() => {})
-      reader.releaseLock()
+      request.signal?.removeEventListener('abort', release)
+      release()
     }
 
     // A clean HTTP EOF is not necessarily a completed model response. Without
@@ -732,16 +796,17 @@ export class MadaoClient {
     if (request.signal?.aborted) {
       throw Object.assign(new Error('已取消'), { name: 'AbortError' })
     }
-    if (!sawFinish) {
+    if (!completion.finished) {
       throw new GatewayError('码道对话流意外结束，未收到完成信号', {
         code: 'REQUEST_FAILED',
         retryable: true,
       })
     }
+    completion.result()
   }
 }
 
-function invalidResponse(message) {
+function invalidResponse(message: string) {
   return new GatewayError(message, { status: 502, code: 'INVALID_RESPONSE', retryable: false })
 }
 
@@ -751,35 +816,46 @@ function invalidResponse(message) {
  * Standard SSE joins data lines with newlines. Older gateway frames also
  * combine independent JSON payloads in one block; retain that fallback.
  */
-function parseFrames(plaintext) {
+function* parseFrames(plaintext: string): Generator<ParsedEvent, void> {
   const trimmed = plaintext.trim()
-  if (trimmed === '') return []
+  if (trimmed === '') return
   const fields = trimmed.split(/\r\n|[\r\n]/)
   const lines = fields.filter((line) => line.startsWith('data:'))
-  if (lines.length === 0) {
-    if (fields.every(line => /^(?::|event:|id:|retry:)/.test(line))) return []
-    // Not SSE-framed: a bare JSON object or the [DONE] sentinel.
-    const event = parseStreamEvent(trimmed)
-    return Object.keys(event).length > 0 ? [event] : []
+  // The last event field wins, including an explicit reset to an empty name.
+  let eventType = ''
+  for (const line of fields) {
+    if (line.startsWith('event:')) eventType = line.slice(6).trim()
   }
   const payloads = lines.map((line) => line.slice(5).replace(/^ /, ''))
-  const eventType = fields.findLast(line => line.startsWith('event:'))?.slice(6).trim()
-  if (eventType === 'error') return [parseStreamEvent(payloads.join('\n'), eventType)]
-  if (payloads.length === 1) return [parseStreamEvent(payloads[0])]
-  const joined = payloads.join('\n')
-  try {
-    if (joined !== '[DONE]') JSON.parse(joined)
-    return [parseStreamEvent(joined)]
-  } catch {
-    return payloads.map(payload => parseStreamEvent(payload))
+  if (eventType === 'error') {
+    yield parseStreamEvent(payloads.join('\n'), eventType)
+    return
   }
+  if (lines.length === 0) {
+    if (fields.every(line => /^(?::|event:|id:|retry:)/.test(line))) return
+    // Not SSE-framed: a bare JSON object or the [DONE] sentinel.
+    const event = parseStreamEvent(trimmed)
+    if (Object.keys(event).length > 0) yield event
+    return
+  }
+  const joined = payloads.join('\n')
+  if (payloads.length > 1 && joined.trim() !== '[DONE]') {
+    try { JSON.parse(joined) }
+    catch {
+      // Emit each legacy payload before inspecting the next one, so a
+      // malformed suffix cannot erase already received assistant content.
+      for (const payload of payloads) yield parseStreamEvent(payload)
+      return
+    }
+  }
+  yield parseStreamEvent(joined)
 }
 
 /**
  * Try to open a sealed error body, falling back to the raw text.
  * @returns {string} readable failure text.
  */
-function openSealedBody(text, key, keyId) {
+function openSealedBody(text: string, key: Buffer, keyId: string) {
   const trimmed = (text ?? '').trim()
   if (trimmed === '') return '(空响应体)'
   try {
@@ -790,26 +866,30 @@ function openSealedBody(text, key, keyId) {
 }
 
 /** Classify the complete HTTP body before truncating its displayed message. */
-function httpFailure(status, text, retryable) {
+function httpFailure(status: number, text: string, retryable: boolean) {
   const failure = readProviderFailure(text)
   return new GatewayError(`码道网关返回 HTTP ${status}${providerFailureSummary(failure)}`, {
     status,
     code: providerFailureCode(failure),
     providerCode: failure.code,
     providerType: failure.type,
+    scope: failure.scope,
     retryable,
   })
 }
 
 /** HTTP errors and in-band SSE errors share the same Host-facing classifier. */
-function streamFailure(event) {
-  const failure = { message: event.error, code: event.errorCode, type: event.errorType }
+function streamFailure(event: ParsedEvent, message: string) {
+  const failure = { message, code: event.errorCode, type: event.errorType }
+  const status = event.errorStatus
   const providerCode = providerFailureCode(failure)
-  const transient = providerCode === CONTEXT_WINDOW_EXCEEDED_CODE ? undefined : providerRetryCode(failure)
+  const transient = status !== undefined || providerCode === CONTEXT_WINDOW_EXCEEDED_CODE ? undefined : providerRetryCode(failure)
   return new GatewayError(`码道上游返回错误${providerFailureSummary(failure)}`, {
+    status,
     code: transient ?? providerCode ?? failure.message,
     providerCode: failure.code,
     providerType: failure.type,
-    retryable: transient !== undefined,
+    scope: event.errorScope,
+    retryable: status === undefined ? transient !== undefined : status === 429 || status >= 500,
   })
 }

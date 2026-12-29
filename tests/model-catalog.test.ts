@@ -53,6 +53,8 @@ test('thinking business failures preserve cached capabilities across error envel
   for (const reply of [
     { status: 'ERROR', variants: {} },
     { status: 'FAIL', variants: {} },
+    { error_code: 'MODEL_UNAVAILABLE', variants: {} },
+    { data: { error_code: 503, variants: {} } },
     { error: { message: 'temporary failure' }, variants: {} },
     { data: { code: 503, variants: {} } },
     { code: 0, data: { status: 'PARTIAL_SUCCESS', variants: {} } },
@@ -232,6 +234,22 @@ test('an explicitly disabled upstream roster remains an authoritative empty cata
   assert.equal(result.error, undefined)
 })
 
+test('a rejected HTTP 200 model list cannot withdraw the last usable catalog', async () => {
+  const catalog = new Catalog()
+  await catalog.refresh(client())
+  for (const failure of [{ error_code: 'TM.123', code: 0 }, { error_code: 503 }, { code: [0] }]) {
+    const result = await catalog.refresh({
+      ...client(),
+      async getJson(path: string) {
+        if (path === TENANT_SETTINGS_PATH) return { third_party_model_enabled: false }
+        return { data: { ...failure, builtinModels: [{ ...upstream, enable: false }] } }
+      },
+    })
+    assert.ok(result.error)
+    assert.deepEqual(catalog.visible().map(model => model.id), [upstream.model_id])
+  }
+})
+
 test('an authoritative empty catalog survives restart and offline refreshes', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'codearts-empty-catalog-'))
   const path = join(directory, 'catalog.json')
@@ -297,6 +315,10 @@ test('cached catalogs reject incomplete entries and normalize legacy output rese
     const incomplete: unknown[] = [
       { id: base.id },
       { ...base, name: '' },
+      { ...base, id: ' m1 ' },
+      { ...base, ratio: { value: '1x' } },
+      { ...base, description: ['not a string'] },
+      { ...base, allowOff: 'false' },
       { ...base, context: undefined },
       { ...base, context: '65536' },
       { ...base, id: FALLBACK_MODELS[0].id, context: 0 },

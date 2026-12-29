@@ -1,7 +1,7 @@
 /** Identity changes and disposal race real registered routes, never a live gateway. */
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeEach, test, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -88,7 +88,12 @@ function activate(config = {}, host = {}) {
   })
   const dispose = async () => { for (const fn of disposers.splice(0).reverse()) await fn() }
   cleanups.push(dispose)
-  return { request, dispose, events, adapter }
+  // A fresh editor starts with a GET. Conflict tests use request directly with an older GET.
+  const save = async (path: string, body: object) => {
+    const { scope, selectionRevision, catalogRevision } = (await request('/models')).body
+    return request(path, { scope, selectionRevision, catalogRevision, ...body })
+  }
+  return { request, save, dispose, events, adapter }
 }
 const cleanups: Array<() => Promise<void>> = []
 function select(value: string) { owner = value; process.env.CODEARTS_DOCK_AK = `FAKE_${value}_AK`; process.env.CODEARTS_DOCK_SK = 'FAKE_SK' }
@@ -147,9 +152,9 @@ test('migration waits for activation, keeps the legacy snapshot and stores only 
   await vi.waitFor(() => assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides }]))
   assert.equal(app.service.update.mock.calls.length, 1)
   assert.doesNotMatch(JSON.stringify(app.rows()), /FAKE|gateway|composerChip|accountId/)
-  const saved = await app.request('/models/select', { scope, enabledIds: ['model-B'], overrides: {} })
+  const saved = await app.save('/models/select', { scope, enabledIds: ['model-B'], overrides: {} })
   assert.equal(saved.status, 200)
-  assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-B'], modelOverrides: {} }])
+  assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-B'], modelOverrides: {}, selectionToken: app.rows()[0].selectionToken }])
   assert.deepEqual(readPreferences(), original)
   await app.dispose()
   const next = profile(app.rows())
@@ -159,8 +164,8 @@ test('migration waits for activation, keeps the legacy snapshot and stores only 
   await next.dispose()
   const reset = profile([])
   await reset.request('/refresh')
-  assert.equal((await reset.request('/models')).body.enabledIds, null, 'an explicit reset must not reimport legacy choices')
-  assert.equal(reset.service.update.mock.calls.length, 0)
+  assert.deepEqual((await reset.request('/models')).body.enabledIds, roster, 'an explicit reset must not reimport legacy choices')
+  assert.equal(reset.service.update.mock.calls.length, 1)
 })
 
 test('profile selections follow the active scope, external edits and resets without a write loop', async () => {
@@ -168,17 +173,17 @@ test('profile selections follow the active scope, external edits and resets with
   const app = profile()
   await app.request('/refresh')
   const { scope: a } = (await app.request('/models')).body
-  assert.equal(app.service.update.mock.calls.length, 0, 'untouched defaults need no profile edit')
+  assert.equal(app.service.update.mock.calls.length, 1, 'first discovery stores the exact IDs')
   const before = app.events.length
-  assert.equal((await app.request('/models/select', { scope: a, enabledIds: ['model-A'] })).status, 200)
+  assert.equal((await app.save('/models/select', { scope: a, enabledIds: ['model-A'] })).status, 200)
   assert.equal(app.events.length, before + 1)
   select('B')
   await app.request('/refresh')
   const { scope: b, enabledIds } = (await app.request('/models')).body
   assert.notEqual(a, b)
-  assert.equal(enabledIds, null)
+  assert.deepEqual(enabledIds, roster)
   const patch = { scope: b, enabledModelIds: ['model-B'], composerChip: false }
-  assert.equal((await app.request('/preferences/save', patch)).status, 200)
+  assert.equal((await app.save('/preferences/save', patch)).status, 200)
   assert.deepEqual(readPreferences(), { composerChip: false })
   assert.deepEqual(app.rows().map(row => [row.scope, row.enabledModelIds]), [[a, ['model-A']], [b, ['model-B']]])
   select('A')
@@ -187,8 +192,8 @@ test('profile selections follow the active scope, external edits and resets with
   app.replace([{ scope: a, enabledModelIds: ['model-B'], modelOverrides: {} }])
   await vi.waitFor(async () => assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-B']))
   app.replace([])
-  await vi.waitFor(async () => assert.equal((await app.request('/models')).body.enabledIds, null))
-  assert.equal(app.service.update.mock.calls.length, 2)
+  await vi.waitFor(async () => assert.deepEqual((await app.request('/models')).body.enabledIds, roster))
+  await vi.waitFor(() => assert.equal(app.service.update.mock.calls.length, 5))
 })
 
 test('profile conflicts and failed writes do not fall back to another store or change the picker', async () => {
@@ -199,10 +204,10 @@ test('profile conflicts and failed writes do not fall back to another store or c
   const events = app.events.length
   for (const [code, status] of [['SETTINGS_CONFLICT', 409], ['EACCES', 500]]) {
     app.service.update.mockRejectedValueOnce(Object.assign(new Error('PRIVATE_PATH'), { code }))
-    const response = await app.request('/models/select', { scope, enabledIds: ['model-A'] })
+    const response = await app.save('/models/select', { scope, enabledIds: ['model-A'] })
     assert.equal(response.status, status)
     assert.doesNotMatch(response.body.error, /PRIVATE_PATH/)
-    assert.equal((await app.request('/models')).body.enabledIds, null)
+    assert.deepEqual((await app.request('/models')).body.enabledIds, roster)
     assert.deepEqual(readPreferences(), before)
     assert.equal(app.events.length, events)
   }
@@ -214,11 +219,11 @@ test('a mixed save reflects the committed model choices when local preferences f
   const { scope } = (await app.request('/models')).body
   const events = app.events.length
   preferenceGate = async () => { throw new Error('PRIVATE_PATH') }
-  const response = await app.request('/preferences/save', { scope, enabledModelIds: ['model-A'], composerChip: false })
+  const response = await app.save('/preferences/save', { scope, enabledModelIds: ['model-A'], composerChip: false })
   assert.equal(response.status, 500)
   assert.match(response.body.error, /模型配置已保存，其他偏好未能写入本机/)
   assert.doesNotMatch(response.body.error, /PRIVATE_PATH/)
-  assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }])
+  assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {}, selectionToken: app.rows()[0].selectionToken }])
   const { preferences } = (await app.request('/preferences')).body
   assert.deepEqual(preferences.enabledModelIds, ['model-A'])
   assert.equal(preferences.composerChip, true)
@@ -228,56 +233,104 @@ test('a mixed save reflects the committed model choices when local preferences f
 
 test('new models stay unselected through a temporary profile write failure and retry', async () => {
   const app = profile()
+  app.service.update.mockRejectedValueOnce(new Error('read-only profile'))
   await app.request('/refresh')
   const { scope } = (await app.request('/models')).body
-  app.service.update.mockRejectedValueOnce(new Error('read-only profile'))
+  assert.deepEqual(app.rows(), [])
   roster.push('model-new')
   await app.request('/refresh')
   assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
-  assert.deepEqual(app.rows(), [])
-  await app.request('/refresh')
   await vi.waitFor(() => assert.deepEqual(app.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }]))
   assert.equal(app.service.update.mock.calls.length, 2)
 })
 
-test('a slow automatic write never publishes new IDs and an external selection takes priority', async () => {
-  const app = profile()
+test.each([true, false])('a failed local selection freeze retries the original list before advancing the cache (more additions: %s)', async moreAdditions => {
+  const app = activate()
+  let writes = 0
+  preferenceGate = async () => { if (++writes === 2) throw new Error('temporary local write failure') }
+  assert.equal((await app.request('/refresh')).body.ok, false)
+  roster.push('new-model')
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+  preferenceGate = undefined
+  if (moreAdditions) roster.push('another-new-model')
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  assert.deepEqual(readPreferences().enabledModelIds, ['model-A'])
+  await app.dispose()
+  const restarted = activate()
+  await restarted.request('/refresh')
+  assert.deepEqual((await restarted.request('/models')).body.enabledIds, ['model-A'])
+})
+
+test('explicitly enabling all current models supersedes a failed local freeze during retry', async () => {
+  const app = activate()
+  let writes = 0
+  preferenceGate = async () => { if (++writes === 2) throw new Error('temporary local write failure') }
+  assert.equal((await app.request('/refresh')).body.ok, false)
+  roster.push('new-model')
+  preferenceGate = undefined
   await app.request('/refresh')
-  const { scope } = (await app.request('/models')).body
+  const waiting = gate()
+  modelGate = waiting.wait
+  const refreshing = app.request('/refresh')
+  await waiting.entered
+  try {
+    assert.equal((await app.save('/models/select', { enabledIds: null })).status, 200)
+  } finally {
+    waiting.release()
+  }
+  await refreshing
+  assert.deepEqual((await app.request('/models')).body.enabledIds, roster)
+  assert.deepEqual(readPreferences().enabledModelIds, roster)
+})
+
+test('a local preference edit during a slow write is retained and reported as a conflict', async () => {
+  const app = activate()
+  await app.request('/refresh')
+  const original = readPreferences()
+  const external = { ...original, refreshIntervalMs: 84000 }
+  preferenceGate = async () => {
+    writeFileSync(join(scratch, 'dsh-codearts-dock', 'preferences.json'), JSON.stringify(external))
+  }
+  const result = await app.request('/preferences/save', { composerChip: false })
+  assert.equal(result.status, 409)
+  assert.deepEqual(readPreferences(), external)
+  assert.equal((await app.request('/preferences')).body.preferences.composerChip, true)
+  preferenceGate = undefined
+  assert.equal((await app.request('/preferences/save', { composerChip: false })).status, 200)
+  assert.equal(readPreferences().refreshIntervalMs, 84000)
+})
+
+test('a slow first snapshot never overrides an external host selection', async () => {
+  const app = profile()
   const writing = gate()
   app.service.update.mockImplementationOnce(async () => {
     await writing.wait()
     throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
   })
-  roster.push('model-new')
   const refreshing = app.request('/refresh')
   try {
     await writing.entered
-    assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
+    const { scope, enabledIds } = (await app.request('/models')).body
+    assert.deepEqual(enabledIds, ['model-A'])
     app.replace([{ scope, enabledModelIds: ['model-new'], modelOverrides: {} }])
-  } finally {
-    writing.release()
-  }
+  } finally { writing.release() }
   await refreshing
+  roster.push('model-new')
   await app.request('/refresh')
   assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-new'])
   assert.equal(app.service.update.mock.calls.length, 1)
 })
 
-test('a revision conflict keeps the previous catalog baseline across a restart', async () => {
+test('an older matching v2 cache seeds a fresh profile even when the roster has grown', async () => {
   const app = profile()
   await app.request('/refresh')
   const { scope } = (await app.request('/models')).body
-  app.service.update.mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' }))
-  roster.push('model-new')
-  await app.request('/refresh')
-  assert.deepEqual((await app.request('/models')).body.enabledIds, ['model-A'])
-  assert.deepEqual(app.rows(), [])
   await app.dispose()
+  roster.push('model-new')
   const next = profile()
   await next.request('/refresh')
   assert.deepEqual((await next.request('/models')).body.enabledIds, ['model-A'])
-  await vi.waitFor(() => assert.deepEqual(next.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }]))
+  assert.deepEqual(next.rows(), [{ scope, enabledModelIds: ['model-A'], modelOverrides: {} }])
 })
 
 test('a profile cannot bind choices to an unidentified account', async () => {
@@ -287,7 +340,7 @@ test('a profile cannot bind choices to an unidentified account', async () => {
   const { scope, selectionNeedsAccount } = (await app.request('/models')).body
   assert.equal(scope, null)
   assert.equal(selectionNeedsAccount, true)
-  assert.equal((await app.request('/models/select', { scope, enabledIds: null })).status, 409)
+  assert.equal((await app.save('/models/select', { scope, enabledIds: null })).status, 409)
   assert.equal(app.service.update.mock.calls.length, 0)
 })
 
@@ -307,13 +360,13 @@ test('switching A to B starts B discovery and prevents late A from freezing or p
   assert.notEqual(current.scope, previousScope)
   assert.ok(queried.includes('FAKE_B_AK'))
   assert.equal(app.events.length, before, 'the old response cannot notify')
-  assert.equal(readPreferences().enabledModelIds ?? null, null)
+  assert.deepEqual(readPreferences().enabledModelIds, ['model-B'])
   const persisted = JSON.parse(readFileSync(join(scratch, 'dsh-codearts-dock', 'catalog.json'), 'utf8'))
   assert.equal(persisted.scope, current.scope)
   assert.deepEqual(persisted.models.map(model => model.id), ['model-B'])
-  const staleSave = await app.request('/models/select', { scope: previousScope, enabledIds: ['model-A'] })
+  const staleSave = await app.save('/models/select', { scope: previousScope, enabledIds: ['model-A'] })
   assert.equal(staleSave.status, 409)
-  assert.equal((await app.request('/preferences/save', { scope: previousScope, enabledModelIds: ['model-A'] })).status, 409)
+  assert.equal((await app.save('/preferences/save', { scope: previousScope, enabledModelIds: ['model-A'] })).status, 409)
   assert.equal((await app.request('/preferences/save', { enabledModelIds: ['model-A'] })).status, 409)
 })
 
@@ -327,7 +380,7 @@ test('an old roster is detached before new credentials resolve, including failed
   assert.equal(during.source, 'fallback')
   assert.ok(!during.models.some(model => model.id === 'model-A'))
   const before = readPreferences()
-  assert.equal((await app.request('/preferences/save', { scope: null, enabledModelIds: ['model-B'] })).status, 409)
+  assert.equal((await app.save('/preferences/save', { scope: null, enabledModelIds: ['model-B'] })).status, 409)
   assert.deepEqual(readPreferences(), before)
   credentialFailure = true
   pending.release(); await refreshing
@@ -344,7 +397,7 @@ test.each(selectionRoutes)('$path needs at least one compatible model in the cur
   const app = activate()
   await app.request('/refresh')
   const { scope } = (await app.request('/models')).body
-  const save = ids => app.request(path, { scope, [field]: ids })
+  const save = ids => app.save(path, { scope, [field]: ids })
   const before = readPreferences()
   const events = app.events.length
   for (const ids of [['removed'], ['small-model'], ['removed', 'small-model']]) {
@@ -360,7 +413,7 @@ test.each(selectionRoutes)('$path needs at least one compatible model in the cur
   roster = ['small-model']
   await app.request('/refresh')
   assert.equal((await save(null)).status, 400)
-  assert.equal((await app.request('/preferences/save', { scope, modelOverrides: {} })).status, 200)
+  assert.equal((await app.save('/preferences/save', { scope, modelOverrides: {} })).status, 200)
   assert.equal((await app.request('/preferences/save', { composerChip: false })).status, 200)
   assert.deepEqual(readPreferences().enabledModelIds, ['removed', 'model-A'])
 })
@@ -378,7 +431,7 @@ test.each(selectionRoutes)('$path rechecks availability before committing a same
   await refreshed.entered
   const written = gate()
   preferenceGate = written.wait
-  const save = app.request(path, { scope, [field]: ['model-A'] })
+  const save = app.save(path, { scope, [field]: ['model-A'] })
   try {
     await written.entered
     refreshed.release()
@@ -389,7 +442,7 @@ test.each(selectionRoutes)('$path rechecks availability before committing a same
   }
   assert.equal((await save).status, 409)
   assert.deepEqual(readPreferences(), before)
-  assert.equal((await app.request('/models')).body.enabledIds, null)
+  assert.deepEqual((await app.request('/models')).body.enabledIds, roster)
 })
 
 test('a full roster replacement still freezes the old IDs until the user opts in', async () => {
@@ -401,6 +454,39 @@ test('a full roster replacement still freezes the old IDs until the user opts in
   assert.deepEqual((await app.request('/models')).body.enabledIds, [])
 })
 
+test.each(selectionRoutes)('$path rejects a context that no longer fits when its save commits', async ({ path }) => {
+  enterpriseId = 'custom'
+  const app = activate()
+  await app.request('/refresh')
+  const { scope } = (await app.request('/models')).body
+  const before = readPreferences()
+  // The same route is now built in and publishes a smaller window.
+  roster = ['model-A', 'custom']
+  const refreshing = gate()
+  modelGate = refreshing.wait
+  const refresh = app.request('/refresh')
+  await refreshing.entered
+  const written = gate()
+  preferenceGate = written.wait
+  const overrides = { custom: { context: 262144 } }
+  const save = app.save(path, path === '/models/select'
+    ? { scope, enabledIds: ['model-A'], overrides }
+    : { scope, modelOverrides: overrides })
+  try {
+    await written.entered
+    refreshing.release()
+    assert.equal((await refresh).body.ok, true)
+  } finally {
+    refreshing.release()
+    written.release()
+  }
+  assert.equal((await save).status, 409)
+  assert.deepEqual(readPreferences(), before)
+  const custom = (await app.request('/models')).body.models.find(model => model.id === 'custom')
+  assert.equal(custom.context, 131072)
+  assert.equal(custom.overrides, null)
+})
+
 test('partial model saves preserve the other choice, including after switching accounts', async () => {
   const app = activate()
   roster = ['model-A', 'model-2']
@@ -408,7 +494,7 @@ test('partial model saves preserve the other choice, including after switching a
   const scope = (await app.request('/models')).body.scope
   const modelOverrides = { 'model-A': { images: true } }
   const patch = async (fields: object) => {
-    const result = await app.request('/preferences/save', { scope, ...fields })
+    const result = await app.save('/preferences/save', { scope, ...fields })
     assert.equal(result.status, 200)
     return result.body.preferences
   }
@@ -418,12 +504,14 @@ test('partial model saves preserve the other choice, including after switching a
   await patch({ enabledModelIds: ['model-A'] })
   select('B'); roster = ['model-B']; await app.request('/refresh')
   const otherScope = (await app.request('/models')).body.scope
-  await app.request('/preferences/save', { scope: otherScope, enabledModelIds: ['model-B'], modelOverrides: {} })
+  await app.save('/preferences/save', { scope: otherScope, enabledModelIds: ['model-B'], modelOverrides: {} })
   select('A'); roster = ['model-A', 'model-2']; await app.request('/refresh')
   const restored = (await app.request('/models')).body
   assert.deepEqual(restored.enabledIds, ['model-A'])
   assert.deepEqual(restored.models[0].overrides, modelOverrides['model-A'])
-  assert.deepEqual(readPreferences().modelSelectionScopes[scope], { enabledModelIds: ['model-A'], modelOverrides })
+  const { selectionToken, ...stored } = readPreferences().modelSelectionScopes[scope]
+  assert.equal(typeof selectionToken, 'string')
+  assert.deepEqual(stored, { enabledModelIds: ['model-A'], modelOverrides })
   assert.deepEqual(readPreferences().enabledModelIds, ['model-A'])
   assert.deepEqual(readPreferences().modelOverrides, modelOverrides)
 })
@@ -441,8 +529,8 @@ test.each(['selected', 'overridden', 'unconfigured'])('returning to A with an in
   assert.ok(first.models.some(model => model.id === enterprise))
   const enabledIds = mode === 'selected' ? [enterprise, builtin] : [builtin]
   const overrides = mode === 'overridden' ? { [enterprise]: { context: 131072 } } : {}
-  assert.equal((await app.request('/models/select', { scope, enabledIds, overrides })).status, 200)
-  const stored = { enabledModelIds: enabledIds, modelOverrides: overrides }
+  assert.equal((await app.save('/models/select', { scope, enabledIds, overrides })).status, 200)
+  const stored = { enabledModelIds: enabledIds, modelOverrides: overrides, selectionToken: readPreferences().modelSelectionScopes[scope].selectionToken }
   assert.deepEqual(readPreferences().modelSelectionScopes[scope], stored)
 
   // B replaces the one on-disk catalog, so A has only the fallback while its request runs.
@@ -453,9 +541,9 @@ test.each(['selected', 'overridden', 'unconfigured'])('returning to A with an in
   const refresh = app.request('/refresh')
   await pending.entered
   const assertProtected = async () => {
-    assert.equal((await app.request('/models/select', { scope, enabledIds: [builtin], overrides: {} })).status, 409)
-    assert.equal((await app.request('/preferences/save', { scope, enabledModelIds: [builtin] })).status, 409)
-    assert.equal((await app.request('/preferences/save', { scope, modelOverrides: {} })).status, 409)
+    assert.equal((await app.save('/models/select', { scope, enabledIds: [builtin], overrides: {} })).status, 409)
+    assert.equal((await app.save('/preferences/save', { scope, enabledModelIds: [builtin] })).status, 409)
+    assert.equal((await app.save('/preferences/save', { scope, modelOverrides: {} })).status, 409)
     assert.deepEqual(readPreferences().modelSelectionScopes[scope], stored)
   }
   const hidden = mode !== 'unconfigured'
@@ -481,8 +569,8 @@ test.each(['selected', 'overridden', 'unconfigured'])('returning to A with an in
   assert.equal(offline.selectionIncomplete, hidden)
   if (hidden) await assertProtected()
   else {
-    assert.equal((await app.request('/models/select', { scope, enabledIds: null })).status, 200)
-    assert.equal((await app.request('/preferences/save', { scope, enabledModelIds: [builtin] })).status, 200)
+    assert.equal((await app.save('/models/select', { scope, enabledIds: null })).status, 200)
+    assert.equal((await app.save('/preferences/save', { scope, enabledModelIds: [builtin] })).status, 200)
   }
 
   fail = false
@@ -493,7 +581,7 @@ test.each(['selected', 'overridden', 'unconfigured'])('returning to A with an in
   const model = restored.models.find(row => row.id === enterprise)
   assert.equal(model.enabled, mode === 'selected')
   assert.deepEqual(model.overrides, overrides[enterprise] ?? null)
-  assert.equal((await app.request('/models/select', { scope, enabledIds, overrides })).status, 200)
+  assert.equal((await app.save('/models/select', { scope, enabledIds, overrides })).status, 200)
 })
 
 test('an offline first start preserves unscoped legacy overrides until discovery succeeds', async () => {
@@ -506,7 +594,7 @@ test('an offline first start preserves unscoped legacy overrides until discovery
   const models = (await app.request('/models')).body
   assert.equal(models.scope, null)
   assert.equal(models.selectionIncomplete, true)
-  assert.equal((await app.request('/models/select', { enabledIds: null, overrides: {} })).status, 409)
+  assert.equal((await app.save('/models/select', { enabledIds: null, overrides: {} })).status, 409)
   assert.equal((await app.request('/preferences/save', { modelOverrides: {} })).status, 409)
   assert.deepEqual(readPreferences().modelOverrides, modelOverrides)
   credentialFailure = false
@@ -563,7 +651,7 @@ test('unloading a pending refresh leaves disk and events unchanged even if trans
 
 test('restart with a different identity and failed refresh cannot load A cache or selection', async () => {
   const a = activate(); await a.request('/refresh')
-  await a.request('/models/select', { enabledIds: ['model-A'] })
+  await a.save('/models/select', { enabledIds: ['model-A'] })
   await a.dispose()
   select('B'); fail = true
   const b = activate(); await b.request('/refresh')
@@ -577,7 +665,7 @@ test('a selection saved while the same-scope catalog refreshes wins over automat
   const app = activate(); await app.request('/refresh')
   const pending = gate(); modelGate = pending.wait; roster = ['model-A', 'model-new']
   const refresh = app.request('/refresh'); await pending.entered
-  await app.request('/models/select', { enabledIds: ['model-A'] })
+  await app.save('/models/select', { enabledIds: ['model-A'] })
   pending.release(); await refresh
   assert.deepEqual((await app.request('/models')).body.models.map(model => [model.id, model.enabled]), [['model-A', true], ['model-new', false]])
 })
@@ -621,7 +709,7 @@ test('a detached catalog cannot test or save a selection under the previous scop
   select('B'); roster = ['model-B']
   const next = app.request('/refresh'); await pending.entered
   try {
-    assert.equal((await app.request('/models/select', { scope: null, enabledIds: ['model-A'] })).status, 409)
+    assert.equal((await app.save('/models/select', { scope: null, enabledIds: ['model-A'] })).status, 409)
     assert.equal((await app.request('/models/test', { scope: null, modelId: 'model-A' })).status, 409)
     assert.deepEqual(readPreferences(), before)
   } finally { pending.release(); await next }
@@ -691,6 +779,7 @@ test('a chat interrupted after the account changes during HMR reports to the new
   await first.request('/refresh')
   const heartbeat = vi.spyOn(MadaoClient.prototype, 'heartbeat').mockResolvedValue(true)
   const stream = vi.spyOn(MadaoClient.prototype, 'streamChat').mockImplementation(async function* (request) {
+    assert.ok(request.onDispatch)
     request.onDispatch()
     yield { text: 'PRIVATE_OUTPUT' }
     throw Object.assign(new Error('PRIVATE_UPSTREAM'), { code: 'ECONNRESET' })
@@ -739,7 +828,7 @@ test('host schema defaults keep every model enabled and a blank gateway uses the
   const app = activate(Config({ gateway: '  ', registerProvider: false }))
   assert.equal((await app.request('/refresh')).body.ok, true)
   const current = (await app.request('/models')).body
-  assert.equal(current.enabledIds, null)
+  assert.deepEqual(current.enabledIds, roster)
   assert.ok(current.models.every(model => model.enabled))
   assert.equal((await app.request('/status')).body.settings.gateway, null)
 })
@@ -754,21 +843,30 @@ test('large enterprise selections survive discovery, automatic freezing and both
   const current = (await app.request('/models')).body
   assert.deepEqual(current.enabledIds, prior)
   const scope = current.scope
-  assert.equal((await app.request('/models/select', { scope, enabledIds: prior.slice(1) })).status, 200)
-  assert.equal((await app.request('/preferences/save', { scope, enabledModelIds: prior })).status, 200)
+  assert.equal((await app.save('/models/select', { scope, enabledIds: prior.slice(1) })).status, 200)
+  assert.equal((await app.save('/preferences/save', { scope, enabledModelIds: prior })).status, 200)
   assert.deepEqual(readPreferences().enabledModelIds, prior)
 })
 
 test('a full UTF-8 selection fits when long model IDs occur in both settings fields', async () => {
   const app = activate(); await app.request('/refresh')
-  const enabledIds = Array.from({ length: 10500 }, (_, i) => String(i).padStart(200, '模'))
+  const enabledIds = Array.from({ length: 10500 }, (_, i) => String(i).padStart(240, '模'))
   enabledIds[0] = 'model-A'
   const overrides = Object.fromEntries(enabledIds.map(id => [id, { images: true, allowOff: false, defaultStrength: 'high', context: 131072 }]))
-  const result = await app.request('/models/select', { enabledIds, overrides })
+  const result = await app.save('/models/select', { enabledIds, overrides })
   assert.equal(result.status, 200)
   const saved = readPreferences()
   assert.equal(saved.enabledModelIds.length, enabledIds.length)
   assert.equal(saved.modelOverrides[enabledIds.at(-1)!].defaultStrength, 'high')
+  for (const patch of [{ dailyCheckinEnabled: false }, { accountAutoSwitchEnabled: false, accountPoolIds: [] }]) {
+    const response = await app.request('/preferences/save', patch)
+    assert.equal(response.status, 200)
+    assert.ok(Buffer.byteLength(JSON.stringify(response.body)) < 64 * 1024)
+    for (const [key, value] of Object.entries(patch)) assert.deepEqual(response.body.preferences[key], value)
+    assert.equal('enabledModelIds' in response.body.preferences, false)
+    assert.equal('modelOverrides' in response.body.preferences, false)
+  }
+  assert.equal(readPreferences().enabledModelIds.length, enabledIds.length)
 })
 
 test('a removed account is absent from a batch even when its own inspection finished first', async () => {
@@ -798,4 +896,223 @@ test('a removed account does not return a successful check containing a null row
   assert.equal(response.body.ok, false)
   assert.equal(response.body.stale, true)
   assert.match(response.body.error, /移除/)
+})
+
+function isProfile(app: ReturnType<typeof activate>): app is ReturnType<typeof profile> {
+  return 'service' in app
+}
+
+for (const managed of [false, true]) {
+  const start = () => managed ? profile() : activate()
+  test(`a full withdrawn roster can be cleared on a confirmed save only (profile=${managed})`, async () => {
+    roster = Array.from({ length: 10500 }, (_, i) => 'retired-' + i)
+    const app = start()
+    await app.request('/refresh')
+    const old = roster
+    assert.equal((await app.save('/models/select', {
+      enabledIds: old, overrides: { [old[0]]: { context: 131072 } },
+    })).status, 200)
+    roster = ['replacement']
+    await app.request('/refresh')
+    const { scope, selectionRevision, catalogRevision, withdrawn, enabledIds } = (await app.request('/models')).body
+    assert.deepEqual(enabledIds, [])
+    assert.deepEqual(withdrawn, { total: 10500, enabled: 10500, overrides: 1, limit: 10500 })
+    const patch = { scope, selectionRevision, catalogRevision, enabledIds: roster, overrides: {} }
+    assert.equal((await app.request('/models/select', patch)).status, 400)
+    assert.equal((await app.request('/models/select', { ...patch, discardWithdrawn: true, catalogRevision: undefined })).status, 409)
+    roster = ['replacement', old[0]]
+    await app.request('/refresh')
+    assert.equal((await app.request('/models/select', { ...patch, discardWithdrawn: true })).status, 409)
+    const returned = (await app.request('/models')).body
+    assert.deepEqual(returned.enabledIds, [old[0]])
+    assert.equal(returned.models.find(model => model.id === old[0]).overrides.context, 131072)
+    roster = ['replacement']
+    await app.request('/refresh')
+    assert.equal((await app.request('/models/select', { ...patch, discardWithdrawn: true })).status, 200)
+    const current = (await app.request('/models')).body
+    assert.deepEqual(current.enabledIds, roster)
+    assert.equal(current.withdrawn, undefined)
+    const stored = isProfile(app) ? app.rows()[0] : readPreferences().modelSelectionScopes[scope]
+    assert.deepEqual(stored.enabledModelIds, roster)
+    assert.deepEqual(stored.modelOverrides, {})
+  })
+
+  test.each(selectionRoutes)(`$path requires the opening revision across both routes (profile=${managed})`, async ({ path, field }) => {
+    roster = ['one', 'two', 'three']
+    const app = start()
+    await app.request('/refresh')
+    const { scope, selectionRevision, catalogRevision } = (await app.request('/models')).body
+    const second = (await app.request('/preferences')).body
+    assert.equal(typeof selectionRevision, 'string')
+    assert.equal(second.selectionRevision, selectionRevision)
+    assert.equal(second.catalogRevision, catalogRevision)
+    await app.request('/refresh')
+    assert.equal((await app.request('/models')).body.catalogRevision, catalogRevision)
+    const first = await app.request(path, { scope, selectionRevision, [field]: ['one', 'three'],
+      [path === '/models/select' ? 'overrides' : 'modelOverrides']: { one: { images: true } } })
+    assert.equal(first.status, 200)
+    assert.notEqual(first.body.selectionRevision, selectionRevision)
+    for (const { path, field } of selectionRoutes) {
+      for (const stale of [{}, { selectionRevision: second.selectionRevision }]) {
+        const rejected = await app.request(path, { scope, ...stale, [field]: ['one', 'two'], modelOverrides: {}, overrides: {}, composerChip: false })
+        assert.equal(rejected.status, 409)
+        assert.equal(rejected.body.selectionRevision, first.body.selectionRevision)
+        assert.equal(rejected.body.scope, scope)
+      }
+    }
+    const after = (await app.request('/models')).body
+    assert.deepEqual(after.enabledIds, ['one', 'three'])
+    assert.deepEqual(after.models[0].overrides, { images: true })
+    assert.equal((await app.request('/preferences')).body.preferences.composerChip, true)
+    // ABA is still an expired edit after explicitly restoring the original values.
+    const restore = await app.request('/models/select', { scope, selectionRevision: after.selectionRevision, enabledIds: null })
+    assert.equal(restore.status, 200)
+    assert.notEqual(restore.body.selectionRevision, selectionRevision)
+    assert.equal((await app.request(path, { scope, selectionRevision, [field]: ['two'] })).status, 409)
+  })
+
+  test(`first discovery and explicit all survive A-B-A, cache loss and restart (profile=${managed})`, async () => {
+    const first = managed ? profile() : activate()
+    await first.request('/refresh')
+    const snapshot = (await first.request('/models')).body
+    assert.deepEqual(snapshot.enabledIds, ['model-A'])
+    select('B'); roster = ['model-B']; await first.request('/refresh')
+    select('A'); roster = ['model-A', 'added']; await first.request('/refresh')
+    const again = (await first.request('/models')).body
+    assert.deepEqual(again.enabledIds, ['model-A'])
+    assert.equal(again.selectionRevision, snapshot.selectionRevision)
+    assert.notEqual(again.catalogRevision, snapshot.catalogRevision)
+    assert.equal((await first.request('/models/select', { scope: again.scope, enabledIds: null,
+      selectionRevision: snapshot.selectionRevision, catalogRevision: snapshot.catalogRevision })).status, 409)
+    assert.equal((await first.save('/models/select', { enabledIds: null })).status, 200)
+    await first.dispose()
+    rmSync(join(scratch, 'dsh-codearts-dock', 'catalog.json'), { force: true })
+    roster.push('newer')
+    const next = isProfile(first) ? profile(first.rows()) : activate()
+    await next.request('/refresh')
+    assert.deepEqual((await next.request('/models')).body.enabledIds, ['model-A', 'added'])
+  })
+
+  test(`an authoritative empty first discovery does not opt in later additions (profile=${managed})`, async () => {
+    roster = []
+    const first = start()
+    assert.equal((await first.request('/refresh')).body.ok, true)
+    const { scope, enabledIds } = (await first.request('/models')).body
+    assert.deepEqual(enabledIds, [])
+    const row = isProfile(first) ? first.rows()[0] : readPreferences().modelSelectionScopes[scope]
+    assert.equal(row.confirmedEmpty, true)
+    await first.dispose()
+    rmSync(join(scratch, 'dsh-codearts-dock', 'catalog.json'), { force: true })
+    roster = ['new']
+    const next = isProfile(first) ? profile(first.rows()) : activate()
+    await next.request('/refresh')
+    assert.deepEqual((await next.request('/models')).body.enabledIds, [])
+    assert.equal((await next.save('/models/select', { enabledIds: [] })).status, 400)
+    assert.equal((await next.save('/models/select', { enabledIds: ['new'] })).status, 200)
+    assert.deepEqual((await next.request('/models')).body.enabledIds, ['new'])
+  })
+
+  test(`a temporarily withdrawn deployment keeps its choice and overrides (profile=${managed})`, async () => {
+    enterpriseId = 'deployment'
+    const app = start()
+    await app.request('/refresh')
+    assert.equal((await app.save('/models/select', { enabledIds: ['deployment'], overrides: { deployment: { context: 131072 } } })).status, 200)
+    enterpriseId = undefined
+    await app.request('/refresh')
+    assert.deepEqual((await app.request('/models')).body.enabledIds, [])
+    assert.equal((await app.save('/models/select', { enabledIds: ['model-A'], overrides: {} })).status, 200)
+    enterpriseId = 'deployment'
+    await app.request('/refresh')
+    const restored = (await app.request('/models')).body.models.find(model => model.id === enterpriseId)
+    assert.equal(restored.enabled, true)
+    assert.deepEqual(restored.overrides, { context: 131072 })
+  })
+}
+
+test.each([false, true])('legacy local [] snapshots the first complete roster without losing overrides (scoped=%s)', async scoped => {
+  const initial = activate()
+  await initial.request('/refresh')
+  const { scope } = (await initial.request('/models')).body
+  await initial.dispose()
+  const dir = join(scratch, 'dsh-codearts-dock')
+  const legacy = { enabledModelIds: [], modelOverrides: { 'model-A': { images: true } } }
+  writeFileSync(join(dir, 'preferences.json'), JSON.stringify({ composerChip: false, ...legacy,
+    ...(scoped ? { modelSelectionScope: scope, modelSelectionScopes: { [scope]: legacy } } : {}) }))
+  rmSync(join(dir, 'catalog.json'), { force: true })
+  const migrating = activate()
+  assert.equal((await migrating.request('/refresh')).body.ok, true)
+  assert.deepEqual(readPreferences().modelSelectionScopes[scope], { ...legacy, enabledModelIds: ['model-A'] })
+  assert.equal((await migrating.request('/preferences')).body.preferences.composerChip, false)
+  assert.equal((await migrating.save('/preferences/save', { enabledModelIds: [] })).status, 400)
+  await migrating.dispose()
+  rmSync(join(dir, 'catalog.json'), { force: true })
+  roster.push('later')
+  const next = activate()
+  await next.request('/refresh')
+  const models = (await next.request('/models')).body
+  assert.deepEqual(models.enabledIds, ['model-A'])
+  assert.deepEqual(models.models.find(model => model.id === 'model-A').overrides, { images: true })
+})
+
+test('a corrupt preference file cannot be overwritten by a partial save', async () => {
+  const app = activate()
+  await app.request('/refresh')
+  const path = join(scratch, 'dsh-codearts-dock', 'preferences.json')
+  writeFileSync(path, '{"unreadable":')
+  assert.equal((await app.request('/preferences/save', { composerChip: false })).status, 500)
+  assert.equal(readFileSync(path, 'utf8'), '{"unreadable":')
+})
+
+test('two independent local writers compare their drafts under the same lock', async () => {
+  roster = ['a', 'b']
+  const first = activate()
+  await first.request('/refresh')
+  const second = activate()
+  await second.request('/refresh')
+  const { scope, selectionRevision } = (await first.request('/models')).body
+  const responses = await Promise.all([
+    first.request('/models/select', { scope, selectionRevision, enabledIds: ['a'] }),
+    second.request('/preferences/save', { scope, selectionRevision, enabledModelIds: ['b'] }),
+  ])
+  assert.deepEqual(responses.map(item => item.status).sort(), [200, 409])
+  for (const app of [first, second]) assert.deepEqual((await app.request('/models')).body.enabledIds, [responses[0].status === 200 ? 'a' : 'b'])
+})
+
+test.each([false, true])('a switch during a save cannot project A choices into B (profile=%s)', async managed => {
+  roster = ['a', 'a2']
+  const app = managed ? profile() : activate()
+  await app.request('/refresh')
+  const { scope, selectionRevision } = (await app.request('/models')).body
+  const writing = gate()
+  if (isProfile(app)) {
+    const commit = app.service.update.getMockImplementation()!
+    app.service.update.mockImplementationOnce(async (...args) => { await writing.wait(); return commit(...args) })
+  } else preferenceGate = writing.wait
+  const saving = app.request('/models/select', { scope, selectionRevision, enabledIds: ['a2'] })
+  await writing.entered
+  select('B'); roster = ['b']
+  const changing = app.request('/refresh')
+  await new Promise(setImmediate)
+  writing.release()
+  assert.equal((await saving).status, 409)
+  await changing
+  assert.deepEqual((await app.request('/models')).body.enabledIds, ['b'])
+  select('A'); roster = ['a', 'a2']; await app.request('/refresh')
+  // A host update that was already submitted may commit. A local rename is still cancellable.
+  assert.deepEqual((await app.request('/models')).body.enabledIds, managed ? ['a2'] : ['a', 'a2'])
+})
+
+test('discovery and saves share a bounded ID contract without reporting a false withdrawal', async () => {
+  roster = ['a'.repeat(201), '模'.repeat(240)]
+  const app = activate()
+  assert.equal((await app.request('/refresh')).body.ok, true)
+  assert.deepEqual((await app.request('/models')).body.enabledIds, roster)
+  assert.equal((await app.save('/models/select', { enabledIds: roster })).status, 200)
+  const saved = readPreferences()
+  roster = ['a'.repeat(241)]
+  const failed = await app.request('/refresh')
+  assert.equal(failed.body.ok, false)
+  assert.match(failed.body.error, /模型 ID/)
+  assert.deepEqual((await app.request('/models')).body.enabledIds, saved.enabledModelIds)
+  assert.deepEqual(readPreferences(), saved)
 })

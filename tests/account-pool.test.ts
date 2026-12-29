@@ -25,6 +25,8 @@ function fixture(initial: Settings = {}) {
   let switchHook: ((change: Switch) => void | Promise<void>) | undefined
   const pool = createAccountPool({
     settings: () => state.settings,
+    owner: () => ({ gateway: 'offline', scope: 'a', accountId: 'a' }),
+    inspect: async () => ({ gateway: 'offline', tenant: 'test', principal: 'verified', models: [model] }),
     store: () => state.store,
     hasEnvironment: () => state.environment,
     resolveDefault: async () => {
@@ -114,7 +116,7 @@ test('environment credentials bypass the selected account pool and cannot trigge
   assert.equal(f.defaultCalls(), 1)
 })
 
-test('binding snapshots selection, current account and permanent key before asynchronous resolution', async () => {
+test('revocation during asynchronous credential resolution prevents both dispatch and rotation', async () => {
   const f = enabled(['a', 'b'])
   let release!: () => void
   f.setResolveHook(async a => { if (a.id === 'a') await new Promise<void>(resolve => { release = resolve }) })
@@ -125,10 +127,9 @@ test('binding snapshots selection, current account and permanent key before asyn
   f.state.settings.accountPoolIds = ['c']
   f.state.settings.accountAutoSwitchEnabled = false
   release()
-  const first = await pending
-  assert.equal(first.accountId, 'a')
-  assert.equal(first.key.sk, 'FAKE_SK_a')
-  assert.equal((await binding.next(quota()))?.accountId, 'b', 'this request keeps its original member snapshot')
+  await assert.rejects(pending, /候选账号/)
+  assert.throws(() => binding.assertCurrent())
+  assert.equal(await binding.next(quota()), null, 'the revoked account and newly added member are both ineligible')
   assert.equal((await f.pool.bind().resolve()).accountId, 'c', 'later requests see the new manual selection')
   assert.equal(f.state.store.activeId, 'c')
 })
@@ -315,15 +316,15 @@ test('history failures do not replace a successful credential selection and last
   assert.equal(f.pool.lastSwitch?.toId, 'b')
 })
 
-const model = { id: 'm1', name: 'Fake Model', context: 131_072, maxOutput: 4_096, supportsImages: false, strengths: [] }
+const model = { id: 'm1', name: 'Fake Model', catalogSource: 'builtin' as const, declaredBudget: true, context: 131_072, maxOutput: 4_096, supportsImages: false, strengths: [] }
 type StreamBehavior = (ak: string, request: any) => AsyncGenerator<any>
 function integration(f: ReturnType<typeof fixture>, behavior: StreamBehavior) {
   const calls: Array<{ ak: string; request: any }> = [], heartbeats: Array<{ ak: string; state: string }> = []
   const reported: unknown[] = []
   const adapter = createCodeArtsAdapter({
     credentials: { resolve: async () => { throw new Error('pool bypassed unexpectedly') } },
-    accountPool: f.pool,
-    catalog: { find: () => model, effective: m => m, resolveId: () => 'm1' },
+    accountPool: f.pool, gateway: () => 'offline',
+    catalog: { scope: 'a', source: 'gateway', find: () => model, effective: m => m, resolveId: () => 'm1' },
     createClient: key => ({
       heartbeat: async state => { heartbeats.push({ ak: key.ak, state }); return true },
       streamChat: async function* (request) { calls.push({ ak: key.ak, request }); yield* behavior(key.ak, request) },

@@ -1,7 +1,7 @@
 /** Queued account metadata belongs to an exact credential snapshot and live task. */
 import assert from 'node:assert/strict'
 import { afterAll, beforeEach, test, vi } from 'vitest'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { StoredAccount, AccountTaskOwner } from '../src/accounts.ts'
@@ -36,6 +36,35 @@ const metadata = (account: StoredAccount, owner: AccountTaskOwner) => [
 ]
 beforeEach(async () => { io.gate = null; io.started = null; await accounts.clearAccounts() })
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
+
+test.each(['single', 'batch'])('an aborted %s save cannot replace the account store or leave a temporary file', async kind => {
+  const original = body(), waiting = deferred(), ready = deferred()
+  io.gate = waiting.promise; io.started = ready.release
+  const controller = new AbortController()
+  const input = { ak: 'TEST_CANCEL_AK', sk: 'TEST_CANCEL_SK' }
+  const save = () => kind === 'single' ? accounts.addAccount(input, controller.signal) : accounts.addAccounts([input], controller.signal)
+  const rejected = assert.rejects(save(), { name: 'AbortError' })
+  await ready.promise
+  const queued = assert.rejects(save(), { name: 'AbortError' })
+  controller.abort()
+  waiting.release()
+  await Promise.all([rejected, queued])
+  assert.equal(body(), original)
+  assert.equal(readdirSync(CONFIG_DIR).some(name => name.endsWith('.tmp')), false)
+})
+
+test('an external edit during a slow write takes precedence over an outdated account snapshot', async () => {
+  const waiting = deferred(), ready = deferred()
+  io.gate = waiting.promise; io.started = ready.release
+  const pending = accounts.addAccount({ ak: 'TEST_OLDER_AK', sk: 'TEST_OLDER_SK' })
+  await ready.promise
+  const external = JSON.stringify({ ak: 'TEST_NEWER_AK', sk: 'TEST_NEWER_SK' })
+  writeFileSync(CREDENTIAL_PATH, external)
+  waiting.release()
+  await assert.rejects(pending, { status: 409 })
+  assert.equal(body(), external)
+  assert.equal(readdirSync(CONFIG_DIR).some(name => name.endsWith('.tmp')), false)
+})
 
 test('queued metadata cannot attach an old account name or identity after credential rotation', async () => {
   const account = (await accounts.addAccount({ ak: 'TEST_METADATA_AK', sk: 'TEST_METADATA_OLD_SK' })).account

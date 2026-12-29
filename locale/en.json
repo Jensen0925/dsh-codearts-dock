@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "CodeArts Dock",
+    "title": "Maguo Dock",
     "description": "Manage Huawei Cloud CodeArts and OfficeAce accounts, models, and credits in DeepSeek Harness. Built-in OfficeAce browser sign-in requires no additional plugin or API key. Supports streaming replies, reasoning, and tool calls. Unofficial third-party plugin. Requires your own authorized account. Upstream charges may apply.",
     "detail": "docs/DETAIL.md"
   }

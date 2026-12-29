@@ -1,7 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { createActivityStore } from '../activity.js'
 import { beijingDayKey } from '../checkin-time.js'
+import { tryReserveLocalTask } from '../local-write-lock.js'
+import { CONFIG_DIR } from '../paths.js'
 import { MIN_CONTEXT_WINDOW } from '../context-budget.js'
 import { activityReason, recordActivity } from '../features.js'
 import { GatewayError } from '../gateway.js'
@@ -113,7 +116,8 @@ const LEGACY_CLAIM_BARRIERS = new Set([
   'account.add', 'account.update', 'account.remove', 'account.import', 'credentials.save', 'credentials.clear',
 ])
 function restoreLegacyClaim(store: OfficeAceStore, activity: History | undefined) {
-  if (!activity) return
+  // Current history can include a late success for an already removed account.
+  if (!activity || !store.needsClaimMigration) return
   try {
     const natives = store.state.accounts.filter(account => account.kind === 'native')
     if (natives.length !== 1 || natives[0].claimedAt !== undefined) return
@@ -127,7 +131,7 @@ function restoreLegacyClaim(store: OfficeAceStore, activity: History | undefined
     // Activity reads newest-first. Order, not a strict timestamp comparison,
     // decides which records came after the claim (same-millisecond records exist).
     if (records.slice(0, records.indexOf(claim)).some(record => LEGACY_CLAIM_BARRIERS.has(record.action))) return
-    store.recordClaim(natives[0], claim.at)
+    store.restoreClaim(natives[0], claim.at)
   } catch { /* Missing or unreadable history cannot block normal startup. */ }
 }
 
@@ -135,7 +139,6 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
   const store = new OfficeAceStore()
   restoreLegacyClaim(store, activity)
   const auth = new OfficeAuthorization(store, owner)
-  const claiming = new Set<string>()
   const errors = new Map<string, string>()
   // Selection edits keep the same declaration array. Reconfiguration, removal
   // and reauthorization replace it, so stale diffs cannot follow a reused ID.
@@ -204,6 +207,18 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
     if (!owner.aborted && store.active?.kind === 'host') notify()
   })
 
+  function readStatus() {
+    if (store.reload()) {
+      errors.clear()
+      lastRequest = undefined
+      if (store.active) {
+        try { register() } catch { /* Report registrationError in the status. */ }
+      } else unregister()
+      notify()
+    }
+    return status()
+  }
+
   function status() {
     const { accounts, activeId, autoSwitch } = store.state
     const active = store.active
@@ -247,6 +262,11 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
 
   async function change(path: Mutation, body: Record<string, any>, signal: AbortSignal) {
     const snapshot = store.state
+    // A claim has its own ownership check so another instance's confirmed
+    // receipt can be returned without posting again. Cancellation is local.
+    if (path !== '/officeace/claim' && path !== '/officeace/auth/cancel' && !store.isCurrent()) {
+      throw new StateConflictError('果办配置已变化，请刷新后重试')
+    }
     // Only the upstream lookup belongs to this generation. Registering the new
     // Dock route itself synchronously emits llm/adapters-updated.
     const hostSignal = AbortSignal.any([signal, adapter.hostSignal])
@@ -260,12 +280,14 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       case '/officeace/auth/cancel':
         return auth.cancel(body.sessionId)
       case '/officeace/auth/poll':
-        return auth.poll(body.sessionId, signal, ({ previous, grant, label, rows }) => {
-          // A concurrent settings save changes the state object, but not this
-          // login or its target account. Save against the state at commit time.
+        return auth.poll(body.sessionId, signal, ({ previous, originalId, grant, label, rows }) => {
+          // Preserve unrelated settings saved during login, but never recreate
+          // a removed account even when the login began without an explicit ID.
           const latest = store.state
           const existing = latest.accounts.find(a => a.kind === 'native' && a.grant.subject === grant.subject)
-          if (previous && previous !== existing) throw new StateConflictError('原果办账号已变化，请重新登录')
+          if (existing?.id !== originalId || (previous && previous !== existing)) {
+            throw new StateConflictError('原果办账号已变化，请重新登录')
+          }
           const id = existing?.id ?? randomUUID()
           const models = modelsFrom(rows)
           if (!models.some(compatible)) throw new InputError('当前果办账号没有兼容的模型，请检查订阅')
@@ -285,24 +307,33 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
         const account = activeFor(snapshot, body)
         if (account.kind !== 'native') throw new InputError('请先用华为云账号登录果办并选中该账号')
         const claim = path === '/officeace/claim'
-        const key = account.grant.subject
-        if (claim && claiming.has(key)) throw new StateConflictError('当前果办账号正在签到，请勿重复提交')
-        if (claim) claiming.add(key)
+        const day = beijingDayKey()
+        const release = claim && tryReserveLocalTask(join(CONFIG_DIR,
+          'officeace-claim-' + createHash('sha256').update(account.grant.subject).digest('hex')))
+        if (claim && !release) throw new StateConflictError('当前果办账号正在签到，请勿重复提交')
         try {
+          // Avoid renewing a stale grant if a peer has already claimed. Recheck
+          // after renewal because the active account or Beijing date can change.
+          const prior = claim && store.checkClaimOwner(account, day)
+          if (prior) return { ok: true, already: true, claimed: 0, claimedAt: prior }
           const token = await auth.token(account, signal)
+          const confirmed = claim && store.checkClaimOwner(account, day)
+          if (confirmed) return { ok: true, already: true, claimed: 0, claimedAt: confirmed }
+          const submittedAt = Date.now()
           const result = await (claim ? claimOfficeCredits : readOfficeCredits)(token, signal)
           // An empty claim also means no eligible campaign. Only a confirmed
           // reward establishes a new check-in for the original account.
-          const claimedAt = 'already' in result && !result.already && !signal.aborted
-            ? store.recordClaim(account) : account.claimedAt
-          if (store.active !== account) {
-            // The reward is already recorded for its original account. Let
-            // history report that success instead of a contradictory error.
+          const receipt = 'already' in result && !result.already && !signal.aborted
+            ? await store.recordClaim(account, submittedAt, signal) : undefined
+          const claimedAt = receipt?.claimedAt ?? account.claimedAt
+          if (store.active !== account || receipt?.conflict) {
+            // The reward was confirmed upstream, even if its original account
+            // has since been removed. History only records the outcome.
             if ('already' in result) throw new ClaimedConflict(result.claimed, result.already)
             throw new StateConflictError('果办账号已变化，请重新查询积分')
           }
           return { ok: true, ...result, ...(claimedAt ? { claimedAt } : {}) }
-        } finally { if (claim) claiming.delete(key) }
+        } finally { if (release) release() }
       }
       case '/officeace/accounts/connect': {
         if (snapshot.accounts.some(a => a.kind === 'host')) throw new InputError('Harness 果办已连接')
@@ -481,5 +512,5 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       throw failure
     }
   }
-  return { status, mutate, discover }
+  return { status: readStatus, mutate, discover }
 }

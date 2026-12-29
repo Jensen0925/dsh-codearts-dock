@@ -1,49 +1,31 @@
-/**
- * Run each offline suite in its own process so test environment overrides stay isolated.
- *
- * Every suite also runs twice on a foreign clock. A suite that reads the local
- * calendar instead of the fixed Beijing check-in day can pass on the machine it
- * was written on and fail on a CI runner in another zone, which is a defect in the
- * test rather than in the code: it asserts the developer's timezone instead of
- * the behaviour. Running one extra pass under UTC turns that class of failure
- * into something visible locally, before a push.
- *
- *   node --import tsx/esm scripts/test.ts            # each suite once, then once under each zone
- *   node --import tsx/esm scripts/test.ts --once     # skip the extra zone passes
- */
-import { readdirSync } from 'node:fs'
+/** One Vitest coordinator per clock. Each suite still gets an isolated Node
+ * process for its temporary profile, module instances and environment.
+ * Pass --once to exercise just the caller's clock during development. */
 import { spawnSync } from 'node:child_process'
+import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
+
 const root = fileURLToPath(new URL('../', import.meta.url))
-
-// Suites that assert on the local clock must still be correct here; UTC and a
-// zone on the other side of the date line disagree with each other about "today"
-// for most of the day, so a suite that only works in one of them is caught.
-const ZONES = ['UTC', 'Pacific/Kiritimati']
-const once = process.argv.includes('--once')
-
-const files = readdirSync(new URL('../tests/', import.meta.url)).filter((name) => name.endsWith('.test.ts')).sort()
-const run = (file: string, env: NodeJS.ProcessEnv) =>
-  spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', `tests/${file}`], { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } })
-
-for (const file of files) {
-  const result = run(file, {})
-  if (result.error) throw result.error
-  if (result.status !== 0) process.exit(result.status ?? 1)
+const local = Intl.DateTimeFormat().resolvedOptions().timeZone
+const clocks = new Set([local])
+if (!process.argv.includes('--once')) {
+  // CI often starts in UTC. Keep three distinct clocks even there.
+  clocks.add('UTC')
+  clocks.add('Pacific/Kiritimati')
+  if (clocks.size < 3) clocks.add('Asia/Shanghai')
 }
 
-if (once) process.exit(0)
-
-for (const TZ of ZONES) {
-  for (const file of files) {
-    // Silence the passing output: this pass exists to catch zone dependence, and
-    // repeating every line twice would bury the one failure that matters.
-    const result = run(file, { TZ })
-    if (result.error) throw result.error
-    if (result.status !== 0) {
-      console.error(`\n${file} fails under TZ=${TZ}. Fix the suite to assert behaviour, not the host timezone.`)
-      process.exit(result.status ?? 1)
-    }
+// Bound parallelism on developer workstations and CI. Host integration tests
+// may each unpack an installed module tree in their own temporary directory.
+const workers = Math.min(4, availableParallelism())
+for (const zone of clocks) {
+  console.log(`Offline suites (TZ=${zone}, up to ${workers} isolated workers)`)
+  const result = spawnSync(process.execPath, [
+    'node_modules/vitest/vitest.mjs', 'run', '--pool=forks', '--isolate', `--maxWorkers=${workers}`,
+  ], { cwd: root, stdio: 'inherit', env: zone === local ? process.env : { ...process.env, TZ: zone } })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    console.error(`Offline checks failed under TZ=${zone}.`)
+    process.exit(result.status ?? 1)
   }
-  console.log(`timezone ${TZ}: every suite passed`)
 }

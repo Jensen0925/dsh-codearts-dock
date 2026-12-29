@@ -415,7 +415,7 @@ check('a body reset after the finish reason preserves the completed answer', asy
     async pull(controller) {
       if (!sentFinish) {
         sentFinish = true
-        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'))
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}\n\n'))
         return
       }
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -427,10 +427,14 @@ check('a body reset after the finish reason preserves the completed answer', asy
   assert.equal(received.find((event) => event.finish)?.finish, 'stop')
 })
 
-check('a standalone DONE sentinel completes a response without a finish reason', async () => {
+check('DONE needs output but does not require a separate finish reason', async () => {
+  const request = { model: 'm', messages: [] }
+  const done = 'data: [DONE]\n\n'
+  await assert.rejects(makeStreamClient(done).streamChat(request).next(), { code: 'INVALID_RESPONSE', retryable: false })
   const received: ParsedEvent[] = []
-  for await (const event of makeStreamClient('data: [DONE]\n\n').streamChat({ model: 'm', messages: [] })) received.push(event)
-  assert.deepEqual(received, [{ done: true }])
+  const body = 'data: {"type":"text-delta","delta":"ok"}\n\n' + done
+  for await (const event of makeStreamClient(body).streamChat(request)) received.push(event)
+  assert.deepEqual(received, [{ text: 'ok' }, { done: true }])
 })
 
 check('a stalled response body times out as a retryable failure', async () => {
@@ -511,7 +515,7 @@ check('an unreadable HTTP error response body preserves the received status', as
 
 check('a complete final finish frame without a blank-line delimiter is still parsed', async () => {
   const received: ParsedEvent[] = []
-  const payload = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
+  const payload = 'data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}'
   for await (const event of makeStreamClient(payload).streamChat({ model: 'm', messages: [] })) received.push(event)
   assert.equal(received[0]?.finish, 'stop')
 })
@@ -603,7 +607,7 @@ check('cancelling one stream during a shared key exchange does not cancel the ot
         return new Response(JSON.stringify({ serverPublicKey, keyId: 'shared-key', expiresIn: 3600 }))
       }
       chats++
-      return new Response('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+      return new Response('data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}\n\n')
     },
   })
   const collect = async (signal?: AbortSignal) => {

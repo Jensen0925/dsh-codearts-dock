@@ -45,8 +45,8 @@ type CredentialCandidate = {
   accountId?: string
   browser?: boolean
 }
-type ResolvedCredential = {
-  key: StoredKey
+export type ResolvedCredential = {
+  key: StoredKey & { securityToken: string }
   source: CredentialCandidate['source']
   label: string
   expiresAtMs?: number
@@ -118,7 +118,7 @@ function normaliseKey(parsed: any): StoredKey | null {
 }
 
 /** Which sources exist, most durable first. */
-export function listCandidates(stopAfter?: CredentialCandidate['source']): CredentialCandidate[] {
+export function listCandidates(stopAfter?: CredentialCandidate['source'], snapshot?: ReturnType<typeof locateStore>): CredentialCandidate[] {
   const candidates: CredentialCandidate[] = []
 
   const envAk = process.env[ENV_AK]?.trim()
@@ -135,7 +135,7 @@ export function listCandidates(stopAfter?: CredentialCandidate['source']): Crede
 
   // Only the account explicitly selected by the user serves requests.
   // The store reports the private Dock snapshot's actual path for diagnostics.
-  const located = locateStore()
+  const located = snapshot ?? locateStore()
   const active = activeAccount(located.store)
   if (active) {
     candidates.push({
@@ -325,7 +325,7 @@ export class CredentialProvider {
     // A lower-priority desktop database cannot supersede a live env/file key.
     // Recheck only the selected source and everything above it on cache hits.
     if (this.cached && this.#isFresh() && this.candidateSignature === JSON.stringify(listCandidates(this.resolvedFrom?.source))) return this.cached
-    this.cached = null
+    this.#clearResolved()
     return this.#resolveUncached(listCandidates(), generation)
   }
 
@@ -360,6 +360,12 @@ export class CredentialProvider {
         resolved = await this.#verify(candidate)
       } catch (error) {
         if (generation !== this.generation) return this.resolve()
+        // A failure for an account that was replaced during verification
+        // cannot justify falling back or reporting the new account as invalid.
+        if (!this.#candidateStillAllowed(candidate, candidates)) {
+          this.invalidate()
+          return this.resolve()
+        }
         failures.push(`${candidate.label} → ${error instanceof Error ? error.message : String(error)}`)
         continue
       }
@@ -400,7 +406,7 @@ export class CredentialProvider {
     if (key.securityToken) {
       if (key.expiresAt !== undefined && (toEpochMs(key.expiresAt) === null || toEpochMs(key.expiresAt)! <= Date.now())) throw new CredentialError('临时凭证已过期，请重新登录。')
       return {
-        key,
+        key: { ...key, securityToken: key.securityToken },
         source: candidate.source,
         label: candidate.label,
         expiresAtMs: toEpochMs(key.expiresAt) ?? undefined,
@@ -441,17 +447,22 @@ export class CredentialProvider {
     this.renewTimer.unref?.()
   }
 
-  /** Drop the cached credential, forcing the next call to re-resolve. */
-  invalidate() {
-    this.generation += 1
+  #clearResolved() {
     this.cached = null
     this.candidateSignature = null
-    this.pending = null
     this.resolvedFrom = null
+    this.lastError = null
     if (this.renewTimer) {
       clearTimeout(this.renewTimer)
       this.renewTimer = null
     }
+  }
+
+  /** Drop the cached credential, forcing the next call to re-resolve. */
+  invalidate() {
+    this.generation += 1
+    this.pending = null
+    this.#clearResolved()
   }
 
   /** Recheck the chosen credentials and every higher-priority source after IAM. */
@@ -471,10 +482,6 @@ export class CredentialProvider {
   /** Stop the renewal timer; call when the plugin unloads. */
   dispose() {
     this.disposed = true
-    if (this.renewTimer) {
-      clearTimeout(this.renewTimer)
-      this.renewTimer = null
-    }
     this.invalidate()
   }
 

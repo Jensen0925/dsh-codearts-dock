@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, test, vi } from 'vitest'
+import { afterAll, afterEach, expect, test, vi } from 'vitest'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { OfficeAceAdapter } from '../src/officeace/adapter.ts'
 
 const home = mkdtempSync(join(tmpdir(), 'dock-officeace-adapter-'))
@@ -26,6 +27,7 @@ function mount(overrides = {}, attachments = {}) {
   let adapter!: OfficeAceAdapter
   let invalidate!: () => void
   const signal = new AbortController().signal
+  const record = vi.fn(async () => true)
   const service = installOfficeAce({
     llm: {
       registerAdapter(_providers, instance) { adapter = instance; return () => {} },
@@ -33,15 +35,21 @@ function mount(overrides = {}, attachments = {}) {
       listProviders: () => [{ id: nativeHost }],
       listModels: async () => listed,
       resolveModelInfo: async () => ({ id: options.model, defaultMaxTokens: 16 }),
+      async prepareCall(config, signal, configure) {
+        const info = await this.resolveModelInfo(config.provider, config.model, signal)
+        configure(config, { ...info, provider: config.provider })
+        return { config: { ...config, maxTokens: config.maxTokens ?? info.defaultMaxTokens },
+          context: info.context, inputModalities: info.inputModalities, stream: this.stream }
+      },
       stream() { assert.fail('Unexpected host dispatch') },
       ...overrides,
     } as any,
     get: () => attachments,
     on: (_name, fn) => { invalidate = () => fn(nativeHost) },
     emit() {}, effect() {},
-  }, 'test', signal, true)
+  }, 'test', signal, true, { read: () => [], record })
   return {
-    service, reload: () => invalidate(), adapter: () => adapter,
+    service, record, reload: () => invalidate(), adapter: () => adapter,
     connect: () => service.mutate('/officeace/accounts/connect', {}, signal),
     mutate: (path: Parameters<typeof service.mutate>[0], body: object) => service.mutate(path, body, signal),
   }
@@ -96,6 +104,20 @@ test('host model tests check the active account again before a paid dispatch', a
   assert.equal(requests, 1)
 })
 
+test.each(['stop', 'error', 'aborted'])('a delegated chat closes the upstream iterator before yielding %s', async kind => {
+  const closed = vi.fn()
+  const app = mount({
+    async *stream() {
+      try { yield { type: 'finish', reason: { kind } } }
+      finally { closed() }
+    },
+  })
+  await app.connect()
+  const stream = app.adapter().stream(options)
+  assert.equal((await stream.next()).value.reason.kind, kind)
+  assert.equal(closed.mock.calls.length, 1)
+})
+
 test('a delegated chat stops at its first finish and reports a stream missing its finish', async () => {
   let truncated = false
   const app = mount({
@@ -119,6 +141,22 @@ test('a delegated chat stops at its first finish and reports a stream missing it
   assert.ok(app.service.status().lastError)
 })
 
+test.each([
+  [{ type: 'text', text: 'OK' }, 'partial'],
+  [{ type: 'reasoning', text: 'Considering' }, 'partial'],
+  [{ type: 'tool-call', id: 'call', name: 'echo', arguments: '{}' }, 'partial'],
+  [{ type: 'text', text: '' }, 'before_output'],
+] as const)('a truncated delegated chat accounts for the completed block %o', async (block, phase) => {
+  const app = mount({
+    async *stream() { yield { type: 'block-end', index: 0, block } },
+  })
+  await app.connect()
+  const stream = app.adapter().stream(options)
+  assert.deepEqual((await stream.next()).value.block, block)
+  await assert.rejects(stream.next(), /果办/)
+  expect(app.record).toHaveBeenCalledWith('models.request', 'error', expect.objectContaining({ phase }))
+})
+
 const gateway = { label: 'first', baseUrl: 'https://example.test/v1', apiKey: 'fixture-first' }
 test('a lazy gateway stream retains the requested model if the caller reuses its options', async () => {
   const app = mount()
@@ -139,6 +177,31 @@ test('a lazy gateway stream retains the requested model if the caller reuses its
     }
   }
   assert.deepEqual(requests, [options.model, options.model])
+})
+
+test('a scoped account quota rejection retries once on a matching gateway without changing the preferred account', async () => {
+  const app = mount()
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (_url, init) => {
+    if (!init.body) return Response.json({ data: listed })
+    requests.push(init.headers.Authorization)
+    if (requests.length === 1) {
+      return Response.json({ error: { scope: 'account', code: 'quota_exceeded' } }, { status: 402 })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  await app.mutate('/officeace/accounts/save', gateway)
+  const id = app.service.status().activeId
+  await app.mutate('/officeace/accounts/save', { ...gateway, label: 'backup', apiKey: 'fixture-second' })
+  await app.mutate('/officeace/accounts/activate', { id })
+  await app.mutate('/officeace/preferences', { autoSwitch: true })
+  let finish
+  for await (const chunk of app.adapter().stream(options)) {
+    if (chunk.type === 'finish') finish = chunk.reason.kind
+  }
+  assert.equal(finish, 'stop')
+  assert.deepEqual(requests, ['Bearer ' + gateway.apiKey, 'Bearer fixture-second'])
+  assert.equal(app.service.status().activeId, id)
 })
 
 test('turning off automatic switching while re-encoding images prevents a pending retry', async () => {
@@ -180,3 +243,110 @@ test('a text-only gateway test does not accept tool or filtered completions as s
     await assert.rejects(app.mutate('/officeace/models/test', { ...probe, id }), /果办/)
   }
 })
+
+test('a host without a registration-bound prepareCall cannot send delegated chat or model tests', async () => {
+  let sent = 0
+  const app = mount({ prepareCall: undefined, async *stream() { sent++; yield { type: 'finish', reason: { kind: 'stop' } } } })
+  await app.connect()
+  const call = await app.adapter().prepareCall(options.provider, options.model)
+  await assert.rejects(call.stream(options).next(), /更新宿主/)
+  await assert.rejects(app.adapter().stream(options).next(), /更新宿主/)
+  await assert.rejects(app.mutate('/officeace/models/test', probe), /更新宿主/)
+  assert.equal(sent, 0)
+  assert.equal(app.service.status().lastRequest, undefined)
+  // Only the delegation path is disabled.
+  vi.stubGlobal('fetch', async (_url, init) => init.body
+    ? new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    : Response.json({ data: listed }))
+  await app.mutate('/officeace/accounts/save', gateway)
+  for await (const chunk of app.adapter().stream(options)) {
+    if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+  }
+  assert.equal(app.service.status().lastRequest?.source, 'gateway')
+})
+
+test.each(['window', 'output', 'images', 'effort', 'route', 'compatible', 'reload', 'cancel'])(
+  'delegation checks the same captured host call before consuming it (%s)', async variant => {
+    const info = {
+      id: options.model, provider: nativeHost, name: 'test',
+      context: { contextWindow: 524288 }, defaultMaxTokens: 8192,
+      inputModalities: ['text', 'image'], reasoning: { efforts: [{ id: 'high' }], defaultEffort: 'high' },
+    }
+    let sent = 0
+    let prepared = 0
+    const controller = new AbortController()
+    const app = mount({
+      resolveModelInfo: async () => info,
+      async prepareCall(config, _signal, configure) {
+        prepared++
+        assert.equal(config.provider, nativeHost)
+        assert.equal(config.model, options.model)
+        assert.equal(config.reasoningEffort, 'high')
+        assert.equal(config.maxTokens, 4096)
+        assert.equal(config.temperature, 0.6)
+        assert.deepEqual(config.stop, ['END'])
+        assert.ok(!('messages' in config))
+        const actual = {
+          ...info,
+          ...(variant === 'window' ? { context: { contextWindow: 131072 } } : {}),
+          ...(variant === 'output' ? { defaultMaxTokens: 1024 } : {}),
+          ...(variant === 'images' ? { inputModalities: ['text'] } : {}),
+          ...(variant === 'effort' ? { reasoning: undefined } : {}),
+        }
+        configure(config, actual)
+        if (variant === 'reload') app.reload()
+        if (variant === 'cancel') controller.abort()
+        return {
+          config: variant === 'route' ? { ...config, provider: 'other' } : config,
+          context: actual.context, inputModalities: actual.inputModalities,
+          async *stream(request) {
+            sent++
+            assert.equal(request.provider, nativeHost)
+            assert.equal(request.maxTokens, config.maxTokens)
+            assert.equal(request.messages[0].content[0].type, 'image')
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    })
+    await app.connect()
+    const call = await app.adapter().prepareCall(options.provider, options.model)
+    const result = call.stream({
+      ...options, signal: controller.signal, maxTokens: 4096, reasoningEffort: 'high' as GenerateOptions['reasoningEffort'], temperature: 0.6, stop: ['END'],
+      messages: [{ role: 'user', content: [{ type: 'image', attachment: { bytes: 5 } }] }] as any,
+    }).next()
+    if (variant === 'compatible') {
+      assert.equal((await result).value.reason.kind, 'stop')
+      assert.equal(sent, 1)
+    } else {
+      await assert.rejects(result, variant === 'cancel' ? { name: 'AbortError' } : /果办/)
+      assert.equal(sent, 0)
+      assert.equal(app.service.status().lastRequest, undefined)
+    }
+    assert.equal(prepared, 1)
+  })
+
+test.each(['noRequestLimit', 'explicitLimit', 'withdrawnLimit', 'withdrawnWindow'])(
+  'a host config echo alone cannot prove a missing model budget (%s)', async variant => {
+    let sent = 0
+    let known = true
+    const app = mount({
+      resolveModelInfo: () => ({
+        id: options.model,
+        ...(known && variant === 'withdrawnLimit' ? { defaultMaxTokens: 1024 } : {}),
+        ...(known && variant === 'withdrawnWindow' ? { context: { contextWindow: 262144 } } : {}),
+      }),
+      async *stream() { sent++; yield { type: 'finish', reason: { kind: 'stop' } } },
+    })
+    await app.connect()
+    const call = await app.adapter().prepareCall(options.provider, options.model)
+    known = false
+    const stream = call.stream({ ...options, ...(variant === 'explicitLimit' ? { maxTokens: 1024 } : {}) })
+    if (variant === 'noRequestLimit') {
+      assert.equal((await stream.next()).value.reason.kind, 'stop')
+      assert.equal(sent, 1)
+    } else {
+      await assert.rejects(stream.next(), /预算/)
+      assert.equal(sent, 0)
+    }
+  })

@@ -1,12 +1,18 @@
 /** Check the public package metadata and file references before an npm release. */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compareVersions } from './semver.ts'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const read = (name) => readFileSync(resolve(root, name), 'utf8')
 const pkg = JSON.parse(read('package.json'))
+// TypeScript itself accepts file-wide suppression even during a clean build.
+for (const file of readdirSync(resolve(root, 'src'), { recursive: true, encoding: 'utf8' })) {
+  if (/\.([cm]?ts|tsx)$/.test(file)) {
+    assert.doesNotMatch(read('src/' + file), /^\s*\/\/\/?\s*@ts-nocheck\b/im, `src/${file} disables type checking`)
+  }
+}
 assert.equal(pkg.name, 'dsh-codearts-dock')
 assert.notEqual(pkg.private, true)
 assert.equal(pkg.license, 'MIT')
@@ -39,8 +45,19 @@ for (const name of ['README.md', 'DISCLAIMER.md', 'SECURITY.md', 'docs/PUBLISHIN
 }
 for (const lang of ['en', 'zh']) {
   const locale = JSON.parse(read(`locale/${lang}.json`))
-  assert.ok(locale.meta.title.includes('CodeArts Dock'))
+  assert.ok(locale.meta.title.includes('Maguo Dock'))
   assert.ok(existsSync(resolve(root, locale.meta.detail)))
+}
+
+const screenshots = JSON.parse(read('screenshots.json'))
+assert.ok(Array.isArray(screenshots) && screenshots.length > 0, 'Missing marketplace screenshots')
+const captures = new Map<string, Buffer>()
+for (const path of screenshots) {
+  const bytes = readFileSync(resolve(root, path))
+  for (const [other, previous] of captures) {
+    assert.ok(!bytes.equals(previous), `Duplicate screenshots: ${path} and ${other}`)
+  }
+  captures.set(path, bytes)
 }
 
 // The index is what the Discover page installs from. It cannot name a version

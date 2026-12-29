@@ -1,14 +1,49 @@
 /** Provider error facts retained before rendering or truncating diagnostics. */
 export type ProviderFailure = {
   message: string
+  status?: number
   code?: string
   type?: string
+  scope?: string
 }
 
 export const CONTEXT_WINDOW_EXCEEDED_CODE = 'CONTEXT_WINDOW_EXCEEDED'
 
 const scalarText = (value: unknown): string | undefined =>
   typeof value === 'string' || typeof value === 'number' ? String(value) : undefined
+
+/** Zero and blank placeholders must not hide the transport's actual status. */
+export function failureHttpStatus(error: { status?: unknown; statusCode?: unknown; message?: unknown }): number | undefined {
+  for (const value of [error.status, error.statusCode]) {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599) return value
+    if (typeof value === 'string' && /^[1-5]\d{2}$/.test(value.trim())) return Number(value)
+  }
+  const match = typeof error.message === 'string' && /\bHTTP\s*([1-5]\d{2})\b/i.exec(error.message)
+  return match ? Number(match[1]) : undefined
+}
+
+export const isAccountScope = (value: unknown) =>
+  typeof value === 'string' && ['account', 'user', 'tenant'].includes(value.trim().toLowerCase())
+
+export const isNegativeFlag = (value: unknown) => value === false || value === 0 ||
+  typeof value === 'string' && /^(?:0|false)$/i.test(value.trim())
+
+/** A successful HTTP response may still reject the account or catalog operation. */
+export function readBusinessFailure(body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return
+  const value = body as Record<string, any>
+  const rejected = [value.code, value.error_code, value.errorCode, value.error?.code].find(code =>
+    code != null && code !== 0 && code !== 200 &&
+    (typeof code !== 'string' || !/^(?:0|200|success)$/i.test(code.trim())))
+  const status = failureHttpStatus({ status: value.status, statusCode: value.statusCode })
+  const failed = status !== undefined && status >= 400 ||
+    typeof value.status === 'string' && /^(?:fail|failed|failure|error|partial_success|denied|rejected|aborted|cancelled|canceled)$/i.test(value.status.trim())
+  if (!isNegativeFlag(value.ok) && !isNegativeFlag(value.success) && !failed && !value.error && rejected === undefined) return
+  return {
+    code: scalarText(rejected),
+    status: status !== undefined && status >= 400 ? status : failureHttpStatus({ status: rejected }),
+  }
+}
 
 /** Read both Huawei gateway and OpenAI-compatible error envelopes. */
 export function readProviderFailure(value: unknown): ProviderFailure {
@@ -25,9 +60,18 @@ export function readProviderFailure(value: unknown): ProviderFailure {
   // identifies the provider's actual failure in OpenAI-compatible envelopes.
   const code = scalarText(nested?.code ?? body.error_code ?? body.code)
   const type = scalarText(nested?.type ?? (body.type === 'error' ? undefined : body.type))
+  // Only structured error statuses belong to the envelope. A successful
+  // wrapper can still contain a failed provider request.
+  const status = [body, nested].map(item => failureHttpStatus({ status: item?.status, statusCode: item?.statusCode }))
+    .find(value => value !== undefined && value >= 400)
+  // A conflicting wrapper or an unrecognised explicit scope rules out account rotation.
+  const scopes = [nested?.scope, body.scope].filter(scope => scope !== undefined)
+    .map(scope => typeof scope === 'string' && scope.trim() ? scope.trim().toLowerCase() : 'unknown')
+  const scope = scopes.find(value => !isAccountScope(value)) ?? scopes[0]
   const message = scalarText(nested?.message ?? body.error_msg ?? body.msg ?? body.message)
     ?? (typeof body.error === 'string' ? body.error : JSON.stringify(parsed))
-  return { message, ...(code === undefined ? {} : { code }), ...(type === undefined ? {} : { type }) }
+  return { message, ...(status === undefined ? {} : { status }), ...(code === undefined ? {} : { code }),
+    ...(type === undefined ? {} : { type }), ...(scope ? { scope } : {}) }
 }
 
 /**

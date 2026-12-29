@@ -410,7 +410,7 @@ check('the panel has one refresh, in its header, and no instruction label', () =
   // told you to click, which reads as a leftover from the trigger.
   assert.ok(!source.includes("className: 'dcad-pop-foot'"), 'no bottom action row')
   assert.ok(!source.includes('点击查看码道账号与积分'), 'the click instruction is gone')
-  assert.ok(source.includes("'chip.panelTitle': ['码道驿站账号与积分'"), 'the panel names itself instead')
+  assert.ok(source.includes("'chip.panelTitle': ['码果驿站账号与积分'"), 'the panel names itself instead')
   assert.ok(source.includes("className: 'dcad-pop-refresh'"), 'the header refresh remains')
   // Exactly one refresh control INSIDE THE PANEL. The model page has its own,
   // which is a different surface with its own refresh route.
@@ -489,8 +489,8 @@ check('an override the model cannot honour is ignored, not sent upstream', () =>
 check('the model page reports the EFFECTIVE default, not upstream\'s', () => {
   // Showing one value while the adapter sends another is the "shows A, bills B"
   // trap this plugin keeps guarding against.
-  const host = readSource('../src/index.js')
-  assert.ok(host.includes('deps.catalog.effective(model)'), 'the row is the effective model')
+  const view = readSource('../src/model-view.js')
+  assert.ok(view.includes('catalog.effective(upstream)'), 'the row is the effective model')
 })
 
 check('the model catalog has search, active filter, and useful sorting', () => {

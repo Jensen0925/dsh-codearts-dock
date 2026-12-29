@@ -13,11 +13,14 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import { discoverModels, FALLBACK_MODELS, diffModels, normalizeModelBudget } from './models.js'
 import { errorMessage } from './errors.js'
+import { validModelId, MAX_MODEL_SELECTIONS } from './model-ids.js'
 import { InputError } from './preferences.js'
 import { MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
 import { normalizeEffort, reasoningLevels } from './reasoning.js'
 
-type ModelInfo = {
+export type ModelInfo = {
+  catalogSource?: 'enterprise' | 'builtin'
+  declaredBudget?: boolean
   id: string
   name: string
   context: number
@@ -34,7 +37,7 @@ type ModelInfo = {
   promoCandidates?: import('./promo.js').ModelPromoCandidate[]
 }
 
-type ModelOverride = { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }
+export type ModelOverride = { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }
 type RefreshResult = { changed: boolean; source: string; error?: string; changes?: ReturnType<typeof diffModels>; stale?: boolean }
 
 /** Only a positive token count provides a known upstream context ceiling. */
@@ -116,8 +119,11 @@ export class Catalog {
       // Only an identified persisted document establishes that empty baseline.
       if (models.length === 0 && (saved.version === undefined || saved.source === undefined)) return false
       if (saved.version === 2 && typeof saved.scope !== 'string') return false
-      if (!models.every((model) => typeof model?.id === 'string' && model.id.trim() !== ''
+      if (models.length > MAX_MODEL_SELECTIONS || !models.every((model) => validModelId(model?.id)
         && typeof model.name === 'string' && model.name.trim() !== ''
+        && (model.ratio == null || typeof model.ratio === 'string')
+        && (model.description == null || typeof model.description === 'string')
+        && (model.allowOff == null || typeof model.allowOff === 'boolean')
         && Number.isSafeInteger(model.maxOutput) && model.maxOutput > 0
         && typeof model.supportsImages === 'boolean'
         && Array.isArray(model.strengths) && model.strengths.every((value) => typeof value === 'string'))) return false
@@ -399,7 +405,7 @@ function sameCatalog(a, b) {
   for (let i = 0; i < a.length; i++) {
     const left = a[i]
     const right = b[i]
-    if (left.id !== right.id || left.name !== right.name) return false
+    if (left.id !== right.id || left.name !== right.name || left.catalogSource !== right.catalogSource || left.declaredBudget !== right.declaredBudget) return false
     if (left.ratio !== right.ratio || left.context !== right.context || left.maxOutput !== right.maxOutput) return false
     if (left.supportsImages !== right.supportsImages) return false
     if (left.defaultStrength !== right.defaultStrength || left.allowOff !== right.allowOff) return false

@@ -1,4 +1,5 @@
 import { accountSwitchReason } from './pool.js'
+import { failureHttpStatus, isAccountScope } from './provider-errors.js'
 
 const NETWORK_CODES = new Set([
   'ETIMEDOUT', 'NETWORK_ERROR', 'ECONNREFUSED', 'ENOTFOUND', 'ECONNRESET',
@@ -14,12 +15,9 @@ export function accountHealth({ error, credit, checkedAt = Date.now() }: { error
       .filter((value): value is string => typeof value === 'string')
       .map(value => value.trim().toUpperCase().replace(/[ -]+/g, '_'))
     const text = String(error.message ?? '').toLowerCase()
-    const parseStatus = (value: unknown) => {
-      const numeric = Number(value)
-      return Number.isInteger(numeric) && numeric > 0 ? numeric : undefined
-    }
-    const status = parseStatus(error.status) ?? parseStatus(error.statusCode) ?? parseStatus(text.match(/http\s*(\d{3})/)?.[1]) ?? 0
-    const capacity = codes.some(value => /^MODEL_(?:BUSY|OVERLOAD|RATE_LIMIT|QUOTA)/.test(value)) ||
+    const status = failureHttpStatus(error) ?? 0
+    const capacity = error.scope !== undefined && !isAccountScope(error.scope) ||
+      codes.some(value => /^(?:MODEL|GLOBAL|SERVER|SERVICE|REQUEST)_(?:BUSY|OVERLOAD|RATE_LIMIT|QUOTA|THROTTL)/.test(value)) ||
       /\bmodel\b.{0,16}\b(?:busy|overload(?:ed)?|rate.limit|quota)\b|模型.{0,12}(?:繁忙|拥堵|限流|额度不足)/.test(text)
     const credentials = codes.some(value => /^(?:AUTHENTICATION_ERROR|PERMISSION_DENIED|ACCESS_DENIED|FORBIDDEN|UNAUTHORIZED|INVALID_(?:API_KEY|CREDENTIALS))$/.test(value))
     const quota = codes.some(value => /^(?:INSUFFICIENT_(?:QUOTA|BALANCE|CREDITS?)|BILLING_HARD_LIMIT_REACHED|PAYMENT_REQUIRED)$/.test(value))

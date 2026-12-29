@@ -1,5 +1,4 @@
-// @ts-nocheck
-import { readProviderFailure } from '../provider-errors.js'
+import { failureHttpStatus, isNegativeFlag, readProviderFailure } from '../provider-errors.js'
 
 /**
  * Server-sent-event parsing for the 码道 chat stream.
@@ -10,19 +9,31 @@ import { readProviderFailure } from '../provider-errors.js'
  * events can be ignored; malformed data must never disappear from a reply.
  */
 
-/**
- * @typedef {object} ParsedEvent
- * @property {string} [text] visible text delta.
- * @property {string} [reasoning] reasoning delta.
- * @property {Array<object>} [toolCalls] tool-call deltas; complete messages receive positional indexes.
- * @property {string} [finish] finish reason.
- * @property {string} [stepFinish] a completed intermediate step, not the response.
- * @property {import('@deepseek-ai/dsh-llm').TokenUsage} [usage] disjoint Host token counts.
- * @property {string} [error] upstream error text.
- * @property {string} [errorCode] original upstream error code.
- * @property {string} [errorType] original upstream error type.
- * @property {boolean} [done] the `[DONE]` sentinel was seen.
- */
+export type ParsedEvent = {
+  text?: string
+  reasoning?: string
+  toolCalls?: Array<{ index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }>
+  finish?: string
+  /** A completed intermediate step, not the response. */
+  stepFinish?: string
+  usage?: import('@deepseek-ai/dsh-llm').TokenUsage
+  error?: string
+  errorStatus?: number
+  errorCode?: string
+  errorType?: string
+  errorScope?: string
+  done?: boolean
+}
+
+/** Count every string that can be accumulated into a Host content block. */
+export function completionByteLength(event: ParsedEvent) {
+  const bytes = (value: unknown) => typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0
+  let size = bytes(event.text) + bytes(event.reasoning)
+  for (const call of event.toolCalls ?? []) {
+    size += bytes(call?.id) + bytes(call?.function?.name) + bytes(call?.function?.arguments)
+  }
+  return size
+}
 
 /**
  * Split a stream buffer into complete blocks, returning the remainder.
@@ -35,7 +46,7 @@ import { readProviderFailure } from '../provider-errors.js'
  * @param {string} buffer accumulated stream text.
  * @returns {{blocks: string[], rest: string}} complete blocks and the trailing partial.
  */
-export function splitSseEvents(buffer) {
+export function splitSseEvents(buffer: string) {
   const decoder = new SseDecoder(Infinity)
   return { blocks: decoder.push(buffer), rest: decoder.finish() }
 }
@@ -47,26 +58,60 @@ export function splitSseEvents(buffer) {
  * even when the pair straddles chunks; bare CR is a valid SSE newline too.
  */
 export class SseDecoder {
-  fragments = []
-  lineLength = 0
-  skipLf = false
-  dropLf = false
-  frameLength = 0
+  #fragments: string[] = []
+  #pages: string[] = []
+  #frameBytes = 0
+  #highSurrogate = false
+  #lineHasText = false
+  #trailingCR?: 'line' | 'separator'
+  readonly #maxFrameBytes: number
 
-  constructor(maxFrameLength = 16 * 1024 * 1024) {
-    this.maxFrameLength = maxFrameLength
+  constructor(maxFrameBytes = 16 * 1024 * 1024) {
+    if (maxFrameBytes !== Infinity && (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 0)) {
+      throw new RangeError('单帧字节限制必须是非负整数')
+    }
+    this.#maxFrameBytes = maxFrameBytes
   }
 
-  push(text) {
-    const blocks = []
+  #append(text: string) {
+    if (!text) return
+    // TextDecoder emits complete code points, but callers can also split a
+    // string between surrogate halves. Two lone halves count as 6 bytes vs 4.
+    const first = text.charCodeAt(0)
+    const paired = this.#highSurrogate && first >= 0xdc00 && first <= 0xdfff
+    this.#frameBytes += Buffer.byteLength(text) - (paired ? 2 : 0)
+    if (this.#frameBytes > this.#maxFrameBytes) {
+      this.#reset()
+      throw new StreamProtocolError('码道对话流单帧超过大小限制')
+    }
+    const last = text.charCodeAt(text.length - 1)
+    this.#highSurrogate = last >= 0xd800 && last <= 0xdbff
+    this.#fragments.push(text)
+    // Coalesce batches without repeatedly copying the full accumulated frame.
+    if (this.#fragments.length === 1024) {
+      this.#pages.push(this.#fragments.join(''))
+      this.#fragments.length = 0
+    }
+  }
+
+  #reset() {
+    this.#pages.length = 0
+    this.#fragments.length = 0
+    this.#frameBytes = 0
+    this.#highSurrogate = false
+    this.#lineHasText = false
+    this.#trailingCR = undefined
+  }
+
+  push(text: string): string[] {
+    const blocks: string[] = []
     let start = 0, cursor = 0
-    if (this.skipLf && text.length > 0) {
-      this.skipLf = false
+    if (this.#trailingCR && text.length > 0) {
       if (text.charCodeAt(0) === 10) {
         cursor = 1
-        if (this.dropLf) start = 1
-        else if (++this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
+        if (this.#trailingCR === 'separator') start = 1
       }
+      this.#trailingCR = undefined
     }
     // Let the native regexp engine skip ordinary payload text. Only newline
     // boundaries need JS state handling, independent of the frame's length.
@@ -74,45 +119,45 @@ export class SseDecoder {
     newlines.lastIndex = cursor
     let match
     while ((match = newlines.exec(text)) !== null) {
-      const length = match.index - cursor
-      this.lineLength += length
-      this.frameLength += length
-      if (this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
-      const blank = this.lineLength === 0
-      this.lineLength = 0
-      this.skipLf = match[0] === '\r' && newlines.lastIndex === text.length
-      this.dropLf = blank
+      const blank = !this.#lineHasText && match.index === cursor
+      this.#lineHasText = false
       if (blank) {
-        this.fragments.push(text.slice(start, match.index))
-        const block = this.fragments.join('').trim()
-        this.fragments = []
-        this.frameLength = 0
+        this.#append(text.slice(start, match.index))
+        const block = this.finish().trim()
         if (block) blocks.push(block)
         start = newlines.lastIndex
-      } else {
-        this.frameLength += match[0].length
-        if (this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
       }
+      if (match[0] === '\r' && newlines.lastIndex === text.length) this.#trailingCR = blank ? 'separator' : 'line'
       cursor = newlines.lastIndex
     }
-    const remaining = text.length - cursor
-    this.lineLength += remaining
-    this.frameLength += remaining
-    if (this.frameLength > this.maxFrameLength) throw new Error('码道对话流单帧超过大小限制')
-    if (start < text.length) this.fragments.push(text.slice(start))
+    if (cursor < text.length) this.#lineHasText = true
+    this.#append(text.slice(start))
     return blocks
   }
 
   /** Return an unterminated final frame and reset this decoder for reuse. */
   finish() {
-    const rest = this.fragments.join('')
-    this.fragments = []
-    this.lineLength = 0
-    this.skipLf = false
-    this.dropLf = false
-    this.frameLength = 0
+    const rest = this.#pages.length
+      ? this.#pages.concat(this.#fragments).join('')
+      : this.#fragments.join('')
+    this.#reset()
     return rest
   }
+}
+
+/** Explicit upstream failures are never successful stop reasons. */
+export function isFailureFinish(value: unknown) {
+  return typeof value === 'string' && /^(?:fail|failed|failure|error|partial_success|abort|aborted|cancelled|canceled)$/i.test(value.trim())
+}
+
+function failedCode(code: unknown) {
+  if (code == null || code === 0 || code === 200) return false
+  return typeof code !== 'string' || !['', '0', '200', 'SUCCESS'].includes(code.trim().toUpperCase())
+}
+
+type WireObject = Record<string, unknown>
+function isRecord(value: unknown): value is WireObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /**
@@ -121,28 +166,31 @@ export class SseDecoder {
  * @param {string} [eventType] explicit SSE event name, when provided.
  * @returns {ParsedEvent} whatever the frame carries; empty when unrecognised.
  */
-export function parseStreamEvent(data, eventType = '') {
+export function parseStreamEvent(data: string, eventType = ''): ParsedEvent {
   const trimmed = data.trim()
   if (eventType === 'error') return errorEvent(trimmed)
   if (trimmed === '') return {}
   if (trimmed === '[DONE]') return { done: true }
 
-  let obj
+  let obj: unknown
   try {
     obj = JSON.parse(trimmed)
   } catch {
     throw new StreamProtocolError('码道对话流包含损坏的 JSON 数据帧')
   }
-  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+  if (!isRecord(obj)) {
     throw new StreamProtocolError('码道对话流数据帧必须为对象')
   }
 
-  /** @type {ParsedEvent} */
-  const out = {}
+  const out: ParsedEvent = {}
+  const usage = isRecord(obj.usage) ? obj.usage : undefined
 
-  // An upstream failure can arrive as a normal-looking frame.
-  if (obj.error || obj.type === 'error' || obj.success === false || obj.ok === false ||
-    (obj.error_code != null && ![0, '0', '', 'SUCCESS', 'success'].includes(obj.error_code))) {
+  // Typed extension events may have their own non-business "code" field.
+  const envelope = !obj.type || obj.choices !== undefined || obj.error_code != null || obj.error_msg != null
+  const status = failureHttpStatus({ status: obj.status, statusCode: obj.statusCode })
+  if (obj.error || isFailureFinish(obj.type) || isNegativeFlag(obj.success) || isNegativeFlag(obj.ok) ||
+    isFailureFinish(obj.status) || (typeof obj.status === 'string' && /^(?:denied|rejected)$/i.test(obj.status.trim())) ||
+    (status !== undefined && status >= 400) || failedCode(obj.error_code) || (envelope && failedCode(obj.code))) {
     return errorEvent(obj)
   }
 
@@ -150,18 +198,25 @@ export function parseStreamEvent(data, eventType = '') {
   if (obj.choices !== undefined && !Array.isArray(obj.choices)) throw new StreamProtocolError('码道对话流 choices 字段无效')
   if (Array.isArray(obj.choices)) {
     // Usage arrives on its own frame with an empty `choices` array.
-    if (obj.usage) out.usage = readUsage(obj.usage)
+    if (usage) out.usage = readUsage(usage)
 
-    const choice = obj.choices[0]
+    const choice: unknown = obj.choices[0]
     if (choice === undefined) return out
-    if (!choice || typeof choice !== 'object' || Array.isArray(choice)) throw new StreamProtocolError('码道对话流 choice 数据无效')
+    if (!isRecord(choice)) throw new StreamProtocolError('码道对话流 choice 数据无效')
 
     const delta = choice.delta ?? choice.message ?? {}
-    if (typeof delta !== 'object' || Array.isArray(delta)) throw new StreamProtocolError('码道对话流增量数据无效')
+    if (!isRecord(delta)) throw new StreamProtocolError('码道对话流增量数据无效')
     for (const field of ['content', 'reasoning_content', 'reasoning']) {
       if (delta[field] != null && typeof delta[field] !== 'string') throw new StreamProtocolError(`码道对话流 ${field} 字段无效`)
     }
     if (delta.tool_calls != null && !Array.isArray(delta.tool_calls)) throw new StreamProtocolError('码道对话流工具调用字段无效')
+    // Legacy function_call deltas represent exactly one call, without an id.
+    if (delta.function_call != null) {
+      if (!isRecord(delta.function_call) || (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0)) {
+        throw new StreamProtocolError('码道对话流工具调用字段无效')
+      }
+      out.toolCalls = [{ index: 0, function: delta.function_call }]
+    }
     if (choice.finish_reason != null && choice.finish_reason !== '') {
       if (typeof choice.finish_reason !== 'string' || !choice.finish_reason.trim()) throw new StreamProtocolError('码道对话流完成原因无效')
       out.finish = choice.finish_reason.trim()
@@ -174,17 +229,19 @@ export function parseStreamEvent(data, eventType = '') {
     // Complete messages omit stream indexes; their array order supplies the
     // identity that fragmented deltas already carry explicitly.
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+      // Keep malformed elements intact for the adapter's per-call validation.
+      const calls: NonNullable<ParsedEvent['toolCalls']> = delta.tool_calls
       if (choice.delta == null) {
-        const used = new Set(delta.tool_calls.flatMap(call =>
+        const used = new Set(calls.flatMap(call =>
           call && typeof call === 'object' && !Array.isArray(call) && Number.isSafeInteger(call.index) ? [call.index] : []))
         let next = 0
-        out.toolCalls = delta.tool_calls.map(call => {
+        out.toolCalls = calls.map(call => {
           if (!call || typeof call !== 'object' || Array.isArray(call) || call.index !== undefined) return call
           while (used.has(next)) next += 1
           used.add(next)
           return { ...call, index: next++ }
         })
-      } else out.toolCalls = delta.tool_calls
+      } else out.toolCalls = calls
     }
     return out
   }
@@ -208,11 +265,11 @@ export function parseStreamEvent(data, eventType = '') {
     if (typeof finish !== 'string' || !finish.trim()) throw new StreamProtocolError('码道对话流完成原因无效')
     if (type === 'finish') out.finish = finish.trim()
     else out.stepFinish = finish.trim()
-    if (obj.usage) out.usage = readUsage(obj.usage)
+    if (usage) out.usage = readUsage(usage)
     return out
   }
-  if ((!type || type === 'usage') && obj.usage && typeof obj.usage === 'object' && !Array.isArray(obj.usage)) {
-    out.usage = readUsage(obj.usage)
+  if ((!type || type === 'usage') && usage) {
+    out.usage = readUsage(usage)
   }
   if (type === 'message.part.updated') {
     throw new StreamProtocolError('码道对话流返回了不支持的消息快照事件')
@@ -223,31 +280,33 @@ export function parseStreamEvent(data, eventType = '') {
 
 /** Kept independent of transport so parsing never retries or mutates a request. */
 export class StreamProtocolError extends Error {
-  constructor(message) {
+  constructor(message: string) {
     super(message)
     this.name = 'StreamProtocolError'
   }
 }
 
 /** Keep provider codes separate from the message used for diagnostics. */
-function errorEvent(value) {
+function errorEvent(value: unknown): ParsedEvent {
   const failure = readProviderFailure(value)
   return {
     error: failure.message || 'upstream stream error',
+    ...(failure.status === undefined ? {} : { errorStatus: failure.status }),
     ...(failure.code === undefined ? {} : { errorCode: failure.code }),
     ...(failure.type === undefined ? {} : { errorType: failure.type }),
+    ...(failure.scope === undefined ? {} : { errorScope: failure.scope }),
   }
 }
 
 /** Convert wire usage into the Host's disjoint input/cache buckets. */
-function readUsage(usage) {
+function readUsage(usage: WireObject): NonNullable<ParsedEvent['usage']> {
   // Validate each alias before choosing it: an invalid primary field must not
   // hide a valid fallback, and an explicit zero must win over later aliases.
-  const count = (...values) => {
-    const value = values.find(value => typeof value === 'number' && value >= 0 && value <= Number.MAX_SAFE_INTEGER)
+  const count = (...values: unknown[]) => {
+    const value = values.find((value): value is number => typeof value === 'number' && value >= 0 && value <= Number.MAX_SAFE_INTEGER)
     return value === undefined ? undefined : Math.floor(value)
   }
-  const details = value => value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+  const details = (value: unknown) => isRecord(value) ? value : undefined
   const promptDetails = details(usage.prompt_tokens_details)
   const camelPromptDetails = details(usage.promptTokensDetails)
   const responseDetails = details(usage.input_tokens_details)
@@ -273,7 +332,7 @@ function readUsage(usage) {
   let reasoning = count(
     outputDetails?.reasoning_tokens, outputDetails?.reasoningTokens,
     camelOutputDetails?.reasoning_tokens, camelOutputDetails?.reasoningTokens,
-    usage.output_tokens_details?.reasoning_tokens, usage.outputTokensDetails?.reasoningTokens,
+    details(usage.output_tokens_details)?.reasoning_tokens, details(usage.outputTokensDetails)?.reasoningTokens,
     usage.reasoning_tokens, usage.reasoningTokens,
   )
 
@@ -300,7 +359,7 @@ function readUsage(usage) {
   const completeInput = aggregateInput !== undefined || input !== undefined && cacheRead !== undefined && cacheWrite !== undefined
   // Missing buckets are unknown, not confirmed zero: a partial report only
   // establishes a lower bound. Complete aggregates must match exactly.
-  const totalConsistent = completeInput && output !== undefined ? total === knownTotal : total >= knownTotal
+  const totalConsistent = total !== undefined && (completeInput && output !== undefined ? total === knownTotal : total >= knownTotal)
   return {
     inputTokens: uncached,
     outputTokens: output ?? 0,

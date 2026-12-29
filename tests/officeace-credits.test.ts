@@ -91,6 +91,18 @@ test('a point quota cannot outlive its subscription or restore an inactive plan'
   assert.deepEqual(await readOfficeCredits(token, signal), { credits: 350 })
 })
 
+test('failed subscription details cannot produce a partial or stale balance', async () => {
+  const bonus = { points: 10, current_value: 0 }
+  for (const details of [
+    { skus: [{ status: 'FAILED', quotas: [quota] }] },
+    { skus: [{ quotas: [{ ...quota, success: false }] }] },
+    { bonus_skus: [bonus, { ...bonus, error_code: 'failed' }] },
+  ]) {
+    request.mockResolvedValueOnce(Response.json(details))
+    await assert.rejects(readOfficeCredits(token, signal), InputError)
+  }
+})
+
 test('zero or failed awards cannot confirm a successful check-in', async () => {
   request.mockResolvedValueOnce(Response.json({ bonus_skus: [{ points: '0' }] }))
   assert.deepEqual(await claimOfficeCredits(token, signal), { claimed: 0, already: true })
@@ -110,6 +122,8 @@ test('an empty successful claim is distinct from transport, validation or busine
     for (const respond of [
       () => new Response(token.sk, { status: 401 }),
       () => new Response(null, { status: 302 }),
+      () => new Response(null, { status: 202 }),
+      () => Response.json(stale, { status: 206 }),
       () => new Response(token.sk),
       () => new Response(JSON.stringify(stale), { headers: { 'content-length': '2000000' } }),
       () => Response.json({ success: false, message: token.sk, ...stale }),

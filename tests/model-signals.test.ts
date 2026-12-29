@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseWorkBuddyPromos, resolveModelPromo } from '../src/promo.ts'
+import { parseWorkBuddyPromos, promosByModel, resolveModelPromo } from '../src/promo.ts'
 import { discoverModels } from '../src/models.ts'
 import { MODELS_PATH, TENANT_SETTINGS_PATH, THINKING_VARIANTS_PATH } from '../src/gateway.ts'
 import { Catalog } from '../src/catalog.ts'
@@ -100,6 +100,7 @@ await check('builtin schedules use the declared timezone and accept daily minute
   assert.notEqual(resolveModelPromo(minutes, at('11:00:00'))?.label, '错峰折扣')
   const allDay = { time_slots: { off_peak: { ...offPeak, duration: 24 } } }
   assert.equal(resolveModelPromo(allDay, at('12:00:00'))?.label, '错峰折扣')
+  assert.match(resolveModelPromo(allDay, at('12:00:00'))!.tooltip.zh, /00:00–24:00/)
 })
 
 await check('malformed or unsupported builtin schedules never claim a night discount', () => {
@@ -172,6 +173,7 @@ test('a malformed cached promotion cannot break other badges or appear outside i
     schedule: { timezone: 'Asia/Shanghai', daily: [{ start: '21:00', end: '24:00' }] },
   }], [{ modelIds: ['m1'], badge: { label: '普通倍率' } }])
   for (const invalid of [null, { ...candidate, daily: null }, { ...candidate, daily: [{}, null] },
+    { ...candidate, dailyDeclared: false }, { ...candidate, daily: [{ start: '09:00', end: '09:00' }] },
     { ...candidate, daily: [...candidate.daily!, null] }, { ...candidate, daily: [{ start: 'x', end: 'x' }] },
     { ...candidate, modelIds: ['m2'] }, { ...candidate, label: {} }]) {
     const promoCandidates = [invalid, fallback] as typeof candidate[]
@@ -186,9 +188,24 @@ test('an invalid promotion schedule cannot turn a timed offer into an all-day ba
     promoCandidates: parseWorkBuddyPromos([{ modelIds: ['m1'], badge: { label: '时段优惠' }, schedule }], []),
   }, at(time))
   for (const schedule of ['bad', [], { validFrom: 5 }, { validUntil: [] },
+    { ...daily, daily: [{ start: '09:00', end: '09:00' }] },
     { ...daily, daily: [{ start: '24:00', end: '24:00' }] }]) {
     assert.equal(resolve(schedule), undefined)
   }
   assert.equal(resolve(daily)?.label, '时段优惠')
   assert.equal(resolve(daily, '00:00:00'), undefined)
+})
+
+test('shared offers keep only the matching membership on each row and preserve the original roster', () => {
+  const ids = Array.from({ length: 1000 }, (_, index) => 'model-' + index)
+  const offers = parseWorkBuddyPromos([{ modelIds: ids, badge: { label: '限时体验' } }], [])
+  const index = promosByModel(offers)
+  assert.equal(index.size, ids.length)
+  for (const id of ids) {
+    const promoCandidates = index.get(id)!
+    assert.deepEqual(promoCandidates[0].modelIds, [id])
+    assert.equal(resolveModelPromo({ id, promoCandidates })?.label, '限时体验')
+    assert.equal(resolveModelPromo({ id: 'unrelated', promoCandidates }), undefined)
+  }
+  assert.deepEqual(offers[0].modelIds, ids)
 })

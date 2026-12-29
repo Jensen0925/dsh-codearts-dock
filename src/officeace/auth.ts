@@ -5,6 +5,7 @@ import { createDpopKey, createPkce, dpopProof, parseCredentials, TOKEN_URL, type
 import { readResponseText } from '../http-response.js'
 import { InputError, StateConflictError } from '../preferences.js'
 import { signRequest } from '../protocol/sign.js'
+import { authorizationFailure } from './contract.js'
 import { OfficeAceClient } from './transport.js'
 import type { NativeAccount, OfficeAceStore } from './store.js'
 
@@ -28,6 +29,7 @@ type Access = { client: OfficeAceClient; subject: string; label: string; catalog
 type Login = {
   id: string; state: string; key: KeyObject; verifier: string; controller: AbortController
   expiresAt: number; previous?: NativeAccount; busy: boolean
+  accountIds: ReadonlyMap<string, string>
 }
 
 /** Expired grants remain readable after a restart so the owner can reauthorize. */
@@ -62,7 +64,7 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, fail
       }
       return response
     }), live)
-    if (response.redirected || !response.ok || [202, 204].includes(response.status)) {
+    if (response.redirected || !response.ok || [202, 204, 206].includes(response.status)) {
       void response.body?.cancel().catch(() => {})
       if (poll && !response.redirected && [202, 204, 404].includes(response.status)) return null
       throw new InputError(failure + '（HTTP ' + response.status + '）')
@@ -71,7 +73,7 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, fail
     live.throwIfAborted()
     if (!text.trim() && poll) return null
     const dto = JSON.parse(text)
-    if (!dto || typeof dto !== 'object' || Array.isArray(dto) || dto.error || dto.error_code || dto.success === false || dto.ok === false) throw new InputError(failure)
+    if (authorizationFailure(dto, poll)) throw new InputError(failure)
     return dto
   } catch (error) {
     signal.throwIfAborted()
@@ -156,6 +158,12 @@ export class OfficeAuthorization {
     const starting = this.#starting = new AbortController()
     const live = AbortSignal.any([signal, starting.signal, this.owner])
     try {
+      // A generic login only reveals its subject after authorization. Keep the
+      // original IDs for this attempt so a removal between polls is observable.
+      const accountIds = new Map<string, string>()
+      for (const account of this.store.state.accounts) {
+        if (account.kind === 'native') accountIds.set(account.grant.subject, account.id)
+      }
       const { state } = await request(CLAW + '/auth/state', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       }, live, '无法发起果办授权，请检查华为云连接')
@@ -170,7 +178,7 @@ export class OfficeAuthorization {
       page.searchParams.set('service', authorization.href)
       live.throwIfAborted()
       const id = randomUUID()
-      this.#login = { id, previous, state, key: createDpopKey(), verifier, controller: new AbortController(),
+      this.#login = { id, previous, accountIds, state, key: createDpopKey(), verifier, controller: new AbortController(),
         expiresAt: Date.now() + LOGIN_LIFETIME, busy: false }
       this.#timer = setTimeout(() => this.#clear(), LOGIN_LIFETIME)
       this.#timer.unref?.()
@@ -184,7 +192,7 @@ export class OfficeAuthorization {
   }
 
   async poll(id: unknown, signal: AbortSignal, save: (result: {
-    previous?: NativeAccount; grant: Grant; label: string; rows: Record<string, unknown>[]
+    previous?: NativeAccount; originalId?: string; grant: Grant; label: string; rows: Record<string, unknown>[]
   }) => void) {
     const login = this.#login
     if (!login || id !== login.id || Date.now() >= login.expiresAt) throw invalidLogin()
@@ -197,7 +205,7 @@ export class OfficeAuthorization {
       url.searchParams.set('state', login.state)
       const dto = await request(url.href, { headers: { Accept: 'application/json' } }, live, '无法确认果办授权状态，请重试', true)
       if ([dto?.state, dto?.data?.state].some(state => state !== undefined && state !== login.state)) throw invalidLogin()
-      const code = dto?.data?.code ?? dto?.code
+      const code = dto && Object.hasOwn(dto, 'data') ? dto.data?.code : dto?.code
       if (code == null || code === '') return pending
       if (!printable(code, 8192)) throw invalidLogin()
       const token = await exchange(login.key, {
@@ -212,7 +220,10 @@ export class OfficeAuthorization {
       if (Date.now() >= login.expiresAt) throw invalidLogin()
       const proof = login.key.export({ format: 'der', type: 'pkcs8' }).toString('base64')
       this.#access.set(token, access)
-      save({ previous: login.previous, grant: { subject: access.subject, proof, token }, label: access.label, rows })
+      save({
+        previous: login.previous, originalId: login.accountIds.get(access.subject),
+        grant: { subject: access.subject, proof, token }, label: access.label, rows,
+      })
       this.#clear()
       return { ok: true, stage: 'complete' }
     } catch (error) {
@@ -225,7 +236,7 @@ export class OfficeAuthorization {
   async token(account: NativeAccount, signal: AbortSignal) {
     signal.throwIfAborted()
     const grant = account.grant
-    if (this.store.active !== account) throw new StateConflictError('果办账号已变更，请重试')
+    if (this.store.active !== account || !this.store.isCurrent()) throw new StateConflictError('果办账号已变更，请重试')
     const remaining = Date.parse(grant.token.expiration) - Date.now()
     if (remaining <= 120_000 && grant.token.refreshToken) {
       // Rotation consumes a one-use refresh token. Finish and persist it even
@@ -235,15 +246,15 @@ export class OfficeAuthorization {
         const original = grant.token
         pending = exchange(proofKey(grant.proof), {
           grant_type: 'refresh_token', refresh_token: original.refreshToken,
-        }, this.owner, original).then(next => {
-          this.store.rotate(grant, original, next, this.owner)
-        }).finally(() => this.#renewing.delete(grant))
+        }, this.owner, original)
+          .then(next => this.store.rotate(account.id, grant, original, next, this.owner))
+          .finally(() => this.#renewing.delete(grant))
         this.#renewing.set(grant, pending)
       }
       await waitWithSignal(pending, signal)
     }
     signal.throwIfAborted()
-    if (this.store.active !== account) throw new StateConflictError('果办账号已变更，请重试')
+    if (this.store.active !== account || !this.store.isCurrent()) throw new StateConflictError('果办账号已变更，请重试')
     if (Date.parse(grant.token.expiration) <= Date.now()) throw expired()
     return grant.token
   }
@@ -257,7 +268,7 @@ export class OfficeAuthorization {
       this.#access.set(token, access)
     }
     signal.throwIfAborted()
-    if (this.store.active !== account || account.grant.token !== token) throw new StateConflictError('果办授权已变化，请重试')
+    if (this.store.active !== account || !this.store.isCurrent() || account.grant.token !== token) throw new StateConflictError('果办授权已变化，请重试')
     return access
   }
 }

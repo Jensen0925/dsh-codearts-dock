@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Isolated, in-memory screenshot host for the shipped client; no upstream services. */
-import { createServer } from 'node:http'
+import { createServer, type RequestListener } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
@@ -11,7 +11,10 @@ const prefix = '/plugins/dsh-codearts-dock'
 const demoNow = Date.parse('2026-12-02T01:21:00.000Z')
 
 /** Optional development dependencies resolve from the caller's chosen runtime. */
-export async function createMarketPreview({ runtimeRoot = root } = {}) {
+export async function createMarketPreview({ runtimeRoot = root, pluginRoutes }: {
+  runtimeRoot?: string
+  pluginRoutes?: ReadonlyMap<string, RequestListener>
+} = {}) {
   const require = createRequire(resolve(runtimeRoot, 'package.json'))
   const { build } = require('esbuild')
   const runtime = await build({
@@ -58,7 +61,9 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
     { id: 'openpangu-2.0-pro', name: 'OpenPangu-2.0-Pro', context: 524288, ratio: '0.7x', supportsImages: false, strengths: [] },
   ].map(model => ({ ...model, maxOutput: 32768, declaredImages: model.supportsImages, defaults: { context: model.context }, overrides: {} }))
   const accountRows = () => accounts.map(account => ({ ...account, active: account.id === activeId }))
-  const modelData = () => ({ ok: true, source: 'gateway', refreshedAt: demoNow, enabledIds, models })
+  let modelRevision = 0
+  const modelData = () => ({ ok: true, source: 'gateway', scope: activeId, selectionRevision: String(modelRevision),
+    catalogRevision: 'demo', refreshedAt: demoNow, enabledIds, models })
 
   // Match the catalog size while keeping the two providers' demo state independent.
   const officeModels = models.map(({ promo, ...model }) => ({ ...model, compatible: true, enabled: enabledIds.includes(model.id) }))
@@ -136,6 +141,8 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
       return { ok: true, elapsedMs: body.modelId === 'GLM-5.2' ? 2420 : 1280, demo: true }
     },
     'POST /models/select': body => {
+      if (body.scope !== activeId || body.selectionRevision !== String(modelRevision)) return { ok: false, error: '演示目录已变化' }
+      modelRevision++
       if (body.enabledIds === null) enabledIds = null
       else if (Array.isArray(body.enabledIds)) enabledIds = body.enabledIds.filter(id => models.some(model => model.id === id))
       for (const model of models) if (body.overrides?.[model.id]) model.overrides = body.overrides[model.id]
@@ -150,7 +157,7 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
     },
     'POST /activities/clear': () => ({ ok: true }),
   }
-  const html = `<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>码道驿站 · 市场演示预览</title><style>
+  const html = `<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>码果驿站 · 市场演示预览</title><style>
 *{box-sizing:border-box}html{color-scheme:light}body{margin:0;font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);-webkit-font-smoothing:antialiased}
 :root{--dsw-alias-label-primary:#111215;--dsw-alias-label-secondary:#646971;--dsw-alias-label-tertiary:#858a93;--dsw-alias-label-dimmed:#a9adb5;--dsw-alias-border-l2:#dedfe3;--dsw-alias-border-l1:#ededf0;--dsw-alias-bg-base:#fff;--dsw-alias-bg-l1:#f6f7f8;--dsw-alias-bg-secondary:#f6f7f8;--dsw-alias-bg-layer-1:#f6f7f8;--dsw-alias-bg-layer-2:#fff;--dsw-alias-bg-layer-3:#fff;--dsw-alias-bg-overlay:#fff;--dsw-alias-brand-primary:#5686fe;--dsw-alias-state-success-primary:#22a06b;--dsw-alias-state-warn-primary:#b97c0a;--dsw-alias-state-error-primary:#ef4444;--dsw-alias-interactive-bg-hover:rgba(15,23,42,.06);--dsw-alias-interactive-bg-pressed:rgba(15,23,42,.10);--dsw-radius-sm:8px;--dsw-radius-xl:16px}
 :root[data-theme=dark]{color-scheme:dark;--dsw-alias-label-primary:#e6e6e6;--dsw-alias-label-secondary:#b6b8be;--dsw-alias-label-tertiary:#999;--dsw-alias-label-dimmed:#696e78;--dsw-alias-border-l2:#36373b;--dsw-alias-border-l1:#2c2d31;--dsw-alias-bg-base:#1c1d21;--dsw-alias-bg-l1:#202126;--dsw-alias-bg-secondary:#202126;--dsw-alias-bg-layer-1:#202126;--dsw-alias-bg-layer-2:#24262c;--dsw-alias-bg-layer-3:#202126;--dsw-alias-bg-overlay:#26282e;--dsw-alias-state-success-primary:#3fb950;--dsw-alias-state-warn-primary:#e8b34b;--dsw-alias-state-error-primary:#e5534b;--dsw-alias-interactive-bg-hover:rgba(127,127,127,.14);--dsw-alias-interactive-bg-pressed:rgba(127,127,127,.2)}
@@ -170,6 +177,12 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
     if (path.startsWith(prefix + '/')) {
       const route = `${req.method} ${path.slice(prefix.length)}`
       requests.push(route)
+      if (pluginRoutes) {
+        const registered = pluginRoutes.get(path)
+        if (registered) return registered(req, res)
+        res.writeHead(404).end()
+        return
+      }
       const handler = routes[route]
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
       if (!handler) { res.writeHead(404).end(JSON.stringify({ ok: false, error: 'Unsupported demo route' })); return }
@@ -195,6 +208,6 @@ window.__ModuleLoader__={load(def){const plugin=def.factory(id=>{if(id==='react'
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const runtimeArg = process.argv.find(arg => arg.startsWith('--runtime-root='))
   const preview = await createMarketPreview({ runtimeRoot: runtimeArg ? resolve(runtimeArg.slice('--runtime-root='.length)) : root })
-  console.log(`CodeArts Dock demo preview: ${preview.url} (memory-only; no upstream calls)`)
+  console.log(`Maguo Dock demo preview: ${preview.url} (memory-only; no upstream calls)`)
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await preview.close(); process.exit(0) })
 }

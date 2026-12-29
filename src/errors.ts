@@ -6,3 +6,7 @@ export function errorMessage(error: unknown): string {
   }
   return String(error)
 }
+
+/** Shared by the local repositories and surfaced as 400/409 by their routes. */
+export class InputError extends Error { declare readonly status?: number }
+export class StateConflictError extends InputError { readonly status = 409 }

@@ -9,6 +9,7 @@
 
 import { getSts } from '../src/sts.ts'
 import { MadaoClient } from '../src/gateway.ts'
+import type { ParsedEvent } from '../src/protocol/sse.ts'
 
 const ak = process.env.CODEARTS_DOCK_AK
 const sk = process.env.CODEARTS_DOCK_SK
@@ -29,12 +30,16 @@ const key = await client.ensureSessionKey()
 console.log(`✓ 会话密钥 keyId=${key.keyId}`)
 
 const models = await client.getJson('/v1/model/builtin')
-console.log(`✓ 模型清单 ${models?.builtinModels?.length} 个`)
+const data = models && typeof models === 'object' && 'data' in models ? models.data : undefined
+const builtin = (value: unknown) => value && typeof value === 'object' && 'builtinModels' in value ? value.builtinModels : undefined
+const rows = builtin(models) ?? builtin(data)
+if (!Array.isArray(rows)) throw new Error('模型清单响应格式无效')
+console.log(`✓ 模型清单 ${rows.length} 个`)
 
 let text = ''
 let reasoning = ''
-let usage = null
-let finish = null
+let usage: ParsedEvent['usage'] | null = null
+let finish: ParsedEvent['finish'] | null = null
 const chatStarted = Date.now()
 for await (const event of client.streamChat({
   model: 'glm-5.3-flash',

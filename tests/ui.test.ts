@@ -7,7 +7,7 @@ import vm from 'node:vm'
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 type TestNode = { type: any; props: Record<string, any> }
-type RequestOptions = { method?: string; body?: string; signal?: AbortSignal; mode?: string; redirect?: string; credentials?: string }
+type RequestOptions = { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal; mode?: string; redirect?: string; credentials?: string }
 type PendingRequest = {
   path: string
   options: RequestOptions
@@ -23,7 +23,7 @@ function latest<T>(items: T[]): T {
   return item
 }
 const initialModels = {
-  ok: true, source: 'cache', enabledIds: null, refreshedAt: 1,
+  ok: true, source: 'cache', selectionRevision: 'rev-1', catalogRevision: 'roster-1', enabledIds: null, refreshedAt: 1,
   models: [
     { id: 'reasoner', name: 'Reasoner', strengths: ['high', 'max'], defaultStrength: 'max', allowOff: false, supportsImages: true, overrides: { images: true, allowOff: false, defaultStrength: 'max' }, ratio: '0.7x' },
     { id: 'coder', name: 'Coder', strengths: [], supportsImages: false, overrides: null, ratio: '1x' },
@@ -80,6 +80,14 @@ function harness(surface = 'settings', rootProps = {}, host: {
     useRef: (initial) => {
       const [instance, index] = state()
       return instance.hooks[index] ??= { current: initial }
+    },
+    useMemo: (create, deps) => {
+      const [instance, index] = state()
+      const previous = instance.hooks[index]
+      if (!previous || deps.some((dep, i) => !Object.is(dep, previous.deps[i]))) {
+        instance.hooks[index] = { value: create(), deps }
+      }
+      return instance.hooks[index].value
     },
     useCallback: (fn, deps) => {
       const [instance, index] = state()
@@ -149,7 +157,7 @@ function harness(surface = 'settings', rootProps = {}, host: {
         return { ok: true, text: async () => JSON.stringify(result) }
       }
       return new Promise((resolve, reject) => {
-        pending.push({ path, options, resolve: (body) => resolve({ ok: true, text: async () => JSON.stringify(body) }), reject })
+        pending.push({ path, options, resolve: body => resolve(body instanceof Response ? body : { ok: true, text: async () => JSON.stringify(body) }), reject })
       })
     },
     window: { localStorage: host.localStorage,
@@ -271,13 +279,29 @@ function harness(surface = 'settings', rootProps = {}, host: {
   return { render, mountComposer, dispatchStorage, focus, findAll, one, text, settle, fail, pending, writes, posted, backgroundCredits, intervals, intervalDelays, copied, postResponses, confirmations, controls, downloads, exposed, popups, browserOpens, externalUrls, clearedIntervals, unmount, composerSeat }
 }
 
+function openModelEditor(app) {
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+}
+
+function fixtureResponse(responses, path) {
+  if (path === '/models?view=summary' && !(path in responses)) {
+    const { ok, source, loading, providerEnabled, error, refreshedAt, models, enabledIds } = responses['/models']
+    const enabled = models.filter(model => !enabledIds || enabledIds.includes(model.id))
+    const compatible = enabled.filter(model => (model.context ?? Infinity) >= (model.minContextWindow ?? 131072))
+    return { ok, source, loading, providerEnabled, error, refreshedAt,
+      counts: { total: models.length, enabled: enabled.length, compatible: compatible.length } }
+  }
+  assert.ok(path in responses, `Unexpected request ${path}`)
+  return responses[path]
+}
+
 async function flushSettings(instance, responses) {
   await new Promise(setImmediate)
   let turns = 0
   while (instance.pending.length && turns++ < 20) {
     const path = instance.pending[0].path
-    assert.ok(path in responses, `Unexpected request ${path}`)
-    await instance.settle(path, responses[path])
+    await instance.settle(path, fixtureResponse(responses, path))
   }
   assert.equal(instance.pending.length, 0)
   instance.render()
@@ -802,6 +826,33 @@ test('OfficeAce native and gateway accounts share the name dialog, keep the draf
   }
 })
 
+test('OfficeAce keeps a conflicting rename draft visible until the user reviews and retries it', async () => {
+  const app = openOfficeSettings()
+  await app.settle('/officeace/status', officeReady)
+  await app.click('修改名称')
+  app.field('账号名称', '我的草稿')
+  const path = '/officeace/accounts/rename'
+  app.postResponses.set(path, Response.json({ ok: false }, { status: 409 }))
+  const save = app.submit()
+  await new Promise(setImmediate)
+  const updated = { ...officeGateway, label: '另一窗口的名称', updatedAt: 2 }
+  await app.settle('/officeace/status', { ...officeReady, accounts: [updated] })
+  await save
+  const dialog = app.one(node => node.type === 'dialog', app.panel())
+  assert.equal(app.input('账号名称').props.value, '我的草稿')
+  assert.match(app.text(dialog), /另一窗口的名称/)
+  assert.match(app.text(app.one(node => node.props.role === 'alert', dialog)), /请核对后再操作/)
+  assert.equal(app.writes.length, 1)
+
+  app.postResponses.set(path, { ...officeReady, accounts: [{ ...updated, label: '我的草稿' }] })
+  await app.submit()
+  assert.deepEqual(latest(app.writes), { path, body: {
+    id: updated.id, updatedAt: updated.updatedAt, previousLabel: updated.label, label: '我的草稿',
+  } })
+  assert.equal(app.findAll(node => node.type === 'dialog').length, 0)
+  app.unmount()
+})
+
 test('OfficeAce links only an available Harness provider and disconnects without editing its credentials', async () => {
   const app = openOfficeSettings()
   await app.settle('/officeace/status', officeEmpty)
@@ -1054,6 +1105,31 @@ test('OfficeAce native credits and check-in target only the current account, eve
   app.unmount()
 })
 
+test('OfficeAce shows failed balance reads without a previous result and clears the warning on recovery', async () => {
+  const app = openOfficeSettings()
+  const refresh = async () => {
+    const pending = app.click('刷新')
+    await app.settle('/officeace/status', officeSignedIn)
+    await pending
+    await new Promise(setImmediate)
+    app.render()
+  }
+  app.postResponses.set('/officeace/credits', { ok: false, error: 'PRIVATE' })
+  await app.settle('/officeace/status', officeSignedIn)
+  await new Promise(setImmediate)
+  await refresh()
+  assert.equal(app.backgroundCredits.length, 2)
+  const warning = app.one(node => node.props.className === 'dcad-credit-status', app.panel())
+  assert.equal(warning.props.role, 'status')
+  assert.match(app.text(warning), /积分暂时无法读取，请重试/)
+  assert.doesNotMatch(app.text(app.panel()), /PRIVATE|上次结果/)
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 0 })
+  await refresh()
+  assert.equal(app.text(app.one(node => node.props.className === 'dcad-account-credits', app.panel())), '0')
+  assert.doesNotMatch(app.text(app.panel()), /积分暂时无法读取/)
+  app.unmount()
+})
+
 test('OfficeAce discards an old account balance response after switching accounts', async () => {
   const app = openOfficeSettings()
   const second = { ...officeNative, id: 'native-2', label: '果办 B' }
@@ -1094,6 +1170,29 @@ test('OfficeAce refreshes the active account on a balance conflict from another 
   assert.deepEqual(app.backgroundCredits.map(item => item.body.id), [officeNative.id, second.id])
   assert.equal(app.button('已签到').props.disabled, true)
   assert.deepEqual(app.findAll(node => node.props.className === 'dcad-account-credits', app.panel()).map(app.text), ['45', '—'])
+  app.unmount()
+})
+
+test('OfficeAce clears the previous check-in notice when a balance conflict reveals another account', async () => {
+  const app = openOfficeSettings()
+  const second = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, accounts: [officeNative, second] }
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 12 })
+  await app.settle('/officeace/status', status)
+  await new Promise(setImmediate)
+  app.postResponses.set('/officeace/claim', { ok: true, already: false, claimed: 10, claimedAt: app.controls.now })
+  app.postResponses.set('/officeace/credits', Response.json({ ok: false }, { status: 409 }))
+  await app.click('手动签到')
+  await new Promise(setImmediate)
+  assert.match(app.text(app.panel()), /签到成功，已领取 10 积分/)
+
+  app.postResponses.set('/officeace/credits', { ok: true, credits: 55 })
+  await app.settle('/officeace/status', { ...status, activeId: second.id,
+    accounts: [{ ...officeNative, claimedAt: app.controls.now }, second] })
+  await new Promise(setImmediate)
+  app.render()
+  assert.match(app.text(app.panel()), /首选果办 B.*积分55.*未签到/)
+  assert.doesNotMatch(app.text(app.panel()), /签到成功/)
   app.unmount()
 })
 
@@ -1743,21 +1842,21 @@ test('native Models card follows Dock updates and opens its model tab once', asy
       } }
     },
   })
-  assert.deepEqual(app.pending.map(request => request.path), ['/models'])
-  await app.settle('/models', { ...initialModels, enabledIds: ['reasoner'] })
+  assert.deepEqual(app.pending.map(request => request.path), ['/models?view=summary'])
+  await app.settle('/models?view=summary', { ok: true, source: 'cache', counts: { total: 2, enabled: 1, compatible: 1 } })
   assert.match(app.text(app.render()), /已启用 1 \/ 2 个模型 · 本地缓存/)
   update!('codearts')
   assert.equal(app.pending.length, 0)
   update!('codearts-dock')
   update!('codearts-dock')
   assert.equal(app.pending[0].options.signal?.aborted, true)
-  await app.settle('/models', initialModels)
+  await app.settle('/models?view=summary', initialModels)
   assert.match(app.text(app.render()), /正在同步模型目录/)
-  await app.settle('/models', { ...initialModels, source: 'gateway', enabledIds: [] })
+  await app.settle('/models?view=summary', { ...initialModels, source: 'gateway', enabledIds: [] })
   assert.match(app.text(app.render()), /已启用 0 \/ 2 个模型/)
   assert.doesNotMatch(app.text(app.render()), /本地缓存/)
   update!('codearts-dock')
-  await app.settle('/models', { ...initialModels, source: 'gateway', error: 'PRIVATE', models: [
+  await app.settle('/models?view=summary', { ...initialModels, source: 'gateway', error: 'PRIVATE', models: [
     { id: 'short', context: 32768 }, { id: 'long', context: 262144 },
   ] })
   assert.match(app.text(app.render()), /已启用 2 \/ 2 个模型 · 聊天可选 1 个 · 刷新失败/)
@@ -1785,7 +1884,7 @@ test('native Models card isolates unrelated providers and stays usable offline',
   const app = harness('provider-card', { provider: { provider: 'codearts-dock' } }, {
     get() { throw new Error('unavailable service') },
   })
-  await app.fail('/models')
+  await app.fail('/models?view=summary')
   assert.match(app.text(app.render()), /暂时无法读取模型目录/)
   app.one(node => node.type === 'button' && app.text(node) === '管理模型').props.onClick()
   app.unmount()
@@ -1832,13 +1931,13 @@ test('composer credits stay hidden when the host has no model projection hook', 
 
 test('Dock promotions stay with their provider when both plugins expose the same model', async () => {
   const props = {
-    provider: { id: 'codearts-dock', name: '码道驿站 CodeArts Dock' },
+    provider: { id: 'codearts-dock', name: '码果驿站 Maguo Dock' },
     model: { id: 'reasoner', name: 'Shared Reasoner', badge: { text: 'Original badge', tone: 'info' } },
     placement: 'option',
     selected: true,
   }
   const app = harness('model-label', props)
-  await app.settle('/models', {
+  await app.settle('/models?view=promotions', {
     models: [{ id: 'reasoner', promo: { shortLabel: 'Dock offer', label: 'Dock offer' } }],
   })
   assert.match(app.text(app.render()), /Dock offer/)
@@ -1861,13 +1960,13 @@ test('Dock promotions stay with their provider when both plugins expose the same
 
 test('a model switch hides the previous model promotion before the new lookup settles', async () => {
   const props = {
-    provider: { id: 'codearts-dock', name: '码道驿站 CodeArts Dock' },
+    provider: { id: 'codearts-dock', name: '码果驿站 Maguo Dock' },
     model: { id: 'reasoner', name: 'Reasoner' },
     placement: 'option',
     selected: true,
   }
   const app = harness('model-label', props)
-  await app.settle('/models', {
+  await app.settle('/models?view=promotions', {
     models: [
       { id: 'reasoner', promo: { shortLabel: 'Reasoner offer', label: 'Reasoner offer' } },
       { id: 'coder', promo: { shortLabel: 'Coder offer', label: 'Coder offer' } },
@@ -1921,7 +2020,7 @@ test('an explicit Dock migration preserves the old model and reasoning effort th
   const props: Record<string, any> = {}
   const app = harness('composer', props, { modelDirectories: { directoryFor: () => directory } })
   Object.assign(props, app.composerSeat.inject('legacy-session'))
-  assert.match(app.text(app.render()), /切换至码道驿站/)
+  assert.match(app.text(app.render()), /切换至码果驿站/)
   assert.deepEqual(selections, [], 'installing Dock never rewrites the original provider automatically')
   assert.equal(app.pending.length, 0, 'the migration prompt reads neither accounts nor credentials')
 
@@ -2107,7 +2206,7 @@ test.each(['codearts', 'deepseek'])('switching to %s hides Dock credits, closes 
 
 test.each(['settings', 'composer'])('%s applies the configured poll interval without extra reads or cancelled initial requests', async surface => {
   const app = harness(surface, { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
-  const routes = surface === 'settings' ? ['/account', '/accounts', '/models', '/status'] : ['/account', '/accounts']
+  const routes = surface === 'settings' ? ['/account', '/accounts', '/models?view=summary', '/status'] : ['/account', '/accounts']
   const response = (refreshIntervalMs: unknown) => ({
     '/status': { ok: true, settings: { refreshIntervalMs } }, '/models': initialModels,
     '/account': { ok: true, refreshIntervalMs, credit: { remain: 5 } }, '/accounts': { ok: true, accounts: [] },
@@ -2126,6 +2225,101 @@ test.each(['settings', 'composer'])('%s applies the configured poll interval wit
   const pending = [...app.pending]
   app.unmount()
   assert.ok(pending.every(request => request.options.signal?.aborted))
+})
+
+const firstAccount = {
+  ok: true, source: 'file', accountId: 'a', creditIdentity: 'revision-a', credit: { remain: 17 },
+  routingSnapshot: { activeId: 'a', routing: { enabled: true, environmentOverride: false,
+    memberIds: ['a', 'b'], candidateIds: ['a', 'b'], cooldowns: [] } },
+}
+
+test('settings and composer share pending account reads and show the serving balance before the slowest backup', async () => {
+  const app = harness('settings', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  app.mountComposer()
+  assert.deepEqual(app.pending.map(r => r.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
+  const trigger = () => app.one(node => node.props.className?.includes('dcad-chip-trigger'))
+  const panel = () => app.one(node => node.props.role === 'tabpanel' && !node.props.hidden)
+  await app.settle('/account', { ...firstAccount, credit: { remain: 0 } })
+  assert.match(app.text(trigger()), /积分 0/)
+  assert.match(app.text(panel()), /当前账号剩余 0 积分.*账号池.*加载中/)
+  trigger().props.onClick()
+  app.render()
+  const dialog = () => app.one(node => node.props.className === 'dcad-pop')
+  assert.match(app.text(dialog()), /账号池.*加载中/)
+  assert.equal(app.pending.filter(r => r.path === '/accounts').length, 1)
+  assert.equal(app.pending.some(r => r.path === '/accounts/routing'), false)
+  // The active account changed before the complete pool arrived.
+  await app.settle('/accounts', { ok: true, activeId: 'b', accounts: [
+    { id: 'b', active: true, label: 'Backup', credit: { remain: 45 } },
+  ] })
+  assert.match(app.text(trigger()), /积分 45/)
+  assert.doesNotMatch(app.text(dialog()), /加载中|积分 0/)
+  assert.match(app.text(panel()), /Backup/)
+  app.unmount()
+})
+
+test.each([
+  { name: 'a default outside the pool', memberIds: ['b'], candidateIds: ['b'], cooldowns: [] },
+  { name: 'a candidate that is cooling down', memberIds: ['a', 'b'], candidateIds: ['a', 'b'], cooldowns: [{ id: 'a', until: Number.MAX_SAFE_INTEGER }] },
+  { name: 'a different first candidate', memberIds: ['a', 'b'], candidateIds: ['b', 'a'], cooldowns: [] },
+])('the composer never reports the balance of $name as the serving balance', async routing => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  await app.settle('/account', { ...firstAccount, routingSnapshot: { activeId: 'a', routing: { ...routing, enabled: true, environmentOverride: false } } })
+  assert.equal(app.render(), null)
+  await app.fail('/accounts')
+  assert.doesNotMatch(app.text(app.render()), /积分 17/)
+  app.unmount()
+})
+
+test('a late credential replacement with the same id invalidates the initial composer reading', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  await app.settle('/account', firstAccount)
+  assert.match(app.text(app.render()), /积分 17/)
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts: [
+    { id: 'a', active: true, label: 'New', creditIdentity: 'revision-b', credit: { remain: 42 } },
+  ] })
+  assert.match(app.text(app.render()), /积分 42/)
+  assert.doesNotMatch(app.text(app.render()), /积分 17/)
+  app.unmount()
+})
+
+test('leaving one viewer keeps the shared read alive until its last viewer cancels', async () => {
+  const selection = { provider: 'codearts-dock' }
+  const app = harness('settings', { useProjection: () => ({ next: selection }) })
+  app.mountComposer()
+  const shared = app.pending.filter(r => r.path === '/accounts' || r.path === '/account')
+  assert.equal(shared.length, 2)
+  app.one(node => node.type === 'button' && app.text(node) === '果办 OfficeAce').props.onClick()
+  app.render()
+  assert.ok(shared.every(r => !r.options.signal?.aborted))
+  await app.settle('/account', firstAccount)
+  assert.match(app.text(app.render()), /积分 17/)
+  selection.provider = 'deepseek'
+  app.render()
+  assert.equal(shared.find(r => r.path === '/accounts')?.options.signal?.aborted, true)
+  await app.settle('/accounts', { ok: true, accounts: [] })
+  selection.provider = 'codearts-dock'
+  assert.doesNotMatch(app.text(app.render()), /积分 17/)
+  assert.equal(app.pending.filter(r => r.path === '/accounts').length, 1)
+  app.unmount()
+})
+
+test('a composer refresh after a mutation ignores a stale shared read still owned by settings', async () => {
+  const app = harness('settings', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  app.mountComposer()
+  const old = app.pending.splice(0)
+  app.exposed.module.__credits.creditsChanged()
+  assert.deepEqual(app.pending.map(r => r.path).sort(), ['/account', '/accounts'])
+  await app.settle('/account', { ...firstAccount, credit: { remain: 39 } })
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts: [{ id: 'a', active: true, label: 'A' }] })
+  for (const read of old) {
+    assert.equal(read.options.signal?.aborted, false)
+    read.resolve(read.path === '/account' ? firstAccount : read.path === '/models?view=summary' ? initialModels : { ok: true, accounts: [] })
+  }
+  await new Promise(setImmediate)
+  app.render()
+  assert.match(app.text(app.one(node => node.props.className?.includes('dcad-chip-trigger'))), /积分 39/)
+  app.unmount()
 })
 
 test('composer protects manual refreshes from background reads and clears obsolete identities', async () => {
@@ -2203,7 +2397,7 @@ test('the header follows only confirmed compatible updates from the installed pl
   const [button] = notice()
   assert.equal(app.text(button), '有新版本')
   assert.equal(button.props.title, 'v99.0.0')
-  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
   assert.equal(app.writes.length, 0)
   button.props.onClick()
   assert.deepEqual(openBundle.mock.calls, [['dsh-codearts-dock']])
@@ -2226,17 +2420,18 @@ test('diagnostics can identify the running plugin even when the first status req
 
 test('client components preserve settings and composer interactions', async () => {
 const app = harness()
-assert.deepEqual(app.pending.map((request) => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+assert.deepEqual(app.pending.map((request) => request.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
 const tab = (id) => app.one((node) => node.props.role === 'tab' && node.props.id.endsWith(`-tab-${id}`))
 const panel = (id) => app.one((node) => node.props.role === 'tabpanel' && node.props.id.endsWith(`-panel-${id}`))
 const button = (label) => app.one((node) => node.type === 'button' && app.text(node) === label)
 
-await app.settle('/models', initialModels)
+await app.settle('/models?view=summary', { ok: true, counts: { total: 2, enabled: 2, compatible: 2 } })
 assert.match(app.text(panel('account')), /加载中/)
 assert.doesNotMatch(app.text(panel('account')), /还没有账号/)
 tab('models').props.onClick()
 app.render()
 assert.equal(panel('models').props.hidden, false)
+await app.settle('/models', initialModels)
 assert.match(app.text(panel('models')), /本地缓存/)
 let focused = false
 tab('activity').props.ref({ focus: () => { focused = true } })
@@ -2332,8 +2527,7 @@ async function drain() {
   let turns = 0
   while (features.pending.length && turns++ < 30) {
     const path = features.pending[0].path
-    assert.ok(path in fixtures, `Unexpected offline request ${path}`)
-    await features.settle(path, fixtures[path])
+    await features.settle(path, fixtureResponse(fixtures, path))
   }
   assert.equal(features.pending.length, 0)
   features.render()
@@ -2348,7 +2542,7 @@ await drain()
 
 assert.equal(features.findAll((node) => node.props.role === 'tab').length, 4)
 const brand = features.one((node) => node.props.className === 'dcad-brand')
-assert.match(features.text(brand), /码道驿站.*华为云码道与果办.*账号、积分与模型管理/)
+assert.match(features.text(brand), /码果驿站.*华为云码道与果办.*账号、积分与模型管理/)
 const brandActions = features.one((node) => node.props.className === 'dcad-brand-actions', brand)
 const starLink = features.one((node) => node.props.className === 'dcad-brand-encourage')
 assert.equal(starLink.type, 'a')
@@ -2409,6 +2603,7 @@ console.log('✓ daily switch persists separately; manual welfare claims remain 
 
 
 ft('models').props.onClick(); features.render()
+await drain()
 const busyBadges = () => features.findAll((node) => node.props.className === 'dcad-model-busy', fp('models'))
 const promoBadge = (label: string) => features.one((node) => node.props.className?.startsWith('dcad-model-promo ') && features.text(node) === label, fp('models'))
 assert.doesNotMatch(features.text(fp('models')), /繁忙程度|HTTP 404|APIG\.0101/)
@@ -2695,16 +2890,16 @@ console.log('✓ account names use a cancelable popup, retain failed drafts, pre
 const imports = harness()
 await flushSettings(imports, fixtures)
 const importFile = () => imports.one((node) => node.type === 'input' && node.props.type === 'file' && node.props.accept.includes('.csv'))
-const importDialog = () => imports.one((node) => node.props.role === 'dialog' && node.props.className === 'dcad-transfer-dialog')
+const importDialog = () => imports.one((node) => node.type === 'dialog' && node.props['aria-modal'] === true)
 const importButton = (label) => {
   const matches = imports.findAll((node) => node.type === 'button' && imports.text(node) === label, importDialog())
   assert.equal(matches.length, 1)
   return matches[0]
 }
 const importText = 'OFFLINE_AK_1,OFFLINE_SK_1\nOFFLINE_AK_2,OFFLINE_SK_2'
-imports.postResponses.set('/accounts/preview', { ok: true, total: 2, accounts: [
+imports.postResponses.set('/accounts/preview', { ok: true, total: 2, skipped: 1, accounts: [
   { index: 0, label: '个人', akMasked: 'OFF…ONE' },
-  { index: 1, akMasked: 'OFF…TWO' },
+  { index: 1, akMasked: 'OFF…TWO', existing: true },
 ] })
 const chooseImport = async () => {
   importFile().props.onChange({ target: { value: 'credentials.csv', files: [{ text: async () => importText }] } })
@@ -2714,7 +2909,8 @@ await chooseImport()
 assert.match(imports.text(importDialog()), /将导入以下 2 个账号/)
 assert.equal(imports.findAll((node) => node.type === 'li', importDialog()).length, 2)
 assert.equal(imports.findAll((node) => node.type === 'input' || node.type === 'label', importDialog()).length, 0, 'the preview must not imply per-account selection')
-assert.match(imports.text(importDialog()), /个人OFF…TWO/)
+assert.match(imports.text(importDialog()), /个人OFF…TWO.*可能更新凭证/)
+assert.match(imports.text(importDialog()), /1 条记录未识别/)
 assert.doesNotMatch(imports.text(importDialog()), /OFFLINE_SK|OFFLINE_AK/)
 assert.ok(!imports.writes.some((write) => write.path === '/accounts/import'))
 importButton('取消').props.onClick(); imports.render()
@@ -2728,6 +2924,46 @@ await importing; imports.render()
 assert.deepEqual(imports.writes.at(-1), { path: '/accounts/import', body: { text: importText } })
 assert.equal(imports.findAll((node) => node.props.className === 'dcad-transfer-dialog').length, 0)
 console.log('✓ account import previews a plain list with the confirmed batch count and only writes after confirmation')
+
+// A renewable backup remains confirmable, with no rotation before consent.
+{
+  const app = harness()
+  await flushSettings(app, fixtures)
+  const text = JSON.stringify({ accounts: [{ label: '已过期账号' }, { label: '正常账号' }] })
+  const dialog = () => app.one(node => node.type === 'dialog' && node.props['aria-modal'] === true)
+  const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label, dialog())
+  app.postResponses.set('/accounts/preview', { ok: true, total: 2, accounts: [
+    { index: 0, label: '已过期账号', verificationPending: true },
+    { index: 1, label: '正常账号', existing: false },
+  ] })
+  const choose = async () => {
+    app.one(node => node.type === 'input' && node.props.type === 'file').props.onChange({
+      target: { value: 'accounts.json', files: [{ text: async () => text }] },
+    })
+    await flushSettings(app, fixtures)
+  }
+  await choose()
+  const rows = app.findAll(node => node.type === 'li', dialog())
+  assert.match(app.text(rows[0]), /已过期账号.*待验证/)
+  assert.equal(app.text(rows[1]), '正常账号')
+  assert.match(app.text(dialog()), /确认后将尝试续期并验证身份/)
+  button('取消').props.onClick()
+  app.render()
+  assert.ok(!app.writes.some(write => write.path === '/accounts/import'))
+  await choose()
+  app.postResponses.set('/accounts/import', Response.json({ error: '账号验证失败' }, { status: 400 }))
+  const confirm = button('导入 2 个').props.onClick
+  const pending = confirm()
+  void confirm()
+  app.render()
+  assert.equal(button('取消').props.disabled, true)
+  dialog().props.onCancel({ preventDefault() {}, stopPropagation() {} })
+  await pending
+  app.render()
+  assert.match(app.text(app.one(node => node.props.role === 'alert', dialog())), /账号验证失败/)
+  assert.deepEqual(app.writes.filter(write => write.path === '/accounts/import'), [{ path: '/accounts/import', body: { text } }])
+  app.unmount()
+}
 
 const balances = harness()
 const checkedAt = balances.controls.now - 300000
@@ -3357,9 +3593,8 @@ const modelContextFixture = (context?: number, contextLimit = 524288) => ({
 
 async function modelContextHarness(context?: number, contextLimit = 524288) {
   const app = harness()
+  openModelEditor(app)
   await app.settle('/models', modelContextFixture(context, contextLimit))
-  app.one((node) => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   const select = () => app.one((node) => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner')
   const button = (label: string) => app.one((node) => node.type === 'button' && app.text(node) === label)
   const testButton = () => app.one((node) => node.type === 'button' && node.props['aria-label'] === '测试模型 — Reasoner')
@@ -3404,7 +3639,7 @@ test('model context choices preserve existing values, save selections, and resto
   await save(131072)
   assert.deepEqual(latest(app.writes), {
     path: '/models/select',
-    body: { enabledIds: null, overrides: {
+    body: { selectionRevision: 'rev-1', catalogRevision: 'roster-1', enabledIds: ['reasoner', 'coder'], overrides: {
       reasoner: { images: true, allowOff: false, defaultStrength: 'max', context: 131072 },
     } },
   })
@@ -3476,12 +3711,11 @@ test('model context options respect each upstream limit and include its exact va
     ['', '131072', '204800', '262144', '524288', '1048576'],
     ['', '131072', '204800', '262144', '524288', '1048576', '2097152'],
   ]
+  openModelEditor(app)
   await app.settle('/models', { ...initialModels, models: limits.map((limit) => ({
     id: `limit-${limit}`, name: `Limit ${limit}`, strengths: [], supportsImages: false,
     context: limit, maxOutput: 16384, defaults: { context: limit, maxOutput: 16384 }, overrides: null,
   })) })
-  app.one((node) => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   limits.forEach((limit, index) => {
     const select = app.one((node) => node.type === 'select' && node.props['aria-label'] === `上下文长度 — Limit ${limit}`)
     const choices = app.findAll((node) => node.type === 'option', select).map((node) => String(node.props.value))
@@ -3528,12 +3762,11 @@ test('the thinking switch updates draft defaults and remains usable when off is 
   for (const declaredStrengths of [['high', 'off'], ['off']]) {
     const app = harness()
     const strengths = declaredStrengths.filter(level => level !== 'off')
+    openModelEditor(app)
     await app.settle('/models', { ...initialModels, models: [{
       ...initialModels.models[0], strengths, declaredStrengths, defaultStrength: strengths[0] ?? null,
       declaredDefaultStrength: 'off', allowOff: false, overrides: { allowOff: false },
     }] })
-    app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-    app.render()
     const setting = () => app.one(node => node.type === 'label' && app.text(node) === '可关闭思考')
     const change = (checked: boolean) => {
       app.one(node => node.type === 'input', setting()).props.onChange({ target: { checked } })
@@ -3582,8 +3815,7 @@ test('row buttons switch accounts manually and automatic check-in saves after ac
     await new Promise(setImmediate)
     for (let turns = 0; app.pending.length && turns < 20; turns += 1) {
       const path = app.pending[0].path
-      assert.ok(path in responses, `Unexpected account-pool request ${path}`)
-      await app.settle(path, responses[path])
+      await app.settle(path, fixtureResponse(responses, path))
     }
     assert.equal(app.pending.length, 0)
     app.render()
@@ -3696,8 +3928,7 @@ test('batch account actions include all accounts independently from opt-in membe
     await new Promise(setImmediate)
     for (let turns = 0; app.pending.length && turns < 30; turns += 1) {
       const path = app.pending[0].path
-      assert.ok(path in responses, `Unexpected batch-account request ${path}`)
-      await app.settle(path, responses[path])
+      await app.settle(path, fixtureResponse(responses, path))
     }
     assert.equal(app.pending.length, 0)
     app.render()
@@ -3985,6 +4216,26 @@ test('opening the panel refreshes the latest global request and observes tempora
   assert.match(app.text(trigger()), /个人积分 20/)
 })
 
+test('the composer uses server candidate order even when cached account rows are sorted differently', async () => {
+  const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
+  const accounts = ['a', 'b', 'c'].map((id, index) => ({ id, label: id, credit: { remain: index + 1 } }))
+  await app.settle('/account', { ok: true, source: 'file', accountId: 'a', credit: accounts[0].credit })
+  const routing = {
+    enabled: true, memberIds: ['b', 'c'], candidateIds: ['c', 'b'],
+    cooldowns: [{ id: 'c', until: app.controls.now + 30000 }],
+  }
+  await app.settle('/accounts', { ok: true, activeId: 'a', accounts, routing })
+  const trigger = () => app.one(node => node.props['aria-haspopup'] === 'dialog')
+  assert.match(app.text(trigger()), /b积分 2/)
+  trigger().props.onClick(); app.render()
+  await app.settle('/accounts/routing', { ok: true, activeId: 'a', routing })
+  app.controls.now += 30001
+  app.intervals.at(-1)!(); app.render()
+  assert.match(app.text(trigger()), /c积分 3/)
+  assert.match(app.text(app.render()), /新请求首选 c.*候选账号将在发送前核对模型和预算/)
+  app.unmount()
+})
+
 test.each([true, false])('opening the composer follows a switch in another window (account cached: %s)', async cached => {
   const app = harness('composer', { useProjection: () => ({ next: { provider: 'codearts-dock' } }) })
   const first = { id: 'a', label: '甲', credit: { remain: 80 } }
@@ -4189,6 +4440,33 @@ test('stopping a running model cancels it and lets another model be tested', asy
   assert.equal(testButton().props.disabled, false)
 })
 
+test('reverted CodeArts controls follow newer saved settings without losing unrelated edits', async () => {
+  const { app, button, change, select } = await modelContextHarness()
+  change('131072')
+  const coder = () => app.one(node => node.type === 'input' && node.props['aria-label'] === 'Coder')
+  const effort = () => app.one(node => node.type === 'select' && node.props['aria-label'] === '默认推理强度 — Reasoner')
+  for (const [checked, value] of [[false, 'high'], [true, 'max']] as const) {
+    coder().props.onChange({ target: { checked } })
+    effort().props.onChange({ target: { value } })
+    app.render()
+  }
+  const fixture = modelContextFixture()
+  const refreshing = button('重读模型目录').props.onClick()
+  await app.settle('/refresh', { ok: true })
+  await app.settle('/models', {
+    ...fixture, enabledIds: ['reasoner'], models: fixture.models.map(model => model.id === 'reasoner'
+      ? { ...model, defaultStrength: 'high', overrides: { ...model.overrides, defaultStrength: 'high' } }
+      : model),
+  })
+  await refreshing
+  app.render()
+  assert.equal(effort().props.value, 'high')
+  assert.equal(coder().props.checked, false)
+  assert.equal(Number(select().props.value), 131072)
+  assert.equal(button('保存模型配置').props.disabled, false)
+  app.unmount()
+})
+
 test('catalog differences render inline while refresh preserves model selection and configuration drafts', async () => {
   const { app, button, change, select } = await modelContextHarness()
   change('131072')
@@ -4304,7 +4582,7 @@ test('browser authorization opens official page and completes through polling an
   await app.settle(statusPath, { ok: true, sessionId: session.sessionId, stage: 'complete', accountId: 'oauth-account' })
   assert.match(app.text(app.one(node => node.props.className === 'dcad-auth-pending')), /浏览器授权成功/)
   assert.equal(app.findAll(node => node.type === 'a' && app.text(node) === '重新打开授权页').length, 0)
-  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
   await flushSettings(app, { ...browserSettings, '/accounts': { ok: true, accounts: [{ id: 'oauth-account', label: '浏览器账号', active: true }] } })
   assert.match(app.text(app.render()), /浏览器账号/)
   assert.ok(app.clearedIntervals.length > 0, 'polling is released after success')
@@ -4327,7 +4605,7 @@ test('re-authorizing an existing browser account reports updated credentials and
   assert.match(app.text(app.one(node => node.props.className === 'dcad-auth-pending')), /该账号已添加过，已更新授权凭证。/)
   const notices = app.findAll(node => node.props.className?.includes('dcad-msg-ok'))
   assert.ok(notices.some(node => /该账号已添加过，已更新授权凭证。/.test(app.text(node))), 'the account result notice also reports a credential update')
-  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
   await flushSettings(app, { ...responses, '/accounts': { ...responses['/accounts'], accounts: [{ ...existing, akMasked: 'NEW…KEY' }] } })
   assert.equal(rows().length, 1, 'rotating temporary credentials does not add a second account row')
   assert.equal(rows()[0].props.key, existing.id)
@@ -4351,7 +4629,7 @@ test('Harness automatically opens the actual authorization URL in the default br
   assert.equal(app.popups.length, 0, 'the native Host deliberately returns no popup handle')
   assert.doesNotMatch(app.text(app.one(node => node.props.className === 'dcad-auth-pending')), /若浏览器未自动打开/)
   await app.settle(statusPath, { ok: true, sessionId: session.sessionId, stage: 'complete', accountId: 'native-oauth-account' })
-  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
   app.unmount()
 })
 
@@ -4652,9 +4930,8 @@ test.each([
 test('model tests wait for an identifiable billing account when the account list is unavailable', async () => {
   const app = harness()
   const models = { ...modelContextFixture(), scope: 'account-scope', testSource: 'file', testAccountId: 'selected' }
+  openModelEditor(app)
   await app.settle('/models', models)
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   const batch = () => app.one(node => node.type === 'button' && app.text(node) === '测试启用模型')
   assert.equal(batch().props.disabled, true)
   await app.fail('/accounts')
@@ -4687,9 +4964,8 @@ test('batch preview shows the resolved test identity and blocks confirmation whe
     { id: 'selected', active: false, label: '测试账号乙' },
     { id: 'other', active: false, label: '测试账号乙' },
   ] })
+  openModelEditor(app)
   await app.settle('/models', fixture)
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   app.one(node => node.type === 'button' && app.text(node) === '测试启用模型').props.onClick()
   app.render()
   const preview = () => app.one(node => node.type === 'dialog')
@@ -4706,12 +4982,11 @@ test('batch preview shows the resolved test identity and blocks confirmation whe
 test('image filters follow declaration, not user choice, while unsupported rows never empty the chat picker', async () => {
   const app = harness()
   const fixture = modelContextFixture()
+  openModelEditor(app)
   await app.settle('/models', { ...fixture, models: [
     { ...fixture.models[0], declaredImages: true, supportsImages: false, overrides: { images: false } },
     { ...fixture.models[1], declaredImages: false, supportsImages: true, overrides: { images: true }, context: 65536, defaults: { context: 65536 } },
   ] })
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   assert.match(app.text(app.render()), /聊天可选 1 个/)
   assert.match(app.text(app.render()), /图片已开启，目录未声明支持/)
   const imageFilter = app.one(node => node.type === 'label' && app.text(node) === '支持图片')
@@ -4730,8 +5005,8 @@ test('image filters follow declaration, not user choice, while unsupported rows 
 
 test('profile model preferences wait for an identified account', async () => {
   const app = harness()
+  openModelEditor(app)
   await app.settle('/models', { ...modelContextFixture(), scope: null, source: 'fallback', selectionNeedsAccount: true, loading: false })
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
   assert.match(app.text(app.render()), /请先连接码道账号/)
   assert.equal(app.one(node => node.props['aria-label'] === 'Coder').props.disabled, true)
   assert.equal(app.one(node => node.type === 'button' && app.text(node) === '保存模型配置').props.disabled, true)
@@ -4752,6 +5027,10 @@ test('catalog discovery keeps polling after transient errors and releases the ti
     app.intervals[timers[0]]()
     return timers[0] + 1
   }
+  assert.equal(app.findAll(node => node.props.className === 'dcad-model').length, 0, 'a never-opened panel mounts no model rows')
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
+  app.render()
+  await app.settle('/models', loading)
   const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner')
   assert.equal(context().props.disabled, true)
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -4784,9 +5063,8 @@ test.each(['saved', 'draft'])('fallback locks edits for a hidden %s selection un
     await app.settle('/models', models)
     app.render()
   }
+  openModelEditor(app)
   await app.settle('/models', live)
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   const coder = () => app.one(node => node.props['aria-label'] === 'Coder')
   const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
   if (mode === 'draft') {
@@ -4821,9 +5099,8 @@ test('unsaved model settings follow their account in memory without favorites UI
     await app.settle('/models', { ...fixture, scope })
     app.render()
   }
+  openModelEditor(app)
   await app.settle('/models', { ...fixture, scope: 'alpha' })
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   assert.deepEqual(app.findAll(node => node.type === 'button' && node.props.className === 'dcad-filter').map(app.text), ['全部', '已启用'])
   assert.equal(app.findAll(node => node.props.className === 'dcad-model-favorite').length, 0)
   assert.doesNotMatch(app.text(app.render()), /收藏模型|取消收藏/)
@@ -4852,9 +5129,8 @@ test('unsaved model settings follow their account in memory without favorites UI
 test('a large model roster can be searched or expanded without losing hidden selections', async () => {
   const app = harness()
   const models = Array.from({ length: 120 }, (_, index) => ({ ...initialModels.models[1], id: `model-${index}`, name: `Model ${index}` }))
+  openModelEditor(app)
   await app.settle('/models', { ...initialModels, models })
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   const rows = () => app.findAll(node => node.props.className === 'dcad-model-check')
   assert.equal(rows().length, 50)
   app.one(node => node.type === 'button' && app.text(node) === '显示更多模型').props.onClick()
@@ -4869,9 +5145,8 @@ test('a large model roster can be searched or expanded without losing hidden sel
 test('enabled model tests run sequentially with draft snapshots after explicitly selecting all', async () => {
   const app = harness()
   const fixture = modelContextFixture()
+  openModelEditor(app)
   await app.settle('/models', { ...fixture, enabledIds: ['reasoner', 'coder'], models: [...fixture.models, { ...fixture.models[1], id: 'disabled-model', name: 'Disabled Model' }] })
-  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-models')).props.onClick()
-  app.render()
   const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
   app.one(node => node.type === 'select' && node.props['aria-label'] === '上下文长度 — Reasoner').props.onChange({ target: { value: '131072' } })
   app.render()
@@ -5107,8 +5382,8 @@ test.each(['add', 'import', 'remove'])('%s announces changed accounts before the
   app.exposed.module.__credits.onCreditsChanged(() => { reads += 1 })
   await startAccountMutation(app, action, { ok: true, added: 1, updated: 0, skipped: 0 })
   assert.equal(reads, 1, 'existing composer readers must refresh as soon as the account mutation succeeds')
-  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models', '/status'])
-  for (const path of ['/account', '/accounts', '/models', '/status']) await app.fail(path)
+  assert.deepEqual(app.pending.map(request => request.path).sort(), ['/account', '/accounts', '/models?view=summary', '/status'])
+  for (const path of ['/account', '/accounts', '/models?view=summary', '/status']) await app.fail(path)
   assert.equal(reads, 1, 'failed settings reads neither suppress nor repeat the account-change notification')
   app.unmount()
 })
@@ -5828,5 +6103,163 @@ test.each([
     assert.doesNotMatch(app.text(panel()), /暂时无法确认连接状态/)
   }
   assert.deepEqual(app.writes, [{ path: '/accounts/add', body }])
+  app.unmount()
+})
+
+test('a poll and A-B-A remount preserve the opening revision, 409 preserves edits until explicit review', async () => {
+  const app = harness()
+  const original = { ...modelContextFixture(), scope: 'A', source: 'gateway', enabledIds: ['reasoner', 'coder'] }
+  const latestModels = { ...original, selectionRevision: 'rev-2', enabledIds: ['reasoner'] }
+  const reload = async value => {
+    app.intervals[0]()
+    await app.settle('/models', value)
+    app.render()
+  }
+  openModelEditor(app)
+  await app.settle('/models', original)
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner')
+  const button = label => app.one(node => node.type === 'button' && app.text(node) === label)
+  context().props.onChange({ target: { value: '131072' } })
+  app.render()
+  await reload({ ...original, scope: 'B', selectionRevision: 'other-scope' })
+  assert.equal(context().props.value, '')
+  await reload(latestModels)
+  await reload(latestModels)
+  assert.equal(context().props.value, 131072)
+  app.postResponses.set('/models/select', new Response(JSON.stringify({ error: '冲突' }), { status: 409 }))
+  const conflict = button('保存模型配置').props.onClick()
+  await new Promise(setImmediate)
+  assert.equal(latest(app.writes).body.selectionRevision, 'rev-1')
+  await app.settle('/models', latestModels)
+  await conflict
+  assert.match(app.text(app.render()), /已保留草稿/)
+  assert.equal(context().props.value, 131072)
+  button('在最新配置上核对修改').props.onClick()
+  app.render()
+  assert.equal(app.writes.length, 1, 'review itself never commits')
+  assert.equal(app.one(node => node.props['aria-label'] === 'Coder').props.checked, false)
+  app.postResponses.set('/models/select', { ok: true, enabled: 1 })
+  const save = button('保存模型配置').props.onClick()
+  await new Promise(setImmediate)
+  assert.equal(latest(app.writes).body.selectionRevision, 'rev-2')
+  assert.deepEqual(latest(app.writes).body.enabledIds, ['reasoner'])
+  assert.equal(latest(app.writes).body.overrides.reasoner.context, 131072)
+  await app.settle('/models', { ...latestModels, selectionRevision: 'rev-3' })
+  await save
+  assert.doesNotMatch(app.text(app.render()), /已保留草稿/)
+  app.unmount()
+})
+
+test.each(['enabled', 'overrides'])('clearing withdrawn models at the %s limit needs explicit confirmation', async field => {
+  const app = harness()
+  const withdrawn = { enabled: 0, overrides: 0, total: 10500, limit: 10500, [field]: 10500 }
+  const original = { ...modelContextFixture(), scope: 'A', source: 'gateway', enabledIds: [], withdrawn }
+  openModelEditor(app)
+  await app.settle('/models', original)
+  const reasoner = () => app.one(node => node.props['aria-label'] === 'Reasoner')
+  const save = () => app.one(node => node.type === 'button' && app.text(node) === '保存模型配置').props.onClick()
+  reasoner().props.onChange({ target: { checked: true } })
+  app.render()
+  app.controls.confirmAnswer = false
+  await save()
+  app.render()
+  assert.match(latest(app.confirmations), /已下架的 10500 个模型/)
+  assert.equal(app.writes.length, 0)
+  assert.equal(reasoner().props.checked, true)
+  app.controls.confirmAnswer = true
+  const saving = save()
+  await new Promise(setImmediate)
+  const { body } = latest(app.writes)
+  assert.equal(body.discardWithdrawn, true)
+  assert.equal(body.catalogRevision, original.catalogRevision)
+  assert.deepEqual(body.enabledIds, ['reasoner'])
+  await app.settle('/models', { ...original, withdrawn: undefined, enabledIds: ['reasoner'], selectionRevision: 'rev-2' })
+  await saving
+  app.unmount()
+})
+
+test.each([true, false])('review keeps explicit edits after a poll changes a checkbox from %s', async initial => {
+  const app = harness()
+  const both = ['reasoner', 'coder'], one = ['reasoner']
+  const original = { ...modelContextFixture(), scope: 'A', source: 'gateway', enabledIds: initial ? both : one }
+  const updated = { ...original, selectionRevision: 'rev-2', enabledIds: initial ? one : both }
+  openModelEditor(app)
+  await app.settle('/models', original)
+  const coder = () => app.one(node => node.props['aria-label'] === 'Coder')
+  const button = label => app.one(node => node.type === 'button' && app.text(node) === label)
+  app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner').props.onChange({ target: { value: '131072' } })
+  app.render()
+  app.intervals[0]()
+  await app.settle('/models', updated)
+  assert.equal(coder().props.checked, !initial)
+  coder().props.onChange({ target: { checked: initial } })
+  app.render()
+  button('在最新配置上核对修改').props.onClick()
+  app.render()
+  assert.equal(coder().props.checked, initial)
+  const saving = button('保存模型配置').props.onClick()
+  await new Promise(setImmediate)
+  const { enabledIds, selectionRevision, overrides } = latest(app.writes).body
+  assert.deepEqual(enabledIds, original.enabledIds)
+  assert.equal(selectionRevision, 'rev-2')
+  assert.equal(overrides.reasoner.context, 131072)
+  await app.settle('/models', { ...original, selectionRevision: 'rev-3' })
+  await saving
+  app.unmount()
+})
+
+test('conditional catalog polls reuse only this view and preserve edits, preview and initial revision', async () => {
+  const app = harness()
+  const fixture = { ...modelContextFixture(), scope: 'alpha' }
+  const response = (value, tag) => Response.json(value, { headers: { ETag: tag } })
+  const poll = () => {
+    app.intervals[0]()
+    return app.pending.find(entry => entry.path === '/models')?.options.headers?.['If-None-Match']
+  }
+  openModelEditor(app)
+  await app.settle('/models', response(fixture, '"a"'))
+  const button = (label: string) => app.one(node => node.type === 'button' && app.text(node) === label)
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner')
+  context().props.onChange({ target: { value: '131072' } })
+  app.render()
+  button('测试启用模型').props.onClick()
+  app.render()
+  assert.equal(poll(), '"a"')
+  await app.settle('/models', new Response(null, { status: 304 }))
+  assert.equal(button('开始测试').props.disabled, false)
+  assert.equal(context().props.value, 131072)
+  assert.equal(poll(), '"a"')
+  const changed = { ...fixture, models: fixture.models.map(model => ({ ...model, ratio: '2x' })) }
+  await app.settle('/models', response(changed, '"b"'))
+  assert.equal(button('开始测试').props.disabled, true)
+  assert.equal(context().props.value, 131072)
+  assert.equal(poll(), '"b"')
+  await app.settle('/models', new Response(null, { status: 304 }))
+  assert.equal(button('开始测试').props.disabled, true)
+  assert.equal(app.writes.length, 0)
+  app.unmount()
+  const other = harness()
+  openModelEditor(other)
+  assert.equal(other.pending.find(entry => entry.path === '/models')?.options.headers?.['If-None-Match'], undefined)
+  other.unmount()
+})
+
+test('a slow startup summary cannot replace the full editor or its draft', async () => {
+  const app = harness()
+  const summary = app.pending.find(entry => entry.path === '/models?view=summary')!
+  assert.ok(summary)
+  assert.ok(!app.pending.some(entry => entry.path === '/models'))
+  openModelEditor(app)
+  assert.ok(summary.options.signal?.aborted)
+  await app.settle('/models', modelContextFixture())
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner')
+  context().props.onChange({ target: { value: '131072' } })
+  await app.settle('/models?view=summary', { ok: true, counts: { total: 0, enabled: 0, compatible: 0 } })
+  assert.equal(context().props.value, 131072)
+  app.one(node => node.props.role === 'tab' && node.props.id.endsWith('-tab-account')).props.onClick()
+  app.render()
+  openModelEditor(app)
+  assert.equal(context().props.value, 131072)
+  assert.ok(!app.pending.some(entry => entry.path.startsWith('/models')))
   app.unmount()
 })

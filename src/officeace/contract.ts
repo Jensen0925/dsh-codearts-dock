@@ -20,14 +20,28 @@ export function businessFailure(value: any): boolean {
   return false
 }
 
+function envelopeFailure(value: UnknownRecord, codeIsPayload = false): boolean {
+  if (value.error || value.ok === false || value.success === false) return true
+  if ([value.error_code, codeIsPayload ? undefined : value.code].some(code => code != null && code !== 0 && code !== 200 &&
+    (typeof code !== 'string' || !['0', '200', '', 'SUCCESS'].includes(code.toUpperCase())))) return true
+  return typeof value.status === 'string' && /^(fail|failed|failure|error|partial_success)$/i.test(value.status.trim())
+}
+
+/** A poll's inner code is the authorization result. A wrapper code is a status. */
+export function authorizationFailure(value: unknown, poll: boolean): boolean {
+  const dto = asRecord(value)
+  if (!dto) return true
+  if (!poll || !Object.hasOwn(dto, 'data')) return envelopeFailure(dto, poll)
+  if (envelopeFailure(dto)) return true
+  if (dto.data == null) return false
+  const data = asRecord(dto.data)
+  return !data || envelopeFailure(data, true)
+}
+
 /** A business failure sent inside an HTTP 200 catalog response. */
 export function catalogFailure(value: unknown): boolean {
   const catalog = asRecord(value)
-  if (!catalog) return false
-  if (catalog.error || catalog.ok === false || catalog.success === false) return true
-  if ([catalog.error_code, catalog.code].some(code => code != null && code !== 0 && code !== 200 &&
-    (typeof code !== 'string' || !['0', '200', '', 'SUCCESS'].includes(code.toUpperCase())))) return true
-  return typeof catalog.status === 'string' && /^(fail|failed|failure|error|partial_success)$/i.test(catalog.status.trim())
+  return !!catalog && envelopeFailure(catalog)
 }
 
 /** The row array accepted from a catalog envelope: `data` always, `models` only for native. */

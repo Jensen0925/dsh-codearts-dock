@@ -79,7 +79,7 @@ function parseDaily(value: unknown): PromoDailyWindow | undefined {
   const endText = text(item.end, item.to, item.endTime)
   const start = parseClock(startText)
   const end = parseClock(endText)
-  return start === undefined || start === 1440 || end === undefined ? undefined : { start: startText!, end: endText! }
+  return start === undefined || start === 1440 || end === undefined || start === end ? undefined : { start: startText!, end: endText! }
 }
 
 function parseCandidate(value: unknown, source: PromoSource): ModelPromoCandidate | undefined {
@@ -146,7 +146,9 @@ export function promosByModel(candidates: readonly ModelPromoCandidate[]): Map<s
   for (const candidate of candidates) {
     for (const id of candidate.modelIds) {
       const entries = result.get(id) ?? []
-      entries.push(candidate)
+      // Each row travels separately to disk and the settings view. Repeating
+      // the full membership array for every model grows quadratically.
+      entries.push({ ...candidate, modelIds: [id] })
       result.set(id, entries)
     }
   }
@@ -194,7 +196,7 @@ function scheduledNow(candidate: ModelPromoCandidate, nowMs: number): boolean {
   for (const window of candidate.daily) {
     const start = parseClock(window?.start)
     const end = parseClock(window?.end)
-    if (start === undefined || start === 1440 || end === undefined) return false
+    if (start === undefined || start === 1440 || end === undefined || start === end) return false
     if (end > start ? minute >= start && minute < end : minute >= start || minute < end) active = true
   }
   return active
@@ -238,12 +240,15 @@ function builtinOffPeak(model: PromoModel, nowMs: number): ModelPromoCandidate |
   if (!Number.isSafeInteger(duration) || duration <= 0 || duration > 1440) return undefined
   const clock = (value: number) => `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
   const start = hour * 60 + minute
+  // A full-day duration is explicit. Equal endpoints alone are ambiguous.
+  const window = duration === 1440 ? { start: '00:00', end: '24:00' }
+    : { start: clock(start), end: clock((start + duration) % 1440) }
   const notice = record(slot.notice)
   const candidate = parseCandidate({
     modelIds: ['builtin'],
     badge: { label: '错峰折扣', labelEn: 'Off-peak discount', color: '#10b981', tone: 'success' },
     hover: { textZh: text(notice?.zh_cn), textEn: text(notice?.en_us) },
-    schedule: { timezone: slot.timezone, daily: [{ start: clock(start), end: clock((start + duration) % 1440) }] },
+    schedule: { timezone: slot.timezone, daily: [window] },
   }, 'time_slot')!
   // Outside the window, advertise the declared offer without claiming it is active.
   const night = start >= 18 * 60 && (start + duration) % 1440 <= 8 * 60
@@ -305,7 +310,7 @@ export function resolveModelPromo(
     candidate?.enabled === true && text(candidate.label) && text(candidate.shortLabel) &&
     Number.isFinite(candidate.priority) &&
     typeof candidate.scheduleDeclared === 'boolean' && typeof candidate.dailyDeclared === 'boolean' &&
-    (!candidate.dailyDeclared || candidate.scheduleDeclared) &&
+    (candidate.dailyDeclared ? candidate.scheduleDeclared : candidate.daily === undefined || Array.isArray(candidate.daily) && !candidate.daily.length) &&
     (!model.id || Array.isArray(candidate.modelIds) && candidate.modelIds.includes(model.id)) &&
     withinLifetime(candidate, nowMs))
   const scheduled = eligible
@@ -333,4 +338,22 @@ export function resolveModelPromo(
     priority: selected.priority,
     source: selected.source,
   }
+}
+
+/** Conservative deadline for reusing a badge. Lifetime bounds can be
+ * sub-minute; daily and builtin schedules only inspect the local minute. */
+export function nextPromoCheck(model: PromoModel, now: number): number {
+  const minute = (Math.floor(now / 60000) + 1) * 60000
+  let next = model.time_slots ? minute : Infinity
+  if (Array.isArray(model.promoCandidates)) {
+    for (const candidate of model.promoCandidates) {
+      if (candidate?.dailyDeclared) next = Math.min(next, minute)
+      for (const bound of [candidate?.validFrom, candidate?.validUntil]) {
+        if (typeof bound !== 'string') continue
+        const time = Date.parse(bound)
+        if (time > now && time < next) next = time
+      }
+    }
+  }
+  return next
 }

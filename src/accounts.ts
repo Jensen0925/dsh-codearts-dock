@@ -10,6 +10,7 @@
  *
  *   { "version": 2,
  *     "activeId": "…",
+ *     "routing": { "version": 1, "accountPoolIds": [], "accountAutoSwitchEnabled": false },
  *     "accounts": [ { "id": "…", "ak": "…", "sk": "…", "label": "…" } ] }
  *
  * A v1 file (a bare `{ak, sk}`) is migrated into a single-account document on
@@ -20,15 +21,19 @@
  * the settings page never returns a full key to the browser — only a mask.
  */
 
-import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { readFileSync, statSync } from 'node:fs'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { readFileSync, renameSync, statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import type { BrowserGrant } from './browser-auth.js'
 import { parseIdentity } from './account.js'
+import { StateConflictError } from './errors.js'
+import { withLocalWriteLock } from './local-write-lock.js'
+import { emptyRouting, isStoredRouting, legacyRouting, normalizedRouting, type RoutingSettings, type StoredRouting } from './account-routing.js'
 import {
   CONFIG_DIR,
   CREDENTIAL_PATH,
   configCandidates,
+  configFileRevision,
 } from './paths.js'
 
 export type AccountIdentity = { domainId: string; userId: string }
@@ -56,7 +61,7 @@ export type AccountTaskOwner = { signal?: AbortSignal; shouldContinue?: () => bo
 /** Identity metadata passed to mutations has already been verified by the caller. */
 export type AccountInput = { ak: string; sk: string; label?: string } & Partial<Omit<StoredAccount, 'ak' | 'sk' | 'label'>>
 export type AccountStore = {
-  version: number; activeId: string | null; accounts: StoredAccount[]; accountAliases?: Record<string, string>
+  version: number; activeId: string | null; accounts: StoredAccount[]; accountAliases?: Record<string, string>; routing?: StoredRouting
 }
 export type StoreReadStatus = 'missing' | 'valid' | 'corrupt' | 'unsupported' | 'unreadable'
 export class AccountStoreError extends Error {
@@ -144,7 +149,7 @@ export function maskKey(value) {
 
 /** An empty document. */
 export function emptyStore(): AccountStore {
-  return { version: STORE_VERSION, activeId: null, accounts: [] }
+  return { version: STORE_VERSION, activeId: null, accounts: [], routing: emptyRouting() }
 }
 
 /**
@@ -168,11 +173,17 @@ export function normaliseStore(parsed) {
   if (Array.isArray(record.accounts)) {
     const accounts = record.accounts.map(accountFrom).filter((account): account is StoredAccount => account !== null)
     const accountAliases = normaliseAliases(record.accountAliases, accounts)
+    const activeAlias = validLocalId(record.activeId) ? accountAliases[record.activeId] : undefined
     const activeId =
       typeof record.activeId === 'string' && accounts.some((a) => a.id === record.activeId)
         ? record.activeId
-        : accountAliases[record.activeId] ?? (accounts[0]?.id ?? null)
-    return { version: STORE_VERSION, activeId, accounts, ...(Object.keys(accountAliases).length ? { accountAliases } : {}) }
+        : activeAlias ?? accounts[0]?.id ?? null
+    const store: AccountStore = { version: STORE_VERSION, activeId, accounts, ...(Object.keys(accountAliases).length ? { accountAliases } : {}) }
+    if (isStoredRouting(record.routing)) {
+      const { revision } = record.routing
+      store.routing = { version: 1, ...(revision ? { revision } : {}), ...normalizedRouting(store, record.routing) }
+    }
+    return store
   }
 
   // v1: a bare pair. Promote it.
@@ -198,14 +209,14 @@ function accountFrom(raw): StoredAccount | null {
   const id = validLocalId(raw.id) ?? accountIdOf(trimmedAk)
   let browser: Partial<StoredAccount> = {}
   // Never turn an incomplete temporary credential into a permanent AK/SK pair.
-  if (raw.authType === 'browser' || raw.browserAuth || raw.securityToken) {
+  if (raw.authType !== undefined || raw.browserAuth !== undefined || raw.securityToken !== undefined || raw.expiresAt !== undefined) {
     const auth = raw.browserAuth
     if (raw.authType !== 'browser' || raw.id !== undefined && !validLocalId(raw.id) ||
-      typeof raw.securityToken !== 'string' || !raw.securityToken.trim() ||
+      typeof raw.securityToken !== 'string' || !raw.securityToken.trim() || /[\u0000-\u001f\u007f]/.test(raw.securityToken) ||
       typeof raw.expiresAt !== 'string' || !Number.isFinite(Date.parse(raw.expiresAt)) ||
       !auth || typeof auth.clientId !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(auth.clientId) ||
       !['code', 'ticket'].includes(auth.authorizationMethod)) return null
-    if (auth.authorizationMethod === 'code' && (typeof auth.refreshToken !== 'string' || !auth.refreshToken ||
+    if (auth.authorizationMethod === 'code' && (typeof auth.refreshToken !== 'string' || !auth.refreshToken.trim() ||
       typeof auth.privateKeyPem !== 'string' || !auth.privateKeyPem.includes('PRIVATE KEY'))) return null
     browser = {
       id, authType: 'browser', securityToken: raw.securityToken, expiresAt: raw.expiresAt,
@@ -254,6 +265,9 @@ function validateStoreDocument(parsed: unknown, path: string) {
     throw new AccountStoreError('unsupported', path)
   }
   if (!Array.isArray(parsed) && ('accounts' in record || record.version === STORE_VERSION)) {
+    if (record.routing !== undefined && !isStoredRouting(record.routing)) {
+      throw new AccountStoreError(record.routing?.version !== 1 ? 'unsupported' : 'corrupt', path)
+    }
     if (!Array.isArray(record.accounts) || record.version === 1 ||
       record.activeId !== undefined && record.activeId !== null && typeof record.activeId !== 'string' ||
       record.accountAliases !== undefined && (!record.accountAliases || typeof record.accountAliases !== 'object' || Array.isArray(record.accountAliases))) {
@@ -273,7 +287,8 @@ function validateStoreDocument(parsed: unknown, path: string) {
     }
     ids.add(account.id)
   }
-  if (!Array.isArray(parsed) && typeof record.activeId === 'string' && !ids.has(record.activeId) && !normaliseStore(parsed).accountAliases?.[record.activeId]) {
+  if (!Array.isArray(parsed) && typeof record.activeId === 'string' && !ids.has(record.activeId) &&
+      (!validLocalId(record.activeId) || !normaliseStore(parsed).accountAliases?.[record.activeId])) {
     throw new AccountStoreError('corrupt', path)
   }
 }
@@ -306,7 +321,7 @@ export function locateStore(): StoreReadResult {
 }
 
 /** Write the store atomically, with owner-only permissions. */
-async function writeStore(document, signal?: AbortSignal, shouldContinue?: () => boolean) {
+async function writeStore(document: AccountStore, signal?: AbortSignal, shouldContinue?: () => boolean, downgrade = false) {
   const assertOwner = () => {
     signal?.throwIfAborted()
     if (shouldContinue && !shouldContinue()) throw new DOMException('账号任务已失效', 'AbortError')
@@ -314,14 +329,35 @@ async function writeStore(document, signal?: AbortSignal, shouldContinue?: () =>
   assertOwner()
   const existing = locateStore()
   if (existing.error) throw existing.error
+  const revision = configFileRevision(CREDENTIAL_PATH)
+  if (!downgrade) {
+    // Import only members of the previous generation before applying merges or deletions.
+    const previous = document.routing ?? existing.store.routing ?? legacyRouting(existing.store)
+    const routing = normalizedRouting(document, previous)
+    const changed = document.activeId !== existing.store.activeId ||
+      document.accounts.length !== existing.store.accounts.length ||
+      document.accounts.some((row, index) => row.id !== existing.store.accounts[index].id) ||
+      JSON.stringify(routing.accountPoolIds) !== JSON.stringify(previous.accountPoolIds)
+    const token = document.accounts.length ? (changed ? randomUUID() : document.routing?.revision) : undefined
+    document.routing = { version: 1, ...(token ? { revision: token } : {}), ...routing }
+  }
   await mkdir(CONFIG_DIR, { recursive: true })
   const body = `${JSON.stringify(document, null, 2)}\n`
   const temp = `${CREDENTIAL_PATH}.${randomUUID()}.tmp`
   try {
-    await writeFile(temp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    await writeFile(temp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
+    // Verify the complete candidate before switching readers, including on first migration.
+    const readback = readFileSync(temp, 'utf8')
+    if (readback !== body) throw new Error('账号文件写入校验失败，原文件已保留。')
+    validateStoreDocument(JSON.parse(readback), temp)
     assertOwner()
-    await rename(temp, CREDENTIAL_PATH)
-  } finally { await rm(temp, { force: true }) }
+    // Do not yield between checking a slow write's ownership and publishing it.
+    if (configFileRevision(CREDENTIAL_PATH) !== revision) throw new StateConflictError('账号文件已在其他位置更改，请刷新后重试。')
+    renameSync(temp, CREDENTIAL_PATH)
+  } finally {
+    // A cleanup error after a successful rename cannot turn a commit into a reported failure.
+    await rm(temp, { force: true }).catch(() => {})
+  }
   try {
     // rename preserves the temp file's mode, but be explicit: an existing file
     // with looser permissions would otherwise keep them.
@@ -336,17 +372,68 @@ async function writeStore(document, signal?: AbortSignal, shouldContinue?: () =>
 // Account checks and imports can overlap; serialize the complete read-modify-write.
 let accountMutation: Promise<unknown> = Promise.resolve()
 function mutateAccounts<T>(operation: () => Promise<T>): Promise<T> {
-  const result = accountMutation.then(operation) as Promise<T>
+  const result = accountMutation.then(() => withLocalWriteLock(CREDENTIAL_PATH, operation))
   accountMutation = result.catch(() => {})
   return result
 }
-export const addAccount = (input: AccountInput) => mutateAccounts(() => addAccountUnlocked(input))
+/**
+ * Execute a routing command against one fresh generation. No network or
+ * preference writes run inside this critical section.
+ */
+export function updateAccountRouting<T>(
+  command: (store: AccountStore, current: RoutingSettings) => { activeId?: string; routing: RoutingSettings; result: T },
+  signal?: AbortSignal,
+  isCurrent?: () => boolean,
+) {
+  return mutateAccounts(async () => {
+    signal?.throwIfAborted()
+    const store = readStore()
+    const current = store.routing ?? legacyRouting(store)
+    const { activeId, routing, result } = command(store, current)
+    if (activeId !== undefined) {
+      if (!store.accounts.some(account => account.id === activeId)) throw new StateConflictError('账号已移除，请刷新后重试')
+      store.activeId = activeId
+    }
+    store.routing = { version: 1, ...routing, revision: randomUUID() }
+    await writeStore(store, signal, isCurrent)
+    return { store, result }
+  })
+}
+
+/** An upgrade only copies legacy routing if no newer account commit won the race. */
+export function migrateAccountRouting(fallback: Partial<RoutingSettings>, signal?: AbortSignal) {
+  return mutateAccounts(async () => {
+    const store = readStore()
+    if (store.routing) return store
+    store.routing = { version: 1, ...legacyRouting(store, fallback) }
+    return writeStore(store, signal)
+  })
+}
+
+/**
+ * Offline rollback. Publish legacy preferences first so any interruption still
+ * leaves a complete authoritative generation. Never restore deleted accounts.
+ */
+export function rollbackAccountRouting(saveLegacy: (routing: RoutingSettings) => Promise<void>) {
+  return mutateAccounts(async () => {
+    const store = readStore()
+    if (!store.routing) return
+    const revision = configFileRevision(CREDENTIAL_PATH)
+    await saveLegacy(normalizedRouting(store, store.routing))
+    if (configFileRevision(CREDENTIAL_PATH) !== revision) throw new StateConflictError('账号文件已更改，请重新执行回滚。')
+    delete store.routing
+    await writeStore(store, undefined, undefined, true)
+  })
+}
+
+export const addAccount = (input: AccountInput, signal?: AbortSignal) => mutateAccounts(() => addAccountUnlocked(input, false, signal))
 /** Legacy saves select the saved pair within the same read-modify-write. */
 export const saveActiveAccount = (input: AccountInput) => mutateAccounts(() => addAccountUnlocked(input, true))
-export const addAccounts = (entries: AccountInput[]) => mutateAccounts(() => addAccountsUnlocked(entries))
-export const removeAccount = (id: string) => mutateAccounts(() => removeAccountUnlocked(id))
+export const addAccounts = (entries: AccountInput[], signal?: AbortSignal, activeId?: string) =>
+  mutateAccounts(() => addAccountsUnlocked(entries, signal, activeId))
+export const removeAccount = (id: string, signal?: AbortSignal) => mutateAccounts(() => removeAccountUnlocked(id, signal))
 /** An empty current document prevents read-only legacy files from restoring cleared accounts. */
-export const clearAccounts = () => mutateAccounts(() => writeStore(emptyStore()))
+export const clearAccounts = (signal?: AbortSignal) => mutateAccounts(() => writeStore(emptyStore(), signal))
 export const setActiveAccount = (id: string) => mutateAccounts(() => setActiveAccountUnlocked(id))
 export const renameAccount = (id: string, label: string) => mutateAccounts(() => renameAccountUnlocked(id, label))
 /** Metadata updates own the exact credentials they inspected, even while queued. */
@@ -492,14 +579,15 @@ export const addBrowserAccount = (grant: BrowserGrant, options: { id?: string; l
  * @param {string} [input.label] display name.
  * @returns {Promise<{account: Account, added: boolean, store: StoreDocument}>} the outcome.
  */
-async function addAccountUnlocked({ ak, sk, label, id, identityKey, accountName, addedAt }: AccountInput, activate = false) {
-  const candidate = accountFrom({ ak, sk, label, id, identityKey, accountName, addedAt: addedAt ?? Date.now() })
+async function addAccountUnlocked(input: AccountInput, activate = false, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const candidate = accountFrom({ ...input, addedAt: input?.addedAt ?? Date.now() })
   if (!candidate) throw new Error('Access Key ID 和 Secret Access Key 都要填。')
 
   const store = readStore()
   const result = upsertAccount(store, candidate)
   if (activate) store.activeId = result.account.id
-  await writeStore(store)
+  await writeStore(store, signal)
   return result
 }
 
@@ -509,25 +597,29 @@ async function addAccountUnlocked({ ak, sk, label, id, identityKey, accountName,
  * @param {Array<object>} entries raw pairs, in the order supplied.
  * @returns {Promise<{added: number, updated: number, skipped: number, store: StoreDocument}>} the outcome.
  */
-async function addAccountsUnlocked(entries: AccountInput[]) {
+async function addAccountsUnlocked(entries: AccountInput[], signal?: AbortSignal, activeId?: string) {
+  signal?.throwIfAborted()
   const store = readStore()
+  const restoreId = store.accounts.length === 0 ? validLocalId(activeId) : undefined
   let added = 0
   let updated = 0
   let skipped = 0
   const mergedIdMap: Record<string, string> = {}
 
   for (const entry of entries ?? []) {
-    const candidate = accountFrom({ ...entry, addedAt: entry.addedAt ?? Date.now() })
+    const candidate = accountFrom({ ...entry, addedAt: entry?.addedAt ?? Date.now() })
     if (!candidate) { skipped += 1; continue }
     try {
       const result = upsertAccount(store, candidate)
+      // The selected import row may have merged into an earlier principal.
+      if (candidate.id === restoreId) store.activeId = result.account.id
       Object.assign(mergedIdMap, result.mergedIdMap)
       if (result.added) added += 1
       else updated += 1
     } catch { skipped += 1 }
   }
   store.activeId ??= store.accounts[0]?.id ?? null
-  if (added > 0 || updated > 0) await writeStore(store)
+  if (added > 0 || updated > 0) await writeStore(store, signal)
   const folded = normaliseAliases({ ...store.accountAliases, ...mergedIdMap }, store.accounts)
   const aliases = Object.fromEntries(Object.keys(mergedIdMap).filter(id => folded[id]).map(id => [id, folded[id]])) as Record<string, string>
   return { added, updated, skipped, store, mergedIds: Object.keys(aliases), mergedIdMap: aliases }
@@ -538,7 +630,8 @@ async function addAccountsUnlocked(entries: AccountInput[]) {
  * @param {string} id account id.
  * @returns {Promise<StoreDocument>} the store after removal.
  */
-async function removeAccountUnlocked(id) {
+async function removeAccountUnlocked(id: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const store = readStore()
   store.accounts = store.accounts.filter((account) => account.id !== id)
   rememberAliases(store)
@@ -547,7 +640,7 @@ async function removeAccountUnlocked(id) {
   if (store.activeId !== null && !store.accounts.some((account) => account.id === store.activeId)) {
     store.activeId = store.accounts[0]?.id ?? null
   }
-  await writeStore(store)
+  await writeStore(store, signal)
   return store
 }
 
@@ -618,10 +711,11 @@ export function activeAccount(store = readStore()) {
  *   - `AK,SK` lines, or `AK<TAB>SK`, with an optional trailing label
  *
  * @param {string} text the pasted or uploaded text.
- * @returns {{accounts: Array<{ak: string, sk: string, label?: string}>, skipped: number}} parsed pairs and how many lines were unusable.
+ * @returns Parsed pairs, unusable row count and the exported selection when valid.
  */
-export function parseImport(text: string) {
-  const raw = String(text ?? '').trim()
+export function parseImport(text: string): { accounts: AccountInput[]; skipped: number; activeId?: string } {
+  const source = String(text ?? '').replace(/^\uFEFF/, '')
+  const raw = source.trim()
   if (raw === '') return { accounts: [], skipped: 0 }
 
   // JSON first: it is unambiguous when it parses.
@@ -630,9 +724,12 @@ export function parseImport(text: string) {
       const parsed = JSON.parse(raw)
       const store = normaliseStore(parsed)
       const entries = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.accounts) ? parsed.accounts : [parsed]
+      const id = validLocalId(parsed?.activeId)
+      const activeId = id && (store.accountAliases?.[id] ?? id) === store.activeId ? store.activeId : undefined
       return {
         accounts: store.accounts,
         skipped: entries.length - store.accounts.length,
+        ...(activeId ? { activeId } : {}),
       }
     } catch {
       // Broken JSON must not become a fabricated AK/SK pair through line parsing.
@@ -640,7 +737,8 @@ export function parseImport(text: string) {
     }
   }
 
-  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '')
+  // A leading tab represents a missing first cell, not disposable whitespace.
+  const lines = source.split(/\r\n?|\n/).filter(line => line.trim() !== '')
   if (lines.length === 0) return { accounts: [], skipped: 0 }
 
   // A CSV header tells us which column is which; without it, assume AK first.
@@ -648,24 +746,14 @@ export function parseImport(text: string) {
   let skIndex = 1
   let labelIndex = 2
   let start = 0
-  const header = lines[0].toLowerCase()
-  if (header.includes('access key') || header.includes('secret') || header.includes('ak')) {
-    const cells = splitLine(lines[0]).map((cell) => cell.toLowerCase())
-    const akAt = cells.findIndex((cell) => cell === 'ak' || cell.includes('access key') && !cell.includes('secret'))
-    const skAt = cells.findIndex((cell) => cell.includes('secret') || cell === 'sk')
-    if (akAt >= 0 && skAt >= 0) {
-      akIndex = akAt
-      skIndex = skAt
-      // A "User Name,Access Key Id,Secret Access Key" export names the account
-      // in an earlier column, which makes a far better label than a masked AK.
-      // Looking for it here rather than only in an `else` branch is what makes
-      // that worksheet import labelled.
-      const nameAt = cells.findIndex(
-        (cell) => cell.includes('user name') || cell.includes('username') || cell.includes('account'),
-      )
-      labelIndex = nameAt >= 0 ? nameAt : -1
-      start = 1
-    }
+  const header = splitLine(lines[0]).map(cell => cell.toLowerCase().replace(/[\s_-]+/g, ''))
+  const akAt = header.findIndex(cell => ['ak', 'accesskey', 'accesskeyid'].includes(cell))
+  const skAt = header.findIndex(cell => ['sk', 'secret', 'secretkey', 'secretaccesskey', 'accesskeysecret'].includes(cell))
+  if (akAt >= 0 && skAt >= 0) {
+    akIndex = akAt
+    skIndex = skAt
+    labelIndex = header.findIndex(cell => ['username', 'account', 'accountname', 'label'].includes(cell))
+    start = 1
   }
 
   const accounts: AccountInput[] = []
@@ -675,7 +763,7 @@ export function parseImport(text: string) {
     const ak = (cells[akIndex] ?? '').trim()
     const sk = (cells[skIndex] ?? '').trim()
     const label = labelIndex >= 0 ? (cells[labelIndex] ?? '').trim() : ''
-    if (ak === '' || sk === '') {
+    if (ak === '' || sk === '' || /[\u0000-\u001f\u007f]/.test(ak + sk)) {
       skipped += 1
       continue
     }
@@ -687,11 +775,11 @@ export function parseImport(text: string) {
 /** Split one delimiter-separated line, honouring simple quoting. */
 function splitLine(line: string): string[] {
   const text = String(line)
-  if (text.includes('\t')) return text.split('\t')
-  if (text.includes(',')) {
+  if (text.includes(',') || text.includes('\t')) {
     const cells: string[] = []
     let current = ''
     let quoted = false
+    let separator: string | undefined
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i]
       if (ch === '"') {
@@ -701,7 +789,8 @@ function splitLine(line: string): string[] {
         } else {
           quoted = !quoted
         }
-      } else if (ch === ',' && !quoted) {
+      } else if (!quoted && (ch === ',' || ch === '\t') && (separator === undefined || separator === ch)) {
+        separator = ch
         cells.push(current)
         current = ''
       } else {
@@ -711,7 +800,7 @@ function splitLine(line: string): string[] {
     cells.push(current)
     return quoted ? [] : cells
   }
-  return text.split(/\s+/)
+  return text.trim().split(/\s+/)
 }
 
 /**
@@ -723,7 +812,9 @@ function splitLine(line: string): string[] {
  * @returns {string} JSON text.
  */
 export function exportStore(store = readStore()) {
-  return `${JSON.stringify(store, null, 2)}\n`
+  // Routing and historical local aliases belong to this machine only.
+  const { activeId, accounts } = store
+  return `${JSON.stringify({ version: 2, activeId, accounts }, null, 2)}\n`
 }
 
 /** A public view of one account: no secret material. */

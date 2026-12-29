@@ -7,6 +7,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import { reasoningLevels } from './reasoning.js'
+import { isFailureFinish } from './protocol/sse.js'
+import { isTokenLimit } from './protocol/completion.js'
 
 export type CapabilityTestStatus = 'passed' | 'failed' | 'skipped'
 export type CapabilityTestKey = 'text' | 'images' | 'tools' | 'tool-result' | 'thinking' | `thinking:${string}`
@@ -26,7 +28,7 @@ export type CapabilityTestResult = Omit<CapabilityTestItem, 'supported'> & {
   elapsedMs: number
 }
 type ToolDelta = { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }
-type ProbeEvent = { text?: string; reasoning?: string; toolCalls?: ToolDelta[]; error?: unknown; finish?: string; done?: boolean }
+type ProbeEvent = { text?: string; reasoning?: string; toolCalls?: ToolDelta[]; error?: unknown; finish?: string; stepFinish?: string; done?: boolean }
 export type CapabilityProbeRequest = {
   model: string
   messages: Array<Record<string, unknown>>
@@ -107,7 +109,8 @@ async function readProbe(client: CapabilityTestClient, request: CapabilityProbeR
       if (step.done) break
       request.signal.throwIfAborted()
       const event = step.value
-      if (event.error !== undefined || event.finish === 'error') throw new ProbeFailure('upstream', '上游返回错误，详情已脱敏')
+      if (event.error !== undefined || isFailureFinish(event.finish) || isFailureFinish(event.stepFinish)) throw new ProbeFailure('upstream', '上游返回错误，详情已脱敏')
+      if (isTokenLimit(event.finish) && (tools.size || event.toolCalls?.length)) throw new ProbeFailure('validation', '工具调用达到输出上限，未确认完成')
       if (typeof event.text === 'string') text += event.text
       received += (typeof event.text === 'string' ? event.text.length : 0) + (typeof event.reasoning === 'string' ? event.reasoning.length : 0)
       for (const delta of event.toolCalls ?? []) {
@@ -169,18 +172,28 @@ function safeFailure(error: unknown, signal: AbortSignal): string {
   return '测试请求失败，详情已脱敏'
 }
 
+/** Validate the whole selection before resolving an account or opening a session. */
+export function selectCapabilityTests(model: CapabilityTestModel, selection?: readonly string[]) {
+  if (!model || typeof model.id !== 'string' || !model.id.trim()) throw new TypeError('请选择有效的模型')
+  const available = capabilityTestItems(model)
+  if (selection !== undefined && !Array.isArray(selection)) throw new TypeError('模型测试项不受支持')
+  const keys = selection?.map(key => key === 'thinking:none' ? 'thinking:off' : key) ?? available.map(item => item.key)
+  const known = new Set<string>(available.map(item => item.key))
+  if (keys.some(key => !known.has(key))) throw new TypeError('模型测试项不受支持')
+  const chosen = new Set(keys)
+  if (chosen.has('tool-result')) chosen.add('tools')
+  return available.filter(item => chosen.has(item.key))
+}
+
+export function unsupportedCapability({ key, label }: CapabilityTestItem): CapabilityTestResult {
+  return { key, label, status: 'skipped', reason: key === 'images' ? '目录未声明支持图片输入' : '目录未声明可选思考档位', elapsedMs: 0 }
+}
+
 /** No retries or background execution. One selected item means at most one request. */
 export async function testModelCapabilities(options: CapabilityTestOptions): Promise<{ ok: boolean; elapsedMs: number; results: CapabilityTestResult[] }> {
   const { client, model, signal } = options
-  if (!model || typeof model.id !== 'string' || !model.id.trim()) throw new TypeError('请选择有效的模型')
-  const available = capabilityTestItems(model)
+  const items = selectCapabilityTests(model, options.items)
   const { defaultStrength } = reasoningLevels(model)
-  if (options.items !== undefined && !Array.isArray(options.items)) throw new TypeError('模型测试项不受支持')
-  const keys = options.items?.map(key => key === 'thinking:none' ? 'thinking:off' : key) ?? available.map(item => item.key)
-  if (keys.some(key => !available.some(item => item.key === key))) throw new TypeError('模型测试项不受支持')
-  const chosen = new Set(keys)
-  if (chosen.has('tool-result')) chosen.add('tools')
-  const items = available.filter(item => chosen.has(item.key))
   const deadlineMs = (value: number | undefined, fallback: number) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.min(Math.max(1, value), fallback) : fallback
   const perItemMs = deadlineMs(options.timeoutMs, 30_000)
   const controller = new AbortController()
@@ -195,7 +208,7 @@ export async function testModelCapabilities(options: CapabilityTestOptions): Pro
     for (const item of items) {
       const result = (status: CapabilityTestStatus, reason: string, elapsedMs = 0) => results.push({ key: item.key, label: item.label, status, reason, elapsedMs })
       if (controller.signal.aborted) { result('skipped', safeFailure(controller.signal.reason, controller.signal)); continue }
-      if (!item.supported) { result('skipped', item.key === 'images' ? '目录未声明支持图片输入' : '目录未声明可选思考档位'); continue }
+      if (!item.supported) { results.push(unsupportedCapability(item)); continue }
       if (item.key === 'tool-result' && !toolCall) { result('skipped', '工具调用未通过，无法回传结果'); continue }
       const itemController = new AbortController()
       const itemSignal = AbortSignal.any([controller.signal, itemController.signal])

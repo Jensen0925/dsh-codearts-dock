@@ -25,6 +25,7 @@ type CodeartsClientReact = {
   useState<T>(initial: T | (() => T)): [T, (value: T | ((current: T) => T)) => void]
   useEffect(effect: () => void | (() => void), dependencies?: unknown[]): void
   useCallback<T extends (...args: any[]) => any>(callback: T, dependencies: unknown[]): T
+  useMemo<T>(create: () => T, dependencies: unknown[]): T
   useRef<T>(initial: T): { current: T }
   useId(): string
   useSyncExternalStore<T>(subscribe: (listener: () => void) => () => void, getSnapshot: () => T): T
@@ -46,7 +47,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
 
     const h = React.createElement
-    const { useState, useEffect, useCallback, useRef, useSyncExternalStore } = React
+    const { useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } = React
 
     /** Route root served by the plugin's Host half. */
     const ROUTE = '/plugins/dsh-codearts-dock'
@@ -131,6 +132,7 @@ window.__ModuleLoader__.load({
     const STRINGS = {
       'request.timeout': ['请求超时，请重试', 'Request timed out. Please retry.'],
       'request.tooLarge': ['响应过大，请缩小操作范围', 'Response is too large. Please reduce the operation scope.'],
+      'account.fileTooLarge': ['账号文件不能超过 8 MiB', 'Account files cannot exceed 8 MiB.'],
       'request.invalidResponse': ['服务返回了无效响应', 'The server returned an invalid response.'],
       'pool.autoSwitch': ['自动切换', 'Automatic switching'],
       'pool.rewards': ['积分与签到', 'Credits and check-in'],
@@ -147,6 +149,7 @@ window.__ModuleLoader__.load({
       'pool.environmentFallback': ['环境变量凭证不可用，已回退到「{account}」。本机账号切换仍暂停。', 'Environment credentials were unavailable. Using {account} instead. Local switching remains paused.'],
       'pool.environment': ['环境凭证', 'Environment'],
       'pool.localClient': ['码道客户端', 'CodeArts client'],
+      'pool.verifyModel': ['候选账号将在发送前核对模型和预算', 'Candidate models and budgets are checked before sending'],
       'pool.preferred': ['新请求首选 {account}', 'New requests prefer {account}'],
       'pool.backups': ['{count} 个备用', '{count} backups'],
       'pool.noBackup': ['暂无备用，勾选其他账号即可添加', 'No backup. Check another account to add one.'],
@@ -385,7 +388,7 @@ window.__ModuleLoader__.load({
       'start.signedIn': ['当前使用{source}', 'Using {source}'],
       'start.other': ['添加其他账号', 'Add another account'],
       'start.return': ['返回对话', 'Return to chat'],
-      'start.choose': ['回到对话，从模型选择器的「码道驿站」分组选择模型。', 'Return to chat and choose a model under CodeArts Dock.'],
+      'start.choose': ['回到对话，从模型选择器的「码果驿站」分组选择模型。', 'Return to chat and choose a model under Maguo Dock.'],
       'start.syncing': ['正在同步模型目录…', 'Syncing model catalog…'],
       'start.count': ['目录共 {total} 个模型，{count} 个可在对话中选择', '{count} of {total} models are selectable in chat'],
       'start.unconfirmed': ['尚未读取到在线目录，请检查账号或重新同步。', 'Live catalog unavailable. Check your account or sync again.'],
@@ -394,8 +397,8 @@ window.__ModuleLoader__.load({
       'transfer.title': ['导出 {count} 个账号？', 'Export {count} accounts?'],
       'transfer.warning': ['文件包含明文密钥或登录凭证，持有文件的人可能使用这些账号。请仅用于个人设备迁移，并妥善保管。', 'The file contains plaintext keys or sign-in credentials. Anyone with the file may use these accounts. Keep it private and use it only to migrate your own devices.'],
       'transfer.confirm': ['确认导出', 'Confirm export'],
-      'nav.label': ['码道驿站', 'CodeArts Dock'],
-      'brand.title': ['码道驿站', 'CodeArts Dock'],
+      'nav.label': ['码果驿站', 'Maguo Dock'],
+      'brand.title': ['码果驿站', 'Maguo Dock'],
       'brand.subtitle': ['华为云码道与果办 · 账号、积分与模型管理', 'Huawei Cloud CodeArts and OfficeAce · accounts, credits and models'],
       'channel.label': ['模型渠道', 'Model provider'],
       'channel.codearts': ['码道 CodeArts', 'CodeArts'],
@@ -479,6 +482,7 @@ window.__ModuleLoader__.load({
       'office.catalog': ['{count} 个模型', '{count} models'],
       'office.tested': ['✓ 连接成功，已读取 {total} 个模型，其中 {count} 个兼容。', '✓ Connected. Read {total} models, including {count} compatible models.'],
       'office.changed': ['果办账号或目录已变更，已重新读取当前配置。请核对后再操作。', 'The OfficeAce account or catalog changed. Review the reloaded settings before trying again.'],
+      'office.savedName': ['当前保存的名称为「{name}」。', 'The saved name is now “{name}”.'],
       'office.reloadFailed': ['果办账号或目录已变更，暂时无法读取当前配置。请在诊断页刷新状态。', 'The OfficeAce account or catalog changed and could not be reloaded. Refresh the status in Diagnostics.'],
       'office.hostSettings': ['勾选模型后，点击「保存模型配置」。模型参数由原 Harness 提供方管理。', 'Select models and save your changes. The linked Harness provider manages model parameters.'],
       'office.conflict': ['果办账号或目录已变更，测试已停止。请核对当前账号和模型后重新测试。', 'Testing stopped because the OfficeAce account or catalog changed. Review the account and model before testing again.'],
@@ -610,6 +614,13 @@ window.__ModuleLoader__.load({
       'models.savedReloadFailed': ['已保存，暂时无法重读模型目录。', 'Saved, but the catalog could not be reloaded.'],
       'models.save': ['保存模型配置', 'Save model settings'],
       'models.discard': ['放弃修改', 'Discard'],
+      'models.draftConflict': ['已保留草稿。其他窗口的选择或模型目录已更新，请核对最新配置后再保存。', 'Draft kept. Review the latest selection or catalog changes before saving.'],
+      'models.checkDraft': ['在最新配置上核对修改', 'Review edits on latest settings'],
+      'models.reviewed': ['已将你的修改叠加到最新配置，请核对标有“未保存”的模型后再保存。', 'Your edits are shown on the latest settings. Check the unsaved models before saving.'],
+      'models.discardWithdrawn': ['保留已下架的模型会超过 {limit} 条配置上限。要清除当前账号在此网关已下架的 {count} 个模型的选择和参数，并保存本次修改吗？取消会保留原配置和草稿。', 'Keeping unavailable models would exceed the limit of {limit} entries. Clear selections and overrides for all {count} unavailable models on this account and gateway, and save your edits? Cancel to keep the existing settings and draft.'],
+      'models.versionMissing': ['此服务未提供模型选择版本，请更新插件并重新打开设置。', 'Update the plugin and reopen settings to use versioned model saves.'],
+      'models.baseline': ['已按当前清单记录选择，今后新增的模型需要手动启用。', 'Selection recorded from this catalog. Enable future additions manually.'],
+      'models.baselinePending': ['选择暂未写入，已保留当前勾选。请检查设置是否可写并重读目录。', 'Selection pending. Check write access and reload the catalog.'],
       'models.saveFailed': ['保存失败', 'Save failed'],
       'models.dirty': ['未保存', 'unsaved'],
       'models.images': ['图片', 'Image'],
@@ -705,7 +716,11 @@ window.__ModuleLoader__.load({
       'pool.added': ['已添加账号', 'Account added'],
       'pool.updated': ['已更新该账号的密钥', 'That account was updated'],
       'pool.importing': ['导入中…', 'Importing…'],
-      'pool.previewTotal': ['将导入以下 {count} 个账号，确认后写入：', 'The following {count} accounts will be imported after confirmation:'],
+      'pool.previewTotal': ['将导入以下 {count} 个账号，确认后写入。', 'Confirm to import the following {count} accounts.'],
+      'pool.previewMatch': ['与已有账号或本批其他条目匹配，可能更新凭证', 'Matches an existing account or another entry in this file. Credentials may be updated.'],
+      'pool.previewSkipped': ['另有 {count} 条记录未识别，将跳过。', '{count} unrecognized entries will be skipped.'],
+      'pool.previewPending': ['授权已过期，待验证', 'Authorization expired, verification pending'],
+      'pool.previewRenewal': ['确认后将尝试续期并验证身份。全部账号验证通过后才会导入。', 'After confirmation, Dock will try to renew expired authorizations and verify identity. Import requires all accounts to pass verification.'],
       'pool.importConfirm': ['导入 {count} 个', 'Import {count}'],
       'pool.cancel': ['取消', 'Cancel'],
       'pool.exportFailed': ['导出失败', 'Export failed'],
@@ -757,7 +772,7 @@ window.__ModuleLoader__.load({
       'pool.checkinNeedsCondition': ['需先满足条件', 'needs a prerequisite'],
       'chip.loading': ['读取中…', 'Reading…'],
       'chip.credits': ['积分', 'credits'],
-      'chip.panelTitle': ['码道驿站账号与积分', 'CodeArts Dock accounts and credits'],
+      'chip.panelTitle': ['码果驿站账号与积分', 'Maguo Dock accounts and credits'],
       'chip.refreshHint': ['重新读取所有账号的积分', 'Re-read every account\'s credits'],
       'chip.settings': ['设置', 'Settings'],
       'chip.switchTo': ['切换到 {account}', 'Switch to {account}'],
@@ -766,13 +781,13 @@ window.__ModuleLoader__.load({
       'chip.updatedAt': ['更新于 {time}', 'Updated {time}'],
       'chip.noCredential': ['未配置凭证', 'No credentials'],
       'chip.noCredentialHint': [
-        '还没有可用的码道凭证。到「设置 → 码道驿站」添加账号。',
-        'No usable CodeArts Dock credentials yet. Add an account in Settings → CodeArts Dock.',
+        '还没有可用的码道凭证。到「设置 → 码果驿站」添加账号。',
+        'No usable Maguo Dock credentials yet. Add an account in Settings → Maguo Dock.',
       ],
-      'migration.switch': ['切换至码道驿站', 'Switch to CodeArts Dock'],
-      'migration.hint': ['保留当前模型与推理强度，切换到码道驿站。两个插件的账号、凭据、签到和调度分别管理；同一账号日常推荐主用一个插件。', 'Keep the current model and reasoning effort and switch to CodeArts Dock. Each plugin manages its own accounts, credentials, check-ins and schedules. For daily use with one account, use one plugin as your primary.'],
-      'migration.unavailable': ['此模型在码道驿站中不可用，请从模型选择器重新选择。', 'This model is unavailable in CodeArts Dock. Choose a model from the picker.'],
-      'migration.failed': ['切换失败，请重试或从模型选择器选择码道驿站模型。', 'Could not switch. Try again or choose a CodeArts Dock model from the picker.'],
+      'migration.switch': ['切换至码果驿站', 'Switch to Maguo Dock'],
+      'migration.hint': ['保留当前模型与推理强度，切换到码果驿站。两个插件的账号、凭据、签到和调度分别管理；同一账号日常推荐主用一个插件。', 'Keep the current model and reasoning effort and switch to Maguo Dock. Each plugin manages its own accounts, credentials, check-ins and schedules. For daily use with one account, use one plugin as your primary.'],
+      'migration.unavailable': ['此模型在码果驿站中不可用，请从模型选择器重新选择。', 'This model is unavailable in Maguo Dock. Choose a model from the picker.'],
+      'migration.failed': ['切换失败，请重试或从模型选择器选择码果驿站模型。', 'Could not switch. Try again or choose a Maguo Dock model from the picker.'],
 
     }
 
@@ -804,13 +819,33 @@ window.__ModuleLoader__.load({
       return requestRoute(path, { ...options, headers: { accept: 'application/json' } })
     }
 
+    const accountFileLimit = 8 * 1024 * 1024
+
+    // Only a mounted settings page retains a conditional copy of its own GET.
+    // Explicit refreshes always request a fresh object to clear test conflicts.
+    type ModelView = { expanded: boolean; value?: any; tag?: string }
+    async function readModels(view: ModelView, signal: AbortSignal, background: boolean) {
+      if (!view.expanded) {
+        const summary = await getRoute('/models?view=summary', { signal })
+        if (summary?.models !== undefined ? !Array.isArray(summary.models) : !validCounts(summary?.counts)) {
+          throw new Error(t('request.invalidResponse'))
+        }
+        return summary
+      }
+      const tag = background && view.tag
+      const headers = { accept: 'application/json', ...(tag && { 'If-None-Match': tag }) }
+      const result = await requestRoute('/models', { signal, headers }, ROUTE, view)
+      if (!Array.isArray(result?.models)) throw new Error(t('request.invalidResponse'))
+      return result
+    }
+
     /** Bound the whole operation, including a slow or oversized response body. */
-    async function requestRoute(path, options, root = ROUTE) {
+    async function requestRoute(path, options, root = ROUTE, view?: ModelView) {
       const controller = new AbortController()
       // Keep the transport tied to its owner's lifetime even when the reply
       // settles before a deferred navigation/configuration cleanup cancels it.
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-      const timeoutMs = path === '/models/test' ? 210000 : ['/accounts/check-all', '/checkin/claim-all', '/accounts/import'].includes(path) ? 300000 : 60000
+      const timeoutMs = path === '/models/test' ? 210000 : ['/accounts/check-all', '/checkin/claim-all', '/accounts/preview', '/accounts/import'].includes(path) ? 300000 : 60000
       const timer = setTimeout(() => controller.abort(new Error(t('request.timeout'))), timeoutMs)
       let reader
       let onAbort
@@ -821,32 +856,49 @@ window.__ModuleLoader__.load({
         }
         signal.addEventListener('abort', onAbort, { once: true })
       })
-      const wait = (operation) => signal.aborted ? Promise.reject(signal.reason) : Promise.race([operation, cancelled])
+      const wait = (operation) => Promise.race([operation, cancelled])
       try {
         signal.throwIfAborted()
         const response = await wait(fetch(`${root}${path}`, { ...options, signal, redirect: 'error' }))
-        const limit = 8 * 1024 * 1024
-        let text = ''
-        if (response.body?.getReader) {
+        if (response.status === 304 && view?.tag && options.headers['If-None-Match'] === view.tag) {
+          signal.throwIfAborted()
+          return view.value
+        }
+        // A full enterprise catalog includes both the 16 MiB selection and
+        // display metadata. Keep the smaller bound for ordinary responses.
+        const limit = path === '/models' || path.startsWith('/models?') ? 32 * 1024 * 1024
+          : path === '/accounts/export' ? 2 * accountFileLimit + 65536 : 8 * 1024 * 1024
+        const readBody = async () => {
+          if (!response.body?.getReader) {
+            const text = await response.text()
+            if (new Blob([text]).size > limit) throw new Error(t('request.tooLarge'))
+            return text
+          }
           reader = response.body.getReader()
           let bytes = 0
           const decoder = new TextDecoder()
+          let text = ''
           while (true) {
-            const part = await wait(reader.read())
-            if (part.done) break
+            const part = await reader.read()
+            signal.throwIfAborted()
+            if (part.done) return text + decoder.decode()
             bytes += part.value.byteLength
             if (bytes > limit) { void reader.cancel().catch(() => {}); throw new Error(t('request.tooLarge')) }
             text += decoder.decode(part.value, { stream: true })
           }
-          text += decoder.decode()
-        } else {
-          text = await wait(response.text())
-          if (new Blob([text]).size > limit) throw new Error(t('request.tooLarge'))
         }
+        // One cancellation race for the entire body, including large catalogs.
+        signal.throwIfAborted()
+        const text = await wait(readBody())
+        signal.throwIfAborted()
         const payload = JSON.parse(text)
         if (!response.ok) {
           const detail = path.startsWith('/officeace/auth/') ? { code: payload?.code } : {}
           throw Object.assign(new Error(payload?.error ?? `${path}: HTTP ${response.status}`), { status: response.status, ...detail })
+        }
+        if (view && !signal.aborted && payload?.ok === true && Array.isArray(payload.models)) {
+          view.tag = response.headers?.get?.('etag') || undefined
+          view.value = payload
         }
         return payload
       } catch (error) {
@@ -882,7 +934,7 @@ window.__ModuleLoader__.load({
     async function loadPromoCatalog(force = false) {
       if (!force && promoCatalogCache && Date.now() - promoCatalogCacheAt < 60000) return promoCatalogCache
       if (promoCatalogRequest) return promoCatalogRequest
-      promoCatalogRequest = getRoute('/models').then((response) => {
+      promoCatalogRequest = getRoute('/models?view=promotions').then((response) => {
         promoCatalogCache = new Map((response.models ?? []).map((model) => [model.id, model.promo ?? null]))
         promoCatalogCacheAt = Date.now()
         return promoCatalogCache
@@ -1032,6 +1084,9 @@ window.__ModuleLoader__.load({
     }
 
     function CreditStatus({ account, now = Date.now() }) {
+      if (account?.creditFailed && !account.credit) {
+        return h('span', { className: 'dcad-credit-status', role: 'status' }, t('credit.unavailable'))
+      }
       if (!account?.creditStale) return null
       return h('span', { className: 'dcad-credit-status', title: t('credit.refreshFailed') },
         t('credit.lastResult'),
@@ -1313,7 +1368,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 .dcad-account-name-title{margin:0;font-size:16px;line-height:24px;font-weight:600}
 .dcad-account-name-field{display:flex;flex-direction:column;gap:8px;font-size:13px}
 .dcad-account-name-dialog .dcad-account-name-input{box-sizing:border-box;width:100%;min-width:0;font-family:inherit}
-.dcad-account-name-actions{display:flex;justify-content:flex-end;gap:8px}
+.dcad-account-name-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .dcad-pool-switching{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 .dcad-pool-probe{
   grid-area:probe;
@@ -1345,6 +1400,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
   justify-content:flex-end;gap:2px 6px;min-width:0;
   justify-self:end;text-align:right;font-variant-numeric:tabular-nums;
 }
+.dcad-pool-amount{display:inline-flex;gap:6px;align-items:baseline;max-width:100%;overflow-wrap:anywhere}
 .dcad-pool-credit-label{font-size:12px;font-weight:400;color:var(--dsw-alias-label-tertiary,#999)}
 /* Keep the amount flush right when the expiry notice needs its own line. */
 .dcad-pool-credits-row .dcad-tag-row{
@@ -1376,20 +1432,14 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
   position:absolute;width:1px;height:1px;padding:0;margin:-1px;
   overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
 }
-.dcad-transfer-dialog{
-  margin-top:8px;padding:10px 12px;
-  border:1px solid var(--dsw-alias-border-l2,#3a3d45);
-  border-radius:10px;background:var(--dsw-alias-bg-secondary,transparent);
-}
+.dcad-transfer-dialog{display:flex;flex-direction:column;gap:16px;min-width:0}
 .dcad-transfer-list{
-  list-style:none;margin:0 0 8px;padding:0;
-  max-height:180px;overflow-y:auto;
+  list-style:none;margin:0;padding:0;max-height:min(40vh,320px);overflow:auto;
+  border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:8px;
 }
-.dcad-transfer-list li{
-  font-size:12px;color:var(--dsw-alias-label-primary,#e8e9ed);
-  padding:2px 0;overflow-wrap:anywhere;
-}
-.dcad-transfer-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.dcad-transfer-list li{padding:8px 12px;overflow-wrap:anywhere}
+.dcad-transfer-list li+li{border-top:1px solid var(--dsw-alias-border-l1,#2c2d31)}
+.dcad-transfer-list .dcad-hint{display:block}
 /* ---- model rows ---------------------------------------------------- */
 .dcad-model-head{
   display:flex;align-items:center;justify-content:space-between;
@@ -1681,9 +1731,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
    The bar is what distinguishes it in a long table — a 7% wash alone reads as
    an alternating-row stripe. */
 .dcad-pool-row-current{
-  /* Pair a theme-aware tint with the accent bar so the current account remains
-     easy to find on either surface. */
-  background:var(--dcad-accent-bg);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5686fe) 6%,transparent);
   box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#5686fe);
 }
 .dcad-pool-col-account{grid-area:account;min-width:0}
@@ -1691,7 +1739,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 /* Keep credential updates beside switch/remove without moving either action. */
 .dcad-pool-col-actions:has(>.dcad-btn-xs){flex-direction:row;align-items:center;justify-content:flex-end;gap:8px}
 
-.dcad-pool-sub{display:block;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
+.dcad-pool-sub{display:block;overflow-wrap:anywhere;max-width:100%;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}
 .dcad-pool-actions{display:flex;flex-wrap:nowrap;gap:8px;align-items:center}
 .dcad-routing{display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere}
 .dcad-pop .dcad-routing{margin-bottom:10px}
@@ -1815,7 +1863,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 @container dcad-settings (min-width:520px){
   .dcad-pool-row{
     grid-template-columns:minmax(100px,1fr) minmax(84px,auto) minmax(180px,min-content);
-    grid-template-areas:"account account credits" "probe checkin actions";
+    grid-template-areas:"account credits credits" "probe checkin actions";
   }
   .dcad-pool-row:lang(en){grid-template-columns:minmax(100px,1fr) minmax(84px,auto) minmax(238px,min-content)}
   .dcad-pool-row .dcad-pool-probe-cell{justify-self:end}
@@ -2304,6 +2352,55 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       )
     }
 
+    /** Share native focus containment and restoration across all confirmation dialogs. */
+    function useModalDialog(restore?: { current: HTMLElement }, select?: { current: HTMLInputElement }) {
+      const dialog = useRef<HTMLDialogElement>(null)
+      useEffect(() => {
+        const element = dialog.current
+        if (!element) return
+        const previous = restore?.current ?? document.activeElement as HTMLElement | null
+        element.showModal()
+        select?.current?.select()
+        return () => {
+          if (element.open) element.close()
+          if (previous?.isConnected) previous.focus()
+        }
+      }, [])
+      return dialog
+    }
+
+    function ImportConfirmation({ preview, error, busy, disabled, trigger, cancel, confirm }) {
+      const dialog = useModalDialog(trigger)
+      const titleId = React.useId()
+      const description = React.useId()
+      const count = String(preview.accounts.length)
+      return h('dialog', {
+        ref: dialog, className: 'dcad-account-name-dialog', 'aria-modal': true, 'aria-busy': busy,
+        'aria-labelledby': titleId, 'aria-describedby': description,
+        onKeyDown: event => { if (event.key === 'Escape') event.stopPropagation() },
+        onCancel: event => { event.preventDefault(); event.stopPropagation(); cancel() },
+      }, h('div', { className: 'dcad-transfer-dialog' },
+        h('h3', { className: 'dcad-account-name-title', id: titleId }, t('pool.import')),
+        h('p', { className: 'dcad-hint', id: description }, t('pool.previewTotal').replace('{count}', count)),
+        h('ul', { className: 'dcad-transfer-list' },
+          ...preview.accounts.map(entry => h('li', { key: entry.index },
+            entry.label ?? entry.akMasked ?? `#${entry.index + 1}`,
+            entry.verificationPending || entry.existing
+              ? h('span', { className: 'dcad-hint' }, t(entry.verificationPending ? 'pool.previewPending' : 'pool.previewMatch')) : null,
+          ))),
+        preview.skipped > 0 ? h('p', { className: 'dcad-msg dcad-msg-warn' },
+          t('pool.previewSkipped').replace('{count}', String(preview.skipped))) : null,
+        preview.accounts.some(entry => entry.verificationPending)
+          ? h('p', { className: 'dcad-hint' }, t('pool.previewRenewal')) : null,
+        error ? h('p', { className: 'dcad-msg dcad-msg-error', role: 'alert' }, error) : null,
+        h('div', { className: 'dcad-account-name-actions' },
+          h('button', { type: 'button', className: 'dcad-btn', autoFocus: true, disabled: busy, onClick: cancel }, t('pool.cancel')),
+          h('button', { type: 'button', className: 'dcad-btn dcad-btn-primary', disabled, onClick: confirm },
+            busy ? t('pool.importing') : t('pool.importConfirm').replace('{count}', count)),
+        ),
+      ))
+    }
+
     function AccountTools({ onChanged, onResult, hasAccounts, updateTarget, onExport, exportBusy, disabled, external, onDismiss = null }) {
       const recovery = Boolean(onDismiss)
       const prefix = recovery ? 'dcad-recover-' : 'dcad-'
@@ -2443,10 +2540,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const [busy, setBusy] = useState(null)
       const actionBusy = busy !== null || disabled === true
       const [preview, setPreview] = useState(null)
-      const fileInput = useRef(null)
+      const [importError, setImportError] = useState('')
+      const importTrigger = useRef<HTMLButtonElement>(null)
+      const fileInput = useRef<HTMLInputElement>(null)
       /** The picked file's text, held here: the picker closes immediately, so
        *  there is no File on screen between preview and confirm. */
       const importText = useRef('')
+      const importInFlight = useRef(false)
       const akInput = useRef(null)
       useEffect(() => {
         if (!updateTarget) return
@@ -2478,44 +2578,58 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
       /** Read the picked file and show what it contains before writing. */
       const readFile = useCallback(async (file) => {
+        if (importInFlight.current) return
+        importInFlight.current = true
         setBusy('import')
         setPreview(null)
+        setImportError('')
+        importText.current = ''
         try {
+          if (file.size > accountFileLimit) throw new Error(t('account.fileTooLarge'))
           const text = await file.text()
-          importText.current = text
           const result = await postRoute('/accounts/preview', { text })
-          if (result.ok) {
-            setPreview({ total: result.total, accounts: result.accounts })
+          if (result.ok && Array.isArray(result.accounts) && result.accounts.length) {
+            importText.current = text
+            setPreview({ skipped: result.skipped, accounts: result.accounts })
           } else {
             onResult({ kind: 'error', text: result.error ?? t('pool.importEmpty') })
           }
         } catch (error) {
           onResult({ kind: 'error', text: error.message })
-        } finally { setBusy(null) }
+        } finally { importInFlight.current = false; setBusy(null) }
       }, [onResult])
 
+      const cancelImport = () => {
+        if (importInFlight.current) return
+        importText.current = ''
+        setPreview(null)
+        setImportError('')
+      }
       const confirmImport = useCallback(async () => {
+        // A confirmed import can rotate a refresh token. Reject duplicate
+        // clicks even before the disabled state reaches the next render.
+        if (importInFlight.current || !importText.current) return
+        importInFlight.current = true
         setBusy('import')
+        setImportError('')
         try {
           const result = await postRoute('/accounts/import', { text: importText.current })
+          if (!result.ok) throw new Error(result.error ?? t('pool.importEmpty'))
           setPreview(null)
           importText.current = ''
-          if (result.ok) {
-            onResult({
-              kind: 'success',
-              text: t('pool.importResult')
-                .replace('{added}', result.added)
-                .replace('{updated}', result.updated)
-                .replace('{skipped}', result.skipped),
-            })
-            creditsChanged()
-            await onChanged()
-          } else {
-            onResult({ kind: 'error', text: result.error ?? t('pool.importEmpty') })
-          }
+          onResult({
+            kind: 'success',
+            text: t('pool.importResult')
+              .replace('{added}', result.added)
+              .replace('{updated}', result.updated)
+              .replace('{skipped}', result.skipped),
+          })
+          creditsChanged()
+          await onChanged()
         } catch (error) {
-          onResult({ kind: 'error', text: error.message })
-        } finally { setBusy(null) }
+          if (importText.current) setImportError(error.message)
+          else onResult({ kind: 'error', text: error.message })
+        } finally { importInFlight.current = false; setBusy(null) }
       }, [onChanged, onResult])
 
 
@@ -2523,7 +2637,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         !recovery && (hasAccounts || external) ? h(AccountToolsBar, { expanded, setExpanded, disabled: actionBusy },
           h('button', {
             type: 'button', className: 'dcad-btn', disabled: actionBusy,
-            onClick: () => fileInput.current?.click(),
+            ref: importTrigger, 'aria-haspopup': 'dialog', onClick: () => fileInput.current?.click(),
           }, busy === 'import' ? t('pool.importing') : t('pool.import')),
           hasAccounts ? h('button', {
             type: 'button', className: 'dcad-btn', onClick: onExport, disabled: actionBusy,
@@ -2536,7 +2650,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           alternate: t('auth.keys'), alternateSelected: authMode === 'keys',
           onSelect: keys => setAuthMode(keys ? 'keys' : 'browser'),
           extra: !hasAccounts && !external ? h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy,
-            onClick: () => fileInput.current?.click() }, busy === 'import' ? t('pool.importing') : t('pool.import')) : null,
+            ref: importTrigger, 'aria-haspopup': 'dialog', onClick: () => fileInput.current?.click() }, busy === 'import' ? t('pool.importing') : t('pool.import')) : null,
           recoveryHeader: recovery ? h('div', { className: 'dcad-row' },
             h('strong', null, updateTarget.label),
             h('button', { type: 'button', className: 'dcad-btn-xs', disabled: actionBusy, onClick: onDismiss }, t('pool.cancel')),
@@ -2573,55 +2687,17 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         ),
         recovery ? null : h('input', {
           ref: fileInput, type: 'file', accept: 'application/json,.json,.csv,.txt',
-          className: 'dcad-file-input',
+          className: 'dcad-file-input', tabIndex: -1, 'aria-hidden': true,
           onChange: (event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
             if (file !== undefined) void readFile(file)
           },
         }),
-        preview !== null
-          ? h(
-              'div',
-              { className: 'dcad-transfer-dialog', role: 'dialog', 'aria-label': t('pool.import') },
-              h(
-                'p',
-                { className: 'dcad-hint' },
-                t('pool.previewTotal').replace('{count}', preview.accounts.length),
-              ),
-              h(
-                'ul',
-                { className: 'dcad-transfer-list' },
-                ...preview.accounts.map((entry) =>
-                  h(
-                    'li',
-                    { key: entry.index },
-                    entry.label ?? entry.akMasked ?? `#${entry.index}`,
-                  ),
-                ),
-              ),
-              h(
-                'div',
-                { className: 'dcad-transfer-actions' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dcad-btn',
-                    onClick: () => { setPreview(null); importText.current = '' },
-                  },
-                  t('pool.cancel'),
-                ),
-                h(
-                  'button',
-                  { type: 'button', className: 'dcad-btn dcad-btn-primary', onClick: confirmImport, disabled: actionBusy },
-                  busy === 'import'
-                    ? t('pool.importing')
-                    : t('pool.importConfirm').replace('{count}', preview.accounts.length),
-                ),
-              ),
-            )
-          : null,
+        preview && h(ImportConfirmation, {
+          preview, error: importError, busy: busy === 'import', disabled: actionBusy, trigger: importTrigger,
+          cancel: cancelImport, confirm: confirmImport,
+        }),
       )
     }
 
@@ -2805,27 +2881,16 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     }
 
     /** Edit one account name in the browser's modal layer. */
-    function AccountNameDialog({ account, busy, notice, onSave, onClose }) {
+    function AccountNameDialog({ account, office, busy, notice, onSave, onClose }) {
+      const initialName = useRef(account.label)
       const [draftName, setDraftName] = useState(account.renameable ? account.label : '')
       const [submitted, setSubmitted] = useState(false)
-      const dialog = useRef<HTMLDialogElement>(null)
       const input = useRef<HTMLInputElement>(null)
       const saving = useRef(false)
       const titleId = React.useId()
       const inputId = React.useId()
 
-      useEffect(() => {
-        const element = dialog.current
-        if (!element) return
-        const previousFocus = document.activeElement as HTMLElement | null
-        element.showModal()
-        input.current?.select()
-        return () => {
-          if (element.open) element.close()
-          if (previousFocus?.isConnected) previousFocus.focus()
-        }
-      }, [])
-
+      const dialog = useModalDialog(undefined, input)
       function close() {
         dialog.current?.close()
         onClose()
@@ -2869,6 +2934,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
               onChange: (event) => { setDraftName(event.target.value); setSubmitted(false) },
             }),
           ),
+          office && initialName.current !== account.label
+            ? h('p', { className: 'dcad-hint' }, t('office.savedName').replace('{name}', () => account.label)) : null,
           submitted && notice?.kind === 'error' ? h(FeatureNotice, { notice }) : null,
           h('div', { className: 'dcad-account-name-actions' },
             h('button', { type: 'button', className: 'dcad-btn', disabled: busy, onClick: dismiss }, t('pool.cancelName')),
@@ -2893,8 +2960,14 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const enabled = preferences?.enabled === true
       const members = new Set(preferences?.memberIds ?? rows.filter(row => row.inPool).map(row => row.id))
       const cooling = new Set((pool?.routing?.cooldowns ?? []).filter(item => item.until > now).map(item => item.id))
-      const candidates = rows.filter(row => enabled ? members.has(row.id) && !cooling.has(row.id) : row.id === savedId)
-      const preferred = environment ? null : candidates.find(row => row.id === savedId) ?? candidates[0]
+      const order = pool?.routing?.candidateIds
+      // The server and sender share this order. Retain a preview for older
+      // hosts or a membership save whose refreshed snapshot is still pending.
+      const ordered = enabled && Array.isArray(order) && order.length === members.size && order.every(id => members.has(id))
+      const available = rows.filter(row => enabled ? members.has(row.id) && !cooling.has(row.id) : row.id === savedId)
+      const byId = new Map(available.map(row => [row.id, row]))
+      const candidates = ordered ? order.map(id => byId.get(id)).filter(Boolean) : available
+      const preferred = environment ? null : ordered ? candidates[0] : byId.get(savedId) ?? candidates[0]
       const accounts = rows.map(row => {
         const active = row.id === preferred?.id
         const needsJoin = !environment && enabled && !members.has(row.id)
@@ -2927,7 +3000,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         : view.environmentFallback ? t('pool.environmentFallback').replace('{account}', view.environmentFallback)
         : environment ? t('pool.autoEnvironment')
         : !accounts.length ? '' : !preferred ? t(view.memberCount ? 'pool.noReady' : 'pool.autoEmpty')
-          : t('pool.preferred').replace('{account}', preferred.label) + (enabled ? ' · ' + view.backupLabel : '')
+          : t('pool.preferred').replace('{account}', preferred.label) + (enabled ? ' · ' + view.backupLabel + ' · ' + t('pool.verifyModel') : '')
       const excluded = enabled && !environment && accounts.some(row => row.saved && row.needsJoin)
       return h('div', { id: compact ? undefined : 'dcad-pool-routing-hint', className: 'dcad-routing' },
         headline ? h('p', { role: 'status', className: view.environmentFallback || (enabled && !environment && (!preferred || view.noBackup)) ? 'dcad-msg-warn' : undefined }, headline) : null,
@@ -3180,8 +3253,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                   h(
                     'div',
                     { className: 'dcad-pool-credits-row' },
-                    h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')),
-                    h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : '—'),
+                    h('span', { className: 'dcad-pool-amount' },
+                      h('span', { className: 'dcad-pool-credit-label' }, t('pool.colCredits')),
+                      h('span', { className: 'dcad-account-credits' }, account.credit ? formatCredits(account.credit.remain) : '—'),
+                    ),
                     isLowCredit(account, threshold) ? h('span', { className: 'dcad-tag dcad-tag-warn' }, t('credit.low')) : null,
                     h(CreditStatus, { account, now }),
                     account.credit?.plan ? h('span', { className: 'dcad-pool-sub' }, account.credit.plan) : null,
@@ -3246,8 +3321,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
               }),
             ),
         editingAccount ? h(AccountNameDialog, {
-          key: view.office ? JSON.stringify([editingAccount.id, editingAccount.updatedAt, editingAccount.label]) : editingAccount.id,
-          account: editingAccount,
+          // Keep the draft and the failure message mounted while a 409 reloads the saved name.
+          key: editingAccount.id, account: editingAccount, office: view.office,
           busy: anyBusy || busyId !== null,
           notice: rowNotice?.id === editingAccount.id ? rowNotice : null,
           onSave: onRename, onClose: () => setEditingId(null),
@@ -3258,18 +3333,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     // ── credentials tab ────────────────────────────────────────────────────
 
     function ExportConfirmation({ accounts, cancel, confirm }) {
-      const dialog = useRef<HTMLDialogElement>(null)
       const title = React.useId()
       const description = React.useId()
-      useEffect(() => {
-        const element = dialog.current
-        const prior = document.activeElement as HTMLElement
-        element?.showModal()
-        return () => {
-          if (element?.open) element.close()
-          if (prior?.isConnected) prior.focus()
-        }
-      }, [])
+      const dialog = useModalDialog()
       return h('dialog', {
         ref: dialog, className: 'dcad-account-name-dialog', 'aria-modal': true,
         'aria-labelledby': title, 'aria-describedby': description,
@@ -3287,9 +3353,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
     }
 
     function StartChat({ models, close, navigate, external, office = false }) {
-      const list = models?.models ?? []
-      const enabled = models?.enabledIds ? new Set(models.enabledIds) : null
-      const count = list.filter(model => (!enabled || enabled.has(model.id)) && (office ? model.compatible : model.context >= (model.minContextWindow ?? 131072))).length
+      const { compatible: count, total } = useMemo(() => catalogCounts(models), [models])
       const pending = !models || models.loading
       const ready = !pending && models.providerEnabled !== false && models.source === 'gateway' && !models.error
       const guidance = count ? (office ? 'office.choose' : 'start.choose') : (office ? 'office.noSelection' : 'start.none')
@@ -3297,7 +3361,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         h('div', { className: 'dcad-start', role: 'status' },
           external ? h('strong', null, t('start.signedIn').replace('{source}', external)) : null,
           h('strong', null, pending ? t('start.syncing') : models.providerEnabled === false ? t('start.disabled')
-            : ready ? t('start.count').replace('{total}', list.length).replace('{count}', count) : t('start.unconfirmed')),
+            : ready ? t('start.count').replace('{total}', total).replace('{count}', count) : t('start.unconfirmed')),
           ready ? h('p', { className: 'dcad-hint' }, t(guidance)) : null,
         ),
         h('div', { className: 'dcad-row' },
@@ -3422,6 +3486,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           const pad = (n) => String(n).padStart(2, '0')
           const name = `codearts-accounts-${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(stamp.getDate())}.json`
           const blob = new Blob([result.text], { type: 'application/json' })
+          if (blob.size > accountFileLimit) throw new Error(t('account.fileTooLarge'))
           const url = URL.createObjectURL(blob)
           const anchor = document.createElement('a')
           anchor.href = url
@@ -3599,22 +3664,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
     // ── models tab ─────────────────────────────────────────────────────────
 
-    /**
-     * The model catalog.
-     *
-     * Row layout follows the reference: line one carries the enable checkbox,
-     * the name, its ratio and any badge on the left, with the row's own flags on
-     * the right; line two carries the facts on the left, indented to the name so
-     * the two lines read as one block rather than a checkbox beside two toppled
-     * fragments.
-     */
-    /**
-     * The model catalog.
-     *
-     * Each row carries its own selection checkbox, live activity/load signals,
-     * and capability switches. Edits are local until saved; the panel keeps
-     * selection changes separate from the live catalog refresh.
-     */
     // Matches MAX_CONTEXT_WINDOW on the server. Larger upstream windows
     // remain available by restoring the default.
     const MAX_CONTEXT_OVERRIDE = 2097152
@@ -3647,6 +3696,26 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       return JSON.stringify([model.id, model.testRevision, override, model.declaredImages, model.supportsImages, model.strengths, model.context,
         model.maxOutput, model.defaultStrength, model.declaredStrengths, model.declaredDefaultStrength,
         model.allowOff, modelContextLimit(model), modelContextMinimum(model)])
+    }
+
+    function validCounts(counts) {
+      const { total, enabled, compatible } = counts ?? {}
+      return [total, enabled, compatible].every(n => Number.isSafeInteger(n) && n >= 0)
+        && compatible <= enabled && enabled <= total
+    }
+
+    // OfficeAce and older CodeArts servers return a full catalog even for a summary.
+    function catalogCounts(value) {
+      if (validCounts(value?.counts)) return value.counts
+      const list = value?.models ?? []
+      const selected = value?.enabledIds == null ? null : new Set(value.enabledIds)
+      let enabled = 0, compatible = 0
+      for (const model of list) {
+        if (selected && !selected.has(model.id)) continue
+        enabled++
+        if (model.compatible ?? modelCompatible(model)) compatible++
+      }
+      return { total: list.length, enabled, compatible }
     }
 
     function modelCompatible(model) {
@@ -3727,19 +3796,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
     /** Keep the reviewed selection stable across catalog polling. */
     function BatchTestPreview({ preview, stale, onClose, onStart }) {
-      const dialog = useRef<HTMLDialogElement>(null)
       const titleId = React.useId()
       const [all, setAll] = useState(!preview.filtered)
-      useEffect(() => {
-        const element = dialog.current
-        if (!element) return
-        const previousFocus = document.activeElement as HTMLElement | null
-        element.showModal()
-        return () => {
-          if (element.open) element.close()
-          if (previousFocus?.isConnected) previousFocus.focus()
-        }
-      }, [])
+      const dialog = useModalDialog()
       const targets = all ? preview.targets : preview.filtered
       const blocked = stale || !targets.length
       return h('dialog', {
@@ -3803,7 +3862,15 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       )
     }
 
-    function ModelsTab({ models, onRefresh, onSaved, active, accountLabel, draftStore, office }) {
+    // Preserve search, drafts and cancellation ownership after the first visit.
+    // Opening the account page alone should never build a hidden model table.
+    function ModelsTab(props) {
+      const [visited, setVisited] = useState(props.active)
+      useEffect(() => { if (props.active) setVisited(true) }, [props.active])
+      return props.active || visited ? h(ModelEditor, props) : null
+    }
+
+    function ModelEditor({ models, onRefresh, onSaved, active, accountLabel, draftStore, office }) {
       const scope = models?.scope ?? null
       const setup = office?.setup
       const disconnected = !!office?.unavailable || !!setup
@@ -3835,61 +3902,100 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const [notice, setNotice] = useState(office?.initialNotice ?? null)
       /** Local draft: null means "no unsaved edits". */
       const revision = office?.account?.updatedAt
-      const [edits, setEdits] = useState(() => ({ revision, enabledIds: draft?.enabledIds ?? null, overrides: draft?.overrides ?? {} }))
-      const currentEdits = revision === edits.revision ? edits : rebaseOfficeDraft(edits, models.models, office)
+      type DraftStart = { selectionRevision: string; catalogRevision?: string; toggles: Map<string, boolean> }
+      const [edits, setEdits] = useState(() => ({ revision, enabledIds: draft?.enabledIds ?? null, overrides: draft?.overrides ?? {},
+        start: draft?.start as DraftStart | undefined }))
+      const currentEdits = revision === edits.revision ? edits : { ...rebaseOfficeDraft(edits, models.models, office), start: undefined }
       if (currentEdits !== edits) setEdits(currentEdits)
       const { enabledIds, overrides } = currentEdits
       const [testResults, setTestResults] = useState({})
       const [batch, setBatch] = useState(null)
       const testRequest = useRef<AbortController | null>(null)
-      const currentTestConfiguration = useRef('')
+      const currentTestConfiguration = useRef<() => string>(null)
+      const runningConfiguration = useRef<string>(null)
       const testView = useRef({ active, generation: 0 })
       if (testView.current.active !== active) {
         testView.current = { active, generation: testView.current.generation + 1 }
       }
 
       const list = models?.models ?? []
-      const hasRatio = list.some(model => !!model.ratio)
+      const hasRatio = useMemo(() => list.some(model => !!model.ratio), [list])
       useEffect(() => { if (sort === 'ratio' && !hasRatio) setSort('default') }, [sort, hasRatio])
       const selectionIsDefault = models?.enabledIds === null || models?.enabledIds === undefined
-      // The rows as they should LOOK: the draft when there is one, the saved
-      // state otherwise. Without this the first paint after an edit would snap
-      // back to the saved state.
-      const savedIds = selectionIsDefault ? null : new Set(models.enabledIds)
-      const selected = enabledIds === null ? savedIds : new Set(enabledIds)
-      const isEnabled = (id) => selected === null || selected.has(id)
-      const changedIds = new Set(list.filter(model => {
-        if (isEnabled(model.id) !== (savedIds === null || savedIds.has(model.id))) return true
-        const patch = overrides[model.id]
-        if (!patch) return false
-        const saved = savedModelSettings(model)
-        return Object.entries(patch).some(([key, value]) => (value ?? undefined) !== (saved[key] ?? undefined))
-      }).map(model => model.id))
-      const dirty = changedIds.size > 0
+      // Keep the roster stable across progress ticks, searches and other panels'
+      // polls. A per-model option edit does not change the set of enabled IDs.
+      const savedIds = useMemo(() => selectionIsDefault ? null : new Set(models.enabledIds), [models.enabledIds])
+      const selected = useMemo(() => enabledIds === null ? savedIds : new Set(enabledIds), [enabledIds, savedIds])
+      const isEnabled = useCallback((id) => selected === null || selected.has(id), [selected])
+      const { selectedIds, testableModels, toggled } = useMemo(() => {
+        const selectedIds = [], testableModels = [], toggled = new Set<string>()
+        for (const model of list) {
+          const enabled = isEnabled(model.id)
+          if (enabled !== (savedIds === null || savedIds.has(model.id))) toggled.add(model.id)
+          if (!enabled) continue
+          selectedIds.push(model.id)
+          if (modelCompatible(model)) testableModels.push(model)
+        }
+        return { selectedIds, testableModels, toggled }
+      }, [list, isEnabled, savedIds])
+      const byId = useMemo(() => new Map<string, any>(list.map(model => [model.id, model])), [list])
+      const changedIds = useMemo(() => {
+        const changes = new Set(toggled)
+        for (const [id, patch] of Object.entries(overrides)) {
+          const model = byId.get(id)
+          if (!model) continue
+          const saved = savedModelSettings(model)
+          if (Object.entries(patch).some(([key, value]) => (value ?? undefined) !== (saved[key] ?? undefined))) changes.add(id)
+        }
+        return changes
+      }, [byId, toggled, overrides])
+      // Keep the initial revision until discard, acknowledgement or explicit review.
+      // A background GET may change the rows, but cannot grant a stale form write access.
+      const start = currentEdits.start
+      const snapshot = (): DraftStart => ({ selectionRevision: models.selectionRevision, catalogRevision: models.catalogRevision,
+        toggles: new Map() })
+      const staleDraft = !office && !!start && (start.selectionRevision !== models.selectionRevision || start.catalogRevision !== models.catalogRevision)
+      const dirty = changedIds.size > 0 || staleDraft
+      const [saveConflict, setSaveConflict] = useState(false)
+      const reviewDraft = () => {
+        if (!start || busy !== null || editingBlocked) return
+        const latest = snapshot()
+        const ids = new Set<string>(savedIds ?? list.map(model => model.id))
+        for (const [id, enabled] of start.toggles) {
+          if (!byId.has(id) || enabled === ids.has(id)) continue
+          latest.toggles.set(id, enabled)
+          if (enabled) ids.add(id)
+          else ids.delete(id)
+        }
+        setEdits({ ...currentEdits, start: latest, enabledIds: latest.toggles.size ? [...ids] : null })
+        setSaveConflict(false)
+        setNotice({ kind: 'warn', text: t('models.reviewed') })
+      }
       useEffect(() => {
         if (!draftStore || editingBlocked) return
-        if (dirty) draftStore.current.set(scope, { enabledIds, overrides, fromCatalog: !fallback, revision: office?.account?.updatedAt })
+        if (dirty) draftStore.current.set(scope, { enabledIds, overrides, start, fromCatalog: !fallback, revision: office?.account?.updatedAt })
         else draftStore.current.delete(scope)
-      }, [draftStore, scope, dirty, enabledIds, overrides, editingBlocked, fallback, office?.account?.updatedAt])
+        if (!dirty && start) setEdits(current => ({ ...current, start: undefined, enabledIds: null, overrides: {} }))
+      }, [draftStore, scope, dirty, enabledIds, overrides, start, editingBlocked, fallback, office?.account?.updatedAt])
       useEffect(() => setPageSize(50), [query, filter, sort, imagesOnly, reasoningOnly])
-      const selectedIds = list.filter((model) => isEnabled(model.id)).map((model) => model.id)
       const selectedCount = selectedIds.length
-      const testableModels = list.filter(model => isEnabled(model.id) && modelCompatible(model))
       const selectionBlocksSave = !office && testableModels.length === 0
-      // Name and price are part of an explicitly reviewed test roster. A catalog
-      // refresh that changes either must invalidate an open confirmation and stop
-      // any remaining batch, even though prior per-model connectivity results stay valid.
-      const testConfiguration = JSON.stringify([testPrincipal, testingBlocked, list.map(model =>
-        [isEnabled(model.id), model.name, model.ratio, modelTestConfigurationKey(model, normalizeModelOverride(model, overrides[model.id]))])])
+      // A preview or a test freezes the reviewed price, name and capabilities.
+      // Avoid serializing thousands of rows while only browsing or editing.
+      const testConfiguration = useMemo(() => {
+        let key: string
+        return () => key ??= JSON.stringify([testPrincipal, testingBlocked, list.map(model =>
+          [isEnabled(model.id), model.name, model.ratio, modelTestConfigurationKey(model, normalizeModelOverride(model, overrides[model.id]))])])
+      }, [testPrincipal, testingBlocked, list, isEnabled, overrides])
       currentTestConfiguration.current = testConfiguration
       const stopTests = () => {
-        testRequest.current?.abort(); testRequest.current = null
+        testRequest.current?.abort(); testRequest.current = null; runningConfiguration.current = null
         setBusy(null)
         setBatch(current => current?.running ? { ...current, running: false, stopped: true } : current)
       }
       useEffect(() => {
-        if (testRequest.current) stopTests()
-        setBatch(current => current && !current.running && !current.stopped && current.configuration !== testConfiguration ? null : current)
+        if (testRequest.current && runningConfiguration.current !== testConfiguration()) stopTests()
+        setBatch(current => current && !current.running && !current.stopped && current.configuration !== testConfiguration() ? null : current)
       }, [testConfiguration])
       useEffect(() => {
         if (!active) {
@@ -3897,7 +4003,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           setPreview(null)
         }
       }, [active])
-      useEffect(() => () => { testRequest.current?.abort(); testRequest.current = null }, [])
+      useEffect(() => () => { testRequest.current?.abort(); testRequest.current = null; runningConfiguration.current = null }, [])
 
       const runTests = async (targets, isBatch = false) => {
         if (!active || testingBlocked || testRequest.current || busy !== null || !targets.length) return
@@ -3914,10 +4020,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           }
         })
         const controller = new AbortController()
-        const configuration = currentTestConfiguration.current
+        const configuration = testConfiguration()
+        runningConfiguration.current = configuration
         const viewGeneration = testView.current.generation
         const isCurrent = () => testRequest.current === controller && !controller.signal.aborted &&
-          currentTestConfiguration.current === configuration &&
+          currentTestConfiguration.current() === configuration &&
           testView.current.active && testView.current.generation === viewGeneration
         testRequest.current = controller
         // An interrupted request may still use credits.
@@ -3966,35 +4073,49 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             // cleanup effect runs. Finish cancellation while we still own
             // the request, so that effect cannot miss a running batch.
             if (!isCurrent()) stopTests()
-            else { testRequest.current = null; setBusy(null) }
+            else { testRequest.current = null; runningConfiguration.current = null; setBusy(null) }
           }
         }
       }
       const normalizedQuery = query.trim().toLowerCase()
-      const visibleModels = list.filter((model) =>
-        (filter !== 'enabled' || isEnabled(model.id)) &&
-        (!imagesOnly || declaresImages(model)) &&
-        (!reasoningOnly || (model.declaredStrengths ?? model.strengths)?.length > 0) &&
-        (!normalizedQuery || `${model.name} ${model.id}`.toLowerCase().includes(normalizedQuery)))
-      if (sort === 'ratio') {
-        const ratioOf = (model) => {
-          const value = Number.parseFloat(String(model.ratio ?? '').trim().replace(/^x/i, ''))
-          return Number.isFinite(value) ? value : Infinity
+      const visibleModels = useMemo(() => {
+        const visibleModels = list.filter((model) =>
+          (filter !== 'enabled' || isEnabled(model.id)) &&
+          (!imagesOnly || declaresImages(model)) &&
+          (!reasoningOnly || (model.declaredStrengths ?? model.strengths)?.length > 0) &&
+          (!normalizedQuery || `${model.name} ${model.id}`.toLowerCase().includes(normalizedQuery)))
+        if (sort === 'ratio') {
+          const ratioOf = (model) => {
+            const value = Number.parseFloat(String(model.ratio ?? '').trim().replace(/^x/i, ''))
+            return Number.isFinite(value) ? value : Infinity
+          }
+          visibleModels.sort((left, right) => ratioOf(left) - ratioOf(right))
+        } else if (sort === 'name') {
+          visibleModels.sort((left, right) => left.name.localeCompare(right.name))
         }
-        visibleModels.sort((left, right) => ratioOf(left) - ratioOf(right))
-      } else if (sort === 'name') {
-        visibleModels.sort((left, right) => left.name.localeCompare(right.name))
-      }
+        return visibleModels
+      }, [list, filter, imagesOnly, reasoningOnly, normalizedQuery, isEnabled, sort])
 
       const toggle = useCallback((id, next) => {
         setNotice(null)
         setEdits((current) => {
           const base = current.enabledIds ?? (selectionIsDefault ? list.map((m) => m.id) : (models?.enabledIds ?? []))
-          const ids = next ? [...new Set([...base, id])] : base.filter((entry) => entry !== id)
-          const reverted = office && ids.length === savedIds.size && ids.every(entry => savedIds.has(entry))
-          return { ...current, enabledIds: reverted ? null : ids }
+          const newSelection = new Set(base)
+          if (next) newSelection.add(id)
+          else newSelection.delete(id)
+          const ids = [...newSelection]
+          const reverted = savedIds === null
+            ? ids.length === list.length && list.every(model => newSelection.has(model.id))
+            : ids.length === savedIds.size && ids.every(entry => savedIds.has(entry))
+          // A poll can reverse a checkbox after the draft was opened. Record the
+          // explicit change against the value saved when that checkbox was edited.
+          const start = office ? undefined : current.start ?? snapshot()
+          const toggles = new Map(start?.toggles)
+          if (next === (savedIds === null || savedIds.has(id))) toggles.delete(id)
+          else toggles.set(id, next)
+          return { ...current, start: start && { ...start, toggles }, enabledIds: reverted && !staleDraft ? null : ids }
         })
-      }, [list, models, selectionIsDefault, office, savedIds])
+      }, [list, models, selectionIsDefault, savedIds, staleDraft, office])
 
       const setOverride = useCallback((model, patch) => {
         const id = model.id
@@ -4008,34 +4129,44 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           const changes = { ...current.overrides[id], ...patch }
           // Reverted controls must follow the next catalog's defaults, even
           // when a different control on this same model is still unsaved.
-          if (office) {
-            const saved = savedModelSettings(model)
-            for (const key of Object.keys(changes)) {
-              if ((changes[key] ?? undefined) === (saved[key] ?? undefined)) delete changes[key]
-            }
+          const saved = savedModelSettings(model)
+          for (const key of Object.keys(changes)) {
+            if ((changes[key] ?? undefined) === (saved[key] ?? undefined)) delete changes[key]
           }
           const overrides = { ...current.overrides, [id]: changes }
           if (!Object.keys(changes).length) delete overrides[id]
-          return { ...current, overrides }
+          return { ...current, start: office ? undefined : current.start ?? snapshot(), overrides }
         })
-      }, [office])
+      }, [models, office])
 
       const save = useCallback(async () => {
         if (editingBlocked || selectionBlocksSave || busy !== null) return
+        if (!office && !models.selectionRevision) {
+          setNotice({ kind: 'warn', text: t('models.versionMissing') })
+          return
+        }
         setBusy('save'); setNotice(null)
         try {
           const payload = {
             scope: models?.scope,
-            // A draft that matches the whole roster is the same thing as "all",
-            // represented as `null` until the gateway adds another model.
-            enabledIds:
-              enabledIds === null
+            selectionRevision: start?.selectionRevision ?? models.selectionRevision,
+            catalogRevision: start?.catalogRevision ?? models.catalogRevision,
+            // Send the exact CodeArts IDs the editor reviewed. The independent
+            // OfficeAce route retains its native default-selection representation.
+            enabledIds: !office ? selectedIds : enabledIds === null
                 ? (selectionIsDefault || models.selectionIsDefault ? null : (models?.enabledIds ?? []))
                 : selectedIds.length === list.length
                   ? null
                   : selectedIds,
             overrides: Object.fromEntries(list.map((model) => [model.id, normalizeModelOverride(model, overrides[model.id])])
               .filter(([, override]) => Object.keys(override).length > 0)),
+          }
+          const withdrawn = !office && !staleDraft && models.withdrawn
+          if (withdrawn && (selectedIds.length + withdrawn.enabled > withdrawn.limit ||
+              Object.keys(payload.overrides).length + withdrawn.overrides > withdrawn.limit)) {
+            const ask = t('models.discardWithdrawn').replace('{limit}', String(withdrawn.limit)).replace('{count}', String(withdrawn.total))
+            if (!window.confirm(ask)) return
+            Object.assign(payload, { discardWithdrawn: true })
           }
           const result = office
             ? await office.run('/models/select', {
@@ -4048,7 +4179,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           // while nothing was written. The acknowledgement carries the counts.
           if (result?.ok && (office ? Array.isArray(result.models) : typeof result.enabled === 'number')) {
             const reloaded = office ? true : await onSaved()
-            if (reloaded) setEdits(current => ({ ...current, enabledIds: null, overrides: {} }))
+            if (reloaded) {
+              setSaveConflict(false)
+              setEdits(current => ({ ...current, start: undefined, enabledIds: null, overrides: {} }))
+            }
             setNotice(reloaded
               ? { kind: 'success', text: t('models.saved') }
               : { kind: 'error', text: t('models.savedReloadFailed') })
@@ -4056,14 +4190,18 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             setNotice({ kind: 'error', text: result?.error ?? t('models.saveFailed') })
           }
         } catch (error) {
-          setNotice({ kind: 'error', text: `${t('models.saveFailed')}：${error.message}` })
+          if (!office && error?.status === 409) {
+            setSaveConflict(true)
+            await onRefresh()
+          } else setNotice({ kind: 'error', text: `${t('models.saveFailed')}：${error.message}` })
         } finally {
           setBusy(null)
         }
-      }, [enabledIds, overrides, list, models, onSaved, selectedIds, selectionIsDefault, selectionBlocksSave, busy, editingBlocked, office])
+      }, [enabledIds, overrides, start, list, models, onSaved, onRefresh, selectedIds, selectionIsDefault, selectionBlocksSave, staleDraft, busy, editingBlocked, office])
 
       const discard = useCallback(() => {
-        setEdits(current => ({ ...current, enabledIds: null, overrides: {} }))
+        setSaveConflict(false)
+        setEdits(current => ({ ...current, start: undefined, enabledIds: null, overrides: {} }))
         setTestResults({})
         setBatch(null)
         setNotice(null)
@@ -4085,11 +4223,12 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       }, [onRefresh, office])
 
       const source = catalogSourceLabel(models.source)
-      const filtered = normalizedQuery || imagesOnly || reasoningOnly
-        ? visibleModels.filter(model => isEnabled(model.id) && modelCompatible(model)) : null
-      const openPreview = options => setPreview({ ...options, dirty, account, configuration: testConfiguration })
-      const stalePreview = preview && (preview.account !== account || preview.configuration !== testConfiguration)
-      const canRetry = !batch?.running && !batch?.stopped && batch?.failures.length && batch.configuration === testConfiguration
+      const filtered = useMemo(() => normalizedQuery || imagesOnly || reasoningOnly
+        ? visibleModels.filter(model => isEnabled(model.id) && modelCompatible(model)) : null,
+      [visibleModels, isEnabled, normalizedQuery, imagesOnly, reasoningOnly])
+      const openPreview = options => setPreview({ ...options, dirty, account, configuration: testConfiguration() })
+      const stalePreview = preview && (preview.account !== account || preview.configuration !== testConfiguration())
+      const canRetry = !batch?.running && !batch?.stopped && batch?.failures.length && batch.configuration === testConfiguration()
 
       return h(
         'div',
@@ -4148,6 +4287,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
               ...batch.failures.map(({ model, error }) => h('li', { key: model.id }, h('b', null, model.name), error || t('cap.failed')))),
           ) : null,
         ) : null,
+        !office && (models.baselineAdopted || models.baselinePending) ? h('p', { className: 'dcad-hint' },
+          t(models.baselinePending ? 'models.baselinePending' : 'models.baseline')) : null,
         h(CatalogChanges, { changes: models.changes }),
         h(ModelToolbar, { hasRatio, disabled: !!setup, query, setQuery, filter, setFilter, sort, setSort, imagesOnly, setImagesOnly, reasoningOnly, setReasoningOnly }),
         h('details', { className: 'dcad-details' },
@@ -4156,7 +4297,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             h('p', { className: 'dcad-hint' }, t(readOnly ? 'office.hostSettings' : 'models.saveHint')),
             h('p', { className: 'dcad-hint' }, t('models.contextHint')),
             h('p', { className: 'dcad-hint' }, t('models.hint')),
-            h('p', { className: 'dcad-hint' }, t('models.pickerHint').replace('{group}', office ? t('channel.officeace') : '码道驿站 CodeArts Dock'),
+            h('p', { className: 'dcad-hint' }, t('models.pickerHint').replace('{group}', office ? t('channel.officeace') : '码果驿站 Maguo Dock'),
               fallback ? ' ' + t('models.pickerFallback') : null),
           ),
         ),
@@ -4349,6 +4490,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           'div',
           { className: 'dcad-model-actions' },
           h('div', { className: 'dcad-save-feedback' },
+            !office && (saveConflict || staleDraft) ? h('div', { role: 'alert', className: 'dcad-msg-warn' },
+              t('models.draftConflict'), ' ',
+              h('button', { type: 'button', className: 'dcad-btn dcad-btn-xs', onClick: reviewDraft,
+                disabled: editingBlocked || busy !== null || !start }, t('models.checkDraft'))) : null,
             h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' },
               busy === 'save' ? t('account.saving') : setup ? t('models.providerUnavailable') : disconnected ? t('office.unavailable') : resolving ? t('start.syncing') : models.selectionNeedsAccount ? t('models.needsAccount')
                 : incomplete ? t('models.incomplete')
@@ -4932,12 +5077,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const credentialSummary = !status.credential?.configured ? 'diag.notConfigured' : needAccount ? 'diag.credentialIssue' : 'diag.configured'
       const canRefreshCredit = !statusError && !needAccount && (environment || !poolError) && issue !== 'noPreferred' && (fromPool || accountError || account?.ok)
       // The two routes can finish in either order. Only count choices from a matching saved catalog.
-      const sameCatalog = Array.isArray(models?.models) && models.models.length === status.catalog?.models
+      const counts = useMemo(() => catalogCounts(models), [models])
+      const sameCatalog = models && counts.total === status.catalog?.models
         && models.refreshedAt === status.catalog?.refreshedAt && models.source === status.catalog?.source
         && !models.loading && !models.selectionIncomplete && !models.selectionNeedsAccount
-      const enabled = models?.enabledIds ? new Set(models.enabledIds) : null
-      const available = !sameCatalog ? null : models.providerEnabled === false ? 0
-        : models.models.filter(model => (!enabled || enabled.has(model.id)) && modelCompatible(model)).length
+      const available = !sameCatalog ? null : models.providerEnabled === false ? 0 : counts.compatible
       return h(DiagnosticsFrame, { active, busy, refresh, reportText, rows, statusError, errors },
         h(FeatureNotice, { notice }),
         h(DiagnosticSummary, { busy, refresh, navigate, statusError,
@@ -5371,7 +5515,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const readCredit = source === 'native'
       const credit = !reading?.creditStale && reading?.credit?.remain
       const hasCredit = readCredit && Number.isFinite(credit)
-      const creditFailed = readCredit && (reading?.failed || reading?.creditStale)
+      const creditFailed = readCredit && (reading?.creditFailed || reading?.creditStale)
       const syncFailed = notice?.path === '/refresh' && notice.error
       const justSynced = notice?.path === '/refresh' && !notice.error
       const summary = statusError ? 'diag.statusReadFailed' : !account ? 'office.noAccount'
@@ -5439,7 +5583,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState<{ text: string; error?: boolean; catalog: boolean; path?: string; upstream?: boolean } | null>(null)
       const [reading, setReading] = useState<{
-        id: string; credit?: { remain: number }; creditCheckedAt?: number; creditStale?: boolean; failed?: boolean
+        id: string; credit?: { remain: number }; creditCheckedAt?: number; creditStale?: boolean; creditFailed?: boolean
       } | null>(null)
       const request = useRef<AbortController | null>(null)
       const balanceRequest = useRef<AbortController | null>(null)
@@ -5452,7 +5596,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       balanceTarget.current = balanceVisible ? nativeId : null
       const current = reading?.id === nativeId ? reading : null
       const saveBalance = useCallback((id: string, credit?: { remain: number }) => {
-        setReading(previous => ({ ...keepCredit(previous, { id, credit }), failed: !credit }))
+        setReading(previous => ({ ...keepCredit(previous, { id, credit }), creditFailed: !credit }))
       }, [])
       const saveCheckin = useCallback((id: string, claimedAt: unknown) => {
         if (typeof claimedAt !== 'number' || !Number.isSafeInteger(claimedAt) || claimedAt <= 0) return
@@ -5487,7 +5631,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
               if (controller.signal.aborted || request.current || generation !== statusGeneration.current || !validOfficeStatus(latest)) return
               setStatusError(false)
               setStatus(previous => previous?.activeId === id ? latest : previous)
-              if (latest.activeId !== id) setReading(previous => previous?.id === id ? null : previous)
+              if (latest.activeId !== id) {
+                setReading(previous => previous?.id === id ? null : previous)
+                setNotice(null)
+              }
             } catch { /* Keep the previous snapshot until the next refresh. */ }
           }
         } finally {
@@ -5577,7 +5724,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           return response
         } catch (error) {
           if (!controller.signal.aborted) {
-            if ((target.catalog || path === '/test' || path.startsWith('/accounts/') || path === '/credits' || path === '/claim') && error?.status === 409) {
+            if ((target.catalog || path === '/preferences' || path === '/test' || path.startsWith('/accounts/') || path === '/credits' || path === '/claim') && error?.status === 409) {
               // Never repeat the original write or probe against a new revision.
               let message = t('office.changed')
               try {
@@ -5725,8 +5872,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         edit, run, signIn, reading: current, refresh: () => refreshStatus('', true), close, navigate,
       })
       const modelAccount = formOpen ? undefined : active
+      const modelView = useMemo(() => status && officeCatalog(status, modelAccount), [status, modelAccount])
       const modelsPanel = status && h(ModelsTab, {
-        key: modelAccount?.id ?? 'setup', models: officeCatalog(status, modelAccount), accountLabel: modelAccount?.label,
+        key: modelAccount?.id ?? 'setup', models: modelView, accountLabel: modelAccount?.label,
         draftStore, active: tab === 'models', onRefresh: () => {
           // A switch to another account remounts ModelsTab during this read.
           const reload = run('/status')
@@ -5838,11 +5986,64 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       )
     }
 
-    function CodeArtsSettings({ close, tab, setTab, draftStore }) {
-      const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab)
+    // Settings and the composer may mount or poll together. Share only
+    // in-flight reads, with a separate cancellation lifetime for each viewer.
+    type AccountRead = { request: AbortController; result: Promise<any>; readers: number; refreshing: boolean }
+    const accountReads = new Map<string, AccountRead>()
+    function readAccountRoute(path: '/account' | '/accounts', signal: AbortSignal, background: boolean) {
+      if (signal.aborted) return Promise.reject(signal.reason)
+      let read = accountReads.get(path)
+      if (!read || (!background && !read.refreshing)) {
+        const request = new AbortController()
+        const result = path === '/accounts'
+          ? getRoute('/accounts', { signal: request.signal })
+          : getRoute('/account', { signal: request.signal })
+        const next = { request, result, readers: 0, refreshing: !background }
+        accountReads.set(path, next)
+        // An action can notify every composer and reload settings in the same
+        // turn. A later action must always read again, even during a slow poll.
+        if (!background) void Promise.resolve().then(() => { next.refreshing = false })
+        const finish = () => { if (accountReads.get(path) === next) accountReads.delete(path) }
+        void result.then(finish, finish)
+        read = next
+      }
+      const shared = read
+      shared.readers++
+      return new Promise<any>((resolve, reject) => {
+        const abort = () => {
+          if (--shared.readers === 0) {
+            if (accountReads.get(path) === shared) accountReads.delete(path)
+            shared.request.abort()
+          }
+          reject(signal.reason)
+        }
+        signal.addEventListener('abort', abort, { once: true })
+        shared.result.then(resolve, reject).then(() => signal.removeEventListener('abort', abort))
+      })
+    }
+
+    // The default resolver can return a different identity from the one that
+    // serves new chats. Older hosts omit the snapshot, so wait for the pool.
+    function isServingAccount(reply) {
+      const { activeId, routing } = reply?.routingSnapshot ?? {}
+      if (!reply?.ok || reply.stale || !routing) return false
+      if (routing.environmentOverride) return reply.source === 'env'
+      if (!activeId) return activeId === null && !routing.enabled && reply.source === 'codearts'
+      if (reply.source !== 'file' || reply.accountId !== activeId) return false
+      if (!routing.enabled) return true
+      if (!Array.isArray(routing.candidateIds) || !Array.isArray(routing.memberIds) ||
+          !routing.memberIds.includes(activeId) || !Array.isArray(routing.cooldowns)) return false
+      const now = Date.now()
+      const cooling = new Set(routing.cooldowns.filter(item => item.until > now).map(item => item.id))
+      return routing.candidateIds.find(id => !cooling.has(id)) === activeId
+    }
+
+    /** The mounted settings page owns all polls, cancellations and snapshot updates. */
+    function useCodeArtsData(tab: string) {
       const [data, setData] = useState({})
       const [errors, setErrors] = useState({})
-      const requests = useRef(new Map())
+      const requests = useRef(new Map<string, AbortController>())
+      const modelView = useRef<ModelView>({ expanded: tab === 'models' })
 
       const loadRoute = useCallback(async (path, background = false, creditTarget = null) => {
         const previous = requests.current.get(path)
@@ -5852,11 +6053,16 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         requests.current.set(path, controller)
         const publish = value => setData(current => {
           const next = value ? mergeCredits(path, current[path], value) : staleCredits(path, current[path])
-          if (!creditTarget?.id || current['/accounts'] !== creditTarget.pool) return { ...current, [path]: next }
+          if (!creditTarget?.id || current['/accounts'] !== creditTarget.pool) {
+            return current[path] === next ? current : { ...current, [path]: next }
+          }
           return { ...current, [path]: next, '/accounts': syncPoolBalance(creditTarget.pool, creditTarget.id, value) }
         })
         try {
-          const value = await getRoute(path, { signal: controller.signal })
+          const value = await (path === '/account' || path === '/accounts'
+            ? readAccountRoute(path, controller.signal, background)
+            : path === '/models' ? readModels(modelView.current, controller.signal, background)
+            : getRoute(path, { signal: controller.signal }))
           if (controller.signal.aborted) return false
           if (!value || (path !== '/account' && value.ok !== true)) {
             throw new Error(value?.error ?? t('common.retryHint'))
@@ -5881,6 +6087,13 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       ), [loadRoute])
       const checkin = useCheckin(loadAll)
       const loadModels = useCallback(() => loadRoute('/models'), [loadRoute])
+      // Upgrade the same request slot once. A late summary must never replace
+      // an editor snapshot, even if the first tab switch races initial loading.
+      useEffect(() => {
+        if (tab !== 'models' || modelView.current.expanded) return
+        modelView.current.expanded = true
+        void loadModels()
+      }, [tab, loadModels])
       const refreshModels = useCallback(() => {
         void loadRoute('/status', true)
         return loadModels()
@@ -5905,11 +6118,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       const models = data['/models']
       const account = data['/account']
       const pool = data['/accounts']
-      const source = models?.testSource ?? account?.source ?? status?.credential?.source
-      const testId = models?.testAccountId ?? account?.accountId
-      const accountLabel = source === 'env' ? t('start.env') : source === 'codearts' ? t('start.desktop')
-        : models?.testAccountLabel !== undefined ? models.testAccountLabel
-          : errors['/accounts'] ? null : pool?.accounts?.find(row => testId ? row.id === testId : row.active)?.label
       useEffect(() => {
         if (!models?.loading) return
         // A failed read keeps the previous snapshot. Keep polling until the
@@ -5923,29 +6131,51 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
       useEffect(() => {
         if (tab === 'diagnostics') void loadRoute('/status', true)
       }, [tab, loadRoute])
+      const onReadCredit = async (id, fromPool) => {
+        if (!fromPool) return loadRoute('/account', false, { id, pool })
+        const result = await postRoute('/accounts/check', { id }).catch(() => null)
+        const row = result?.ok && result.account?.id === id ? result.account : null
+        // Do not overwrite a newer pool snapshot after a switch or reload.
+        setData(current => {
+          if (current['/accounts'] !== pool) return current
+          const accounts = pool.accounts.map(previous => {
+            if (previous.id !== id) return previous
+            if (row) return keepCredit(previous, { ...row, inPool: previous.inPool })
+            return { ...previous, creditStale: !!previous.credit, health: { state: 'unknown' }, checkin: null }
+          })
+          return { ...current, '/accounts': { ...pool, accounts } }
+        })
+        return !!row && !row.stale && Number.isFinite(row.credit?.remain)
+      }
+      return { data, errors, status, account, pool, models, checkin, onActivated, onReadCredit, loadAll, loadRoute, loadModels, refreshModels }
+    }
+
+    function CodeArtsSettings({ close, tab, setTab, draftStore }) {
+      const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab)
+      const { data, errors, status, account, pool, models, checkin, onActivated, onReadCredit,
+        loadAll, loadRoute, loadModels, refreshModels } = useCodeArtsData(tab)
+      const source = models?.testSource ?? account?.source ?? status?.credential?.source
+      const testId = models?.testAccountId ?? account?.accountId
+      const accountLabel = source === 'env' ? t('start.env') : source === 'codearts' ? t('start.desktop')
+        : models?.testAccountLabel !== undefined ? models.testAccountLabel
+          : errors['/accounts'] ? null : pool?.accounts?.find(row => testId ? row.id === testId : row.active)?.label
+      const loadingBalance = !pool && !errors['/accounts'] && isServingAccount(account) && !account.creditStale &&
+        Number.isFinite(account.credit?.remain) ? h('div', { className: 'dcad-card', role: 'status' },
+          h('p', null, t('diag.balance').replace('{amount}', formatCredits(account.credit.remain))),
+          h('p', { className: 'dcad-hint' }, t('pool.title'), ' · ', t('common.loading'))) : null
       const tabs = [
-        { id: 'account', count: Array.isArray(pool?.accounts) ? pool.accounts.length : null, paths: ['/accounts'], content: pool && h(AccountTab, { status, pool, checkin, account, models, close, navigate, onActivated, onChanged: loadAll }) },
-        { id: 'models', count: Array.isArray(models?.models) ? models.models.length : null, paths: ['/models'], content: models && h(ModelsTab, { key: models.scope ?? 'unscoped', models, accountLabel, draftStore, onRefresh: refreshModels, onSaved: loadModels, active: tab === 'models' }) },
+        { id: 'account', count: Array.isArray(pool?.accounts) ? pool.accounts.length : null, paths: ['/accounts'], content: pool
+          ? h(AccountTab, { status, pool, checkin, account, models, close, navigate, onActivated, onChanged: loadAll }) : loadingBalance },
+        { id: 'models', count: models?.counts?.total ?? models?.models?.length ?? null, paths: ['/models'],
+          content: models?.models && h(ModelsTab, {
+            key: models.scope ?? 'unscoped', models, accountLabel, draftStore, onRefresh: refreshModels,
+            onSaved: loadModels, active: tab === 'models',
+          }) },
         { id: 'activity', count: null, paths: [], content: h(ActivityTab, { active: tab === 'activity', onReview: reviewActivity, onClear: () => loadRoute('/status') }) },
         { id: 'diagnostics', count: null, paths: ['/status', '/account'], content: status && h(DiagnosticsTab, {
           active: tab === 'diagnostics', status, statusError: errors['/status'], account, pool, models: errors['/models'] ? null : models, checkin, accountError: errors['/account'], poolError: errors['/accounts'], navigate, onRefresh: loadAll,
           onActivated, selectedHistory, onClearHistory: () => setSelectedHistory(null),
-          onReadCredit: async (id, fromPool) => {
-            if (!fromPool) return loadRoute('/account', false, { id, pool })
-            const result = await postRoute('/accounts/check', { id }).catch(() => null)
-            const row = result?.ok && result.account?.id === id ? result.account : null
-            // Do not overwrite a newer pool snapshot after a switch or reload.
-            setData(current => {
-              if (current['/accounts'] !== pool) return current
-              const accounts = pool.accounts.map(previous => {
-                if (previous.id !== id) return previous
-                if (row) return keepCredit(previous, { ...row, inPool: previous.inPool })
-                return { ...previous, creditStale: !!previous.credit, health: { state: 'unknown' }, checkin: null }
-              })
-              return { ...current, '/accounts': { ...pool, accounts } }
-            })
-            return !!row && !row.stale && Number.isFinite(row.credit?.remain)
-          },
+          onReadCredit,
         }) },
       ]
 
@@ -5972,9 +6202,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           request = new AbortController()
           const { signal } = request
           try {
-            const value = await getRoute(office ? '/officeace/status' : '/models', { signal })
+            const value = await getRoute(office ? '/officeace/status' : '/models?view=summary', { signal })
             if (signal.aborted) return
-            if (value?.ok !== true || !Array.isArray(value.models) || !value.models.every(model => typeof model?.id === 'string')
+            if (!office && value?.ok && value.counts) {
+              if (!validCounts(value.counts)) throw new Error(t('request.invalidResponse'))
+            } else if (value?.ok !== true || !Array.isArray(value.models) || !value.models.every(model => typeof model?.id === 'string')
               || (value.enabledIds != null && !Array.isArray(value.enabledIds))) {
               setModels(null)
               return
@@ -6005,12 +6237,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         if (!models || models.unavailable) return t('models.providerUnavailable')
         if (models.providerEnabled === false) return t('start.disabled')
         if (models.source === 'fallback') return t('start.unconfirmed')
-        const selected = models.enabledIds == null ? null : new Set(models.enabledIds)
-        const enabled = models.models.filter(model => selected === null || selected.has(model.id))
-        const compatible = enabled.filter(modelCompatible).length
+        const counts = catalogCounts(models)
         return [
-          t('models.providerCount').replace('{enabled}', String(enabled.length)).replace('{total}', String(models.models.length)),
-          compatible === enabled.length ? null : t('models.chatCount').replace('{count}', String(compatible)),
+          t('models.providerCount').replace('{enabled}', String(counts.enabled)).replace('{total}', String(counts.total)),
+          counts.compatible === counts.enabled ? null : t('models.chatCount').replace('{count}', String(counts.compatible)),
           models.source === 'cache' ? t('models.sourceCache') : null,
           models.error ? t('models.refreshFailed') : null,
         ].filter(Boolean).join(' · ')
@@ -6105,7 +6335,9 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
 
     function ComposerChip(props) {
       const threshold = useCreditThreshold()
-      const [accountInfo, setAccountInfo] = useState(null)
+      const [confirmedInfo, setAccountInfo] = useState(null)
+      const [firstBalance, setFirstBalance] = useState(null)
+      const accountInfo = confirmedInfo ?? firstBalance
       const [open, setOpen] = useState(false)
       const [busy, setBusy] = useState(false)
       const container = useRef(null)
@@ -6185,11 +6417,21 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         pendingRead.current?.abort()
         const request = new AbortController()
         pendingRead.current = request
+        setFirstBalance(null)
         const [accountR, poolR] = await Promise.allSettled([
-          getRoute('/account', { signal: request.signal }), getRoute('/accounts', { signal: request.signal }),
+          readAccountRoute('/account', request.signal, background).then(reply => {
+            // The current balance can arrive well before the slowest backup.
+            // Keep it separate until the pool can confirm or supersede it.
+            if (!request.signal.aborted && isServingAccount(reply) && Number.isFinite(reply.credit?.remain)) {
+              setFirstBalance(reply)
+            }
+            return reply
+          }),
+          readAccountRoute('/accounts', request.signal, background),
         ])
         if (request.signal.aborted) return
         pendingRead.current = null
+        setFirstBalance(null)
         setNow(Date.now())
         setAccountInfo((previous) => {
           const reply = accountR.status === 'fulfilled' ? accountR.value : null
@@ -6199,8 +6441,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           // replaced credential invalidates even an otherwise successful read.
           const source = reply?.source ?? previous?.source
           const id = reply?.accountId ?? previous?.accountId
-          const obsolete = reply?.stale === true || ((!source || source === 'file') && id && pool &&
-            ((activeId && activeId !== id) || pool.accounts.some(entry => entry.id === id && entry.stale === true)))
+          const row = pool?.accounts.find(entry => entry.id === id)
+          const obsolete = reply?.stale === true || (!pool && reply?.routingSnapshot && !isServingAccount(reply))
+            || ((!source || source === 'file') && id && pool &&
+              ((activeId && activeId !== id) || (source === 'file' && pool.activeId === null) || row?.stale === true ||
+               (row?.creditIdentity && reply?.creditIdentity && row.creditIdentity !== reply.creditIdentity)))
           const account = obsolete ? { ok: false, stage: 'gateway' }
             : reply?.ok === true || reply?.stage === 'credentials'
               ? mergeCredits('/account', previous, reply)
@@ -6235,6 +6480,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
           subscribed.current = false
           pendingRead.current?.abort()
           pendingRead.current = null
+          setFirstBalance(null)
         }
       }, [load, ownsSelection])
 
@@ -6518,6 +6764,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 ),
               ),
               h(RoutingSummary, { view, now, compact: true }),
+              !confirmedInfo && firstBalance ? h('p', { className: 'dcad-pop-empty', role: 'status' }, t('pool.title'), ' · ', t('common.loading')) : null,
               h(SwitchNotice, { notice: actionNotice, view, busy, onActivate: activateAccount }),
               refreshFailed ? h('p', { className: 'dcad-pop-notice', role: 'status' }, reading?.credit || accounts.some((account) => account.credit) ? t('credit.refreshFailed') : t('credit.unavailable')) : null,
               accounts.length === 0 ? h(CreditStatus, { account: reading, now }) : null,

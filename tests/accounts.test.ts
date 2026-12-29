@@ -549,13 +549,14 @@ await check('the record round-trips through disk keyed by campaign id', async ()
   assert.equal(statSync(checkin.CHECKIN_STATE_PATH).mode & 0o777, 0o600)
 })
 
-await check('an unreadable record does not crash and does not suppress a claim', async () => {
+await check('an unreadable record permits inspection but blocks claims until recovery', async () => {
   writeFileSync(checkin.CHECKIN_STATE_PATH, '{ not json')
   const state = checkin.readCheckinState()
   assert.deepEqual(state.accounts, {})
-  const { client } = fakeGateway()
-  const result = await checkin.claimDaily(client, { accountId: 'acct-corrupt' })
-  assert.equal(result.claimed, true)
+  const { client, state: gateway } = fakeGateway()
+  await assert.rejects(checkin.claimDaily(client, { accountId: 'acct-corrupt' }), /签到记录无法读取/)
+  assert.deepEqual(gateway.claims, [])
+  assert.equal(readFileSync(checkin.CHECKIN_STATE_PATH, 'utf8'), '{ not json')
 })
 
 // Clean up the scratch home.

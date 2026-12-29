@@ -1,8 +1,8 @@
-import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { GatewayError } from '../gateway.js'
 import { readResponseText, ResponseSizeError } from '../http-response.js'
 import { accountSwitchReason } from '../pool.js'
-import { parseStreamEvent, SseDecoder } from '../protocol/sse.js'
+import { StreamCompletion } from '../protocol/completion.js'
+import { parseStreamEvent, SseDecoder, type ParsedEvent } from '../protocol/sse.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, providerFailureCode, providerRetryCode, readProviderFailure } from '../provider-errors.js'
 import { catalogFailure, catalogRows } from './contract.js'
 
@@ -82,17 +82,6 @@ type ChatRequest = {
   signal?: AbortSignal
 }
 
-type ChatEvent = {
-  text?: string
-  reasoning?: string
-  toolCalls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
-  usage?: TokenUsage
-  finish?: string
-  stepFinish?: string
-  done?: boolean
-  error?: string
-}
-
 /** Classify the original facts locally, then return only fixed diagnostics. */
 function providerError(value: unknown, status?: number) {
   if (typeof value === 'string') {
@@ -112,13 +101,17 @@ function providerError(value: unknown, status?: number) {
   if (providerFailureCode(failure) === CONTEXT_WINDOW_EXCEEDED_CODE) {
     return error('果办模型的上下文长度超出限制', CONTEXT_WINDOW_EXCEEDED_CODE)
   }
+  // Some gateways send "account_quota_exceeded" as separate scope and code fields.
+  const scope = scopes[0]
+  const accountScope = ['account', 'user', 'tenant'].includes(scope) && scopes.every(value => value === scope)
   const quota = facts.some(value => value && /^(insufficient_quota|payment_required|billing_hard_limit_reached)$/.test(value))
+    || accountScope && facts.some(value => value === 'quota_exceeded' || value === 'quota_exhausted')
   const transient = providerRetryCode(failure)
   // A compatible gateway can require a paid plan for a particular model.
   // Do not let the shared pool's generic 402 fallback replay that request.
   const limitStatus = status ?? (transient === 'RATE_LIMITED' ? 429 : undefined)
-  const reason = scopes.every(scope => ['account', 'user', 'tenant'].includes(scope)) && accountSwitchReason({
-    ...failure, scope: scopes[0], status: limitStatus === 402 ? undefined : limitStatus,
+  const reason = (!scopes.length || accountScope) && !facts.includes('subscription_required') && accountSwitchReason({
+    ...failure, scope, status: limitStatus === 402 ? undefined : limitStatus,
     providerType: failure.type, providerCode: quota ? 'INSUFFICIENT_BALANCE' : undefined,
   })
   if (reason === 'insufficient' || reason === 'rate_limited') {
@@ -128,7 +121,7 @@ function providerError(value: unknown, status?: number) {
     return denied
   }
   if (status === 402) return error('果办网关要求付费，请检查套餐与模型权限', 'INVALID_REQUEST')
-  if (status === 429 || transient === 'RATE_LIMITED') return error('果办网关限流，请稍后重试', 'RATE_LIMITED', true)
+  if (status === 429 || (status === undefined && transient === 'RATE_LIMITED')) return error('果办网关限流，请稍后重试', 'RATE_LIMITED', true)
   if (status === 404) return error('果办接口或模型不存在，请检查 API 根地址和模型名称', 'INVALID_REQUEST')
   if ((status ?? 0) >= 500 || transient === 'PROVIDER_ERROR') return error('果办服务暂时不可用', 'PROVIDER_ERROR', true)
   return error('果办网关拒绝请求，请检查模型与参数', 'INVALID_REQUEST')
@@ -140,9 +133,10 @@ function operation(caller: AbortSignal | undefined, timeout: number) {
   const controller = new AbortController()
   const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
   const timer = setTimeout(() => controller.abort(), timeout)
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
   return {
     signal,
-    async wait<T>(work: Promise<T>, idle?: number): Promise<T> {
+    async wait<T>(work: Promise<T>, idle?: number, discard?: (value: T) => void): Promise<T> {
       let abort!: () => void
       const stopped = new Promise<never>((_resolve, reject) => {
         abort = () => reject(signal.reason)
@@ -154,6 +148,10 @@ function operation(caller: AbortSignal | undefined, timeout: number) {
         const value = await Promise.race([work, stopped])
         signal.throwIfAborted()
         return value
+      } catch (error) {
+        // A fetch may resolve before or after cancellation wins the race.
+        if (discard) void work.then(discard).catch(() => {})
+        throw error
       } finally {
         clearTimeout(limit)
         signal.removeEventListener('abort', abort)
@@ -161,8 +159,10 @@ function operation(caller: AbortSignal | undefined, timeout: number) {
     },
     failure(error: unknown) {
       if (caller?.aborted) return new DOMException('已取消', 'AbortError')
-      if (controller.signal.aborted) return new OfficeAceError('等待果办网关响应超时', { code: 'REQUEST_FAILED', retryable: true })
+      // The footer deadline may have closed the reader after a final choice.
+      // A known invalid completion remains non-retryable in that case.
       if (error instanceof OfficeAceError) return error
+      if (controller.signal.aborted) return new OfficeAceError('等待果办网关响应超时', { code: 'REQUEST_FAILED', retryable: true })
       if (error instanceof ResponseSizeError) return invalidResponse('果办网关响应超过大小限制')
       return new OfficeAceError('无法连接果办网关或连接意外中断', { code: 'REQUEST_FAILED', retryable: true })
     },
@@ -170,20 +170,24 @@ function operation(caller: AbortSignal | undefined, timeout: number) {
   }
 }
 
-function parseFrame(block: string): ChatEvent {
+function discardResponse(response: Response) {
+  void response.body?.cancel().catch(() => {})
+}
+
+function parseFrame(block: string): ParsedEvent {
   const lines = block.split(/\r\n|[\r\n]/)
   const payload = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
   const isError = lines.some(line => /^event:\s*error\s*$/.test(line))
   if (!payload && !isError && lines.every(line => /^(?::|event:|id:|retry:|data:|$)/.test(line))) return {}
   const data = payload || block.trim()
-  let event: ChatEvent
+  let event: ParsedEvent
   try {
-    event = parseStreamEvent(data, isError ? 'error' : '') as ChatEvent
+    event = parseStreamEvent(data, isError ? 'error' : '')
   } catch {
     throw invalidResponse('果办对话流包含无效的数据帧')
   }
-  // The shared stream event omits scope. Read it only on the error path.
-  if (event.error) throw providerError(data)
+  // Classify the original provider payload only on the error path.
+  if (event.error) throw providerError(data, event.errorStatus)
   return event
 }
 
@@ -256,16 +260,18 @@ export class OfficeAceClient {
         ...(chat ? { 'Content-Type': 'application/json' } : {}),
       },
       body, signal: op.signal, redirect: 'error', credentials: 'omit',
-    }).then(response => {
-      if (op.signal.aborted || response.redirected || response.status >= 300 && response.status < 400) {
-        void response.body?.cancel().catch(() => {})
-        throw invalidResponse('果办网关不允许重定向，请直接填写目标 API 根地址')
-      }
-      return response
-    }), idle)
+    }), idle, discardResponse)
+    if (response.redirected || response.status >= 300 && response.status < 400) {
+      discardResponse(response)
+      throw invalidResponse('果办网关不允许重定向，请直接填写目标 API 根地址')
+    }
+    if (response.status === 202 || response.status === 206) {
+      discardResponse(response)
+      throw invalidResponse('果办网关未返回完整结果，请稍后重试')
+    }
     if (!response.ok) {
       if (this.#native && [401, 403].includes(response.status)) {
-        void response.body?.cancel().catch(() => {})
+        discardResponse(response)
         throw new OfficeAceError('果办模型授权无效或权限不足，请重新登录并检查订阅', { status: response.status, code: 'INVALID_API_KEY' })
       }
       let text = ''
@@ -294,7 +300,7 @@ export class OfficeAceClient {
     }
   }
 
-  async *streamChat(request: ChatRequest): AsyncGenerator<ChatEvent> {
+  async *streamChat(request: ChatRequest): AsyncGenerator<ParsedEvent> {
     const op = operation(request.signal, this.#streamTimeoutMs)
     try {
       op.signal.throwIfAborted()
@@ -310,15 +316,22 @@ export class OfficeAceClient {
     yield { done: true }
   }
 
-  async *#readStream(op: ReturnType<typeof operation>, reader: ReadableStreamDefaultReader<Uint8Array>, caller?: AbortSignal): AsyncGenerator<ChatEvent> {
+  async *#readStream(op: ReturnType<typeof operation>, reader: ReadableStreamDefaultReader<Uint8Array>, caller?: AbortSignal): AsyncGenerator<ParsedEvent> {
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const frames = new SseDecoder()
     let bytes = 0
-    let hasOutput = false
-    let hasTool = false
-    let finished = false
+    const completion = new StreamCompletion(detail => invalidResponse('果办' + detail))
     let drainUntil = Infinity
     let eof = false
+    // The consumer may stop at a yielded chunk and never resume the generator.
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      if (!eof) void reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+    op.signal.addEventListener('abort', release, { once: true })
     try {
       while (!eof) {
         op.signal.throwIfAborted()
@@ -328,7 +341,7 @@ export class OfficeAceClient {
         try { item = await op.wait(reader.read(), Math.min(remaining, this.#streamIdleTimeoutMs)) }
         catch (error) {
           // Once finish_reason arrived a missing usage footer cannot justify a retry.
-          if (finished && !caller?.aborted) break
+          if (completion.finished && !caller?.aborted) break
           throw error
         }
         eof = item.done
@@ -344,30 +357,23 @@ export class OfficeAceClient {
         for (const block of blocks) {
           op.signal.throwIfAborted()
           const event = parseFrame(block)
-          const finish = event.finish ?? event.stepFinish
-          if (finish && /^(error|failure|failed|aborted|cancelled|canceled)$/i.test(finish)) throw invalidResponse('果办网关报告对话失败')
-          if (event.toolCalls?.some(call => typeof call?.function?.name === 'string' && call.function.name.trim())) hasTool = true
-          if (event.text?.trim() || hasTool) hasOutput = true
-          if (event.finish && /^(tool_calls|tool-calls|function_call)$/.test(event.finish) && !hasTool) {
-            throw invalidResponse('果办网关声明了工具调用完成，但未返回工具调用')
-          }
-          if ((event.done || event.finish) && !hasOutput) throw invalidResponse('果办回复未包含正文或工具调用')
-          if (event.done) return
-          if (finished && (event.text || event.reasoning || event.toolCalls || event.finish || event.stepFinish)) {
-            throw invalidResponse('果办对话流完成后仍返回内容')
+          completion.observe(event)
+          if (event.done) {
+            completion.result()
+            return
           }
           if (Object.keys(event).length) yield event
           if (event.finish) {
-            finished = true
             drainUntil = performance.now() + this.#streamFinishTimeoutMs
           }
         }
       }
       caller?.throwIfAborted()
-      if (!finished) throw new OfficeAceError('果办对话流意外结束，未收到完成信号', { code: 'REQUEST_FAILED', retryable: true })
+      if (!completion.finished) throw new OfficeAceError('果办对话流意外结束，未收到完成信号', { code: 'REQUEST_FAILED', retryable: true })
+      completion.result()
     } finally {
-      if (!eof) void reader.cancel().catch(() => {})
-      reader.releaseLock()
+      op.signal.removeEventListener('abort', release)
+      release()
     }
   }
 }

@@ -277,7 +277,8 @@ await check('manual activation requires explicit enrollment and undo never overr
     assert.deepEqual(await members(), [before.activeId, alt.id])
     const snapshot = await request('/accounts/routing')
     assert.deepEqual(snapshot.body, { ok: true, activeId: alt.id, routing: joined.body.routing })
-    assert.deepEqual(Object.keys(snapshot.body.routing).sort(), ['cooldowns', 'enabled', 'environmentOverride', 'lastRequest', 'lastSwitch', 'memberIds'])
+    assert.deepEqual(Object.keys(snapshot.body.routing).sort(), ['candidateIds', 'cooldowns', 'enabled', 'environmentOverride', 'lastRequest', 'lastSwitch', 'memberIds'])
+    assert.deepEqual(snapshot.body.routing.candidateIds, [alt.id, before.activeId])
     const undo = { undoToken: joined.body.undoToken }
     const attempts = await Promise.all([activate(undo), activate(undo)])
     assert.deepEqual(attempts.map(res => res.status).sort(), [200, 409], 'the same undo is accepted only once')
@@ -326,7 +327,14 @@ await check('routing preferences initialize an empty pool safely and retain sele
     const restored = await request('/preferences/save', { accountAutoSwitchEnabled: true })
     assert.deepEqual(restored.body.preferences.accountPoolIds, [backup.id], 'enabling preserves an existing selection instead of enrolling the current account')
     assert.equal(accounts.readStore().activeId, activeId)
+    const reads = creditReads
+    const account = (await request('/account')).body
+    assert.equal(creditReads - reads, 1, 'routing must not probe any other accounts')
+    assert.equal(account.accountId, activeId)
+    assert.equal(account.routingSnapshot.activeId, activeId)
+    assert.deepEqual(account.routingSnapshot.routing.candidateIds, [backup.id])
     const pool = (await request('/accounts')).body
+    assert.deepEqual(account.routingSnapshot.routing, pool.routing)
     assert.deepEqual(pool.routing.memberIds, [backup.id])
     assert.equal(pool.routing.enabled, true)
   } finally {
@@ -550,8 +558,8 @@ await check('activity routes are private, clearing is POST-only, and read pollin
 await check('business activities record success and failure without account, model, credential or error text', async () => {
   const account = accounts.readStore().accounts[0]
   assert.equal((await request('/accounts/rename', { id: account.id, label: 'PRIVATE_ACCOUNT_NAME' })).status, 200)
-  const scope = (await request('/models')).body.scope
-  assert.equal((await request('/preferences/save', { scope, enabledModelIds: null, modelOverrides: { PRIVATE_MODEL_ID: { images: true } } })).status, 200)
+  const { scope, selectionRevision } = (await request('/models')).body
+  assert.equal((await request('/preferences/save', { scope, selectionRevision, modelOverrides: { PRIVATE_MODEL_ID: { images: true } } })).status, 200)
   assert.equal((await request('/accounts/import', { text: 'PRIVATE_INVALID_IMPORT' })).status, 400)
   const records = (await request('/activities')).body.records
   assert.deepEqual(records.map((entry) => [entry.action, entry.status]), [['account.import', 'error'], ['models.save', 'success'], ['account.rename', 'success']])
@@ -570,14 +578,14 @@ await check('catalog activity records transitions and actual changes without rep
   await request('/refresh')
   let records = (await request('/activities')).body.records
   assert.deepEqual(records.map((entry) => [entry.action, entry.status]), [['catalog.update', 'success']])
-  assert.deepEqual(records[0].details, { total: 1, enabled: 1 })
+  assert.deepEqual(records[0].details, { total: 1, enabled: 0 })
   catalogModels = [{ ...catalogModels[0], model_name: 'PRIVATE_CHANGED_NAME' }]
   await request('/refresh')
   catalogModels = []
   await request('/refresh')
   await request('/refresh')
   records = (await request('/activities')).body.records
-  assert.deepEqual(records.map((entry) => [entry.action, entry.status]), [['catalog.refresh', 'error'], ['catalog.update', 'success'], ['catalog.update', 'success']])
+  assert.deepEqual(records.map((entry) => [entry.action, entry.status]), [['catalog.update', 'success'], ['catalog.update', 'success'], ['catalog.update', 'success']])
   assert.ok(!JSON.stringify(records).includes('PRIVATE_'))
 })
 
@@ -669,6 +677,61 @@ await check('failed history writes preserve business results and clear reports a
   assert.deepEqual((await request('/activities')).body.records, [])
 })
 
+
+await check('the backup limit applies to UTF-8 file bytes before JSON transport escaping', async () => {
+  const limit = 8 * 1024 * 1024
+  const data = JSON.stringify({ version: 2, accounts: [{ ak: 'TEST_BOUNDARY_AK', sk: 'TEST_BOUNDARY_SK', label: '导入' }] })
+  const text = data + ' '.repeat(limit - Buffer.byteLength(data))
+  assert.equal(Buffer.byteLength(text), limit)
+  assert.ok(Buffer.byteLength(JSON.stringify({ text })) > limit)
+  assert.equal((await request('/accounts/preview', { text })).status, 200)
+  assert.equal((await request('/accounts/import', { text: text + ' ' })).status, 413)
+  assert.equal((await request('/accounts/preview', { text: data, ignored: 'x'.repeat(65536) })).status, 413)
+})
+
+await check('an export larger than 64 KiB can be previewed and imported without changing the selected account', async () => {
+  const before = accounts.readStore()
+  const ak = 'TEST_IMPORT_LARGE_AK'
+  const label = '大'.repeat(23000)
+  const text = JSON.stringify({ version: 2, accounts: [{ ak, sk: 'TEST_IMPORT_LARGE_SK', label }] })
+  assert.ok(Buffer.byteLength(text) > 65536)
+  try {
+    const preview = await request('/accounts/preview', { text })
+    assert.equal(preview.status, 200)
+    assert.equal(preview.body.accounts[0].label, label)
+    assert.equal(accounts.readStore().accounts.length, before.accounts.length)
+    const imported = await request('/accounts/import', { text })
+    assert.equal(imported.status, 200)
+    assert.equal(imported.body.added, 1)
+    assert.equal(accounts.readStore().activeId, before.activeId)
+    assert.equal(accounts.readStore().accounts.find(account => account.ak === ak)?.label, label)
+    assert.equal((await request('/accounts/add', { ak, sk: 'TEST_IMPORT_LARGE_SK', label })).status, 413)
+  } finally {
+    await accounts.removeAccount(accounts.accountIdOf(ak))
+  }
+})
+
+await check('disconnecting while import verification is pending prevents a late account write', async () => {
+  const before = accounts.readStore()
+  const fetcher = globalThis.fetch
+  const path = '/plugins/dsh-codearts-dock/accounts/import'
+  const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ text: 'TEST_CANCEL_AK,TEST_CANCEL_SK' }))]), {
+    method: 'POST', url: path, socket: { remoteAddress: '127.0.0.1' }, headers: {},
+  })
+  let verifying: AbortSignal | null | undefined
+  try {
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes('/current/user')) {
+        verifying = init?.signal
+        req.emit('aborted')
+      }
+      return fetcher(input, init)
+    }
+    await new Promise<void>(resolve => routes.get(path)!(req, { setHeader() {}, writeHead() {}, end() { resolve() } }))
+    assert.equal(verifying?.aborted, true)
+    assert.deepEqual(accounts.readStore(), before)
+  } finally { globalThis.fetch = fetcher }
+})
 
 test('cleanup scratch data', async () => {
   for (const dispose of disposers.reverse()) await dispose()

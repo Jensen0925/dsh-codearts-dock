@@ -1,14 +1,18 @@
 /** Validated, atomic, serialized preferences for account and model settings. */
-import { readFileSync } from 'node:fs'
-import { mkdir, writeFile, rename } from 'node:fs/promises'
+import { readFileSync, renameSync } from 'node:fs'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { CONFIG_DIR, configCandidates } from './paths.js'
+import { CONFIG_DIR, configCandidates, configFileRevision } from './paths.js'
 import { isSupportedContext, MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW } from './context-budget.js'
+import { MAX_MODEL_SELECTIONS, validModelId as codeArtsModelId } from './model-ids.js'
+import { withLocalWriteLock } from './local-write-lock.js'
 import { normalizeEffort } from './reasoning.js'
+import { locateStore, rollbackAccountRouting } from './accounts.js'
+import { MAX_POOL_MEMBERS, routingFor } from './account-routing.js'
 
-export class InputError extends Error {}
-export class StateConflictError extends InputError { readonly status = 409 }
+import { InputError, StateConflictError } from './errors.js'
+export { InputError, StateConflictError }
 // Serialize local saves, profile changes, migrations and account switches together.
 const preferenceMutations = new WeakMap<object, Promise<unknown>>()
 export function serializePreferences(settings: object, operation: () => any): Promise<any> {
@@ -20,13 +24,11 @@ export const FEATURE_DEFAULTS = Object.freeze({ dailyCheckinEnabled: false, acco
 const plain = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (message: string): never => { throw new InputError(message) }
 const safeId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200 && id === id.trim() && !['__proto__', 'constructor', 'prototype'].includes(id)
-// Enterprise discovery supports 100 pages of 100 routes, plus builtin models.
-const MAX_MODEL_SELECTIONS = 10_500
 export type ModelSelection = {
   enabledModelIds: string[] | null
   modelOverrides: Record<string, { images?: boolean; allowOff?: boolean; defaultStrength?: string; context?: number }>
 }
-export function validateSelection(value: unknown, validModelId: (id: unknown) => boolean = safeId): ModelSelection {
+export function validateSelection(value: unknown, validModelId: (id: unknown) => boolean = codeArtsModelId): ModelSelection {
   if (!plain(value)) fail('模型配置格式不正确')
   const input = value as Record<string, any>
   const ids = input.enabledModelIds
@@ -79,7 +81,7 @@ export function validatePreferences(input: unknown): Record<string, any> {
     out.accountAutoSwitchEnabled = source.accountAutoSwitchEnabled
   }
   if ('accountPoolIds' in source) {
-    if (!Array.isArray(source.accountPoolIds) || source.accountPoolIds.length > 500 || !source.accountPoolIds.every(safeId)) fail('账号池选择格式不正确')
+    if (!Array.isArray(source.accountPoolIds) || source.accountPoolIds.length > MAX_POOL_MEMBERS || !source.accountPoolIds.every(safeId)) fail('账号池选择格式不正确')
     out.accountPoolIds = [...new Set(source.accountPoolIds)]
   }
   // Ignore retired account selection, model pinning and preset fields so old
@@ -103,6 +105,8 @@ export const PREFERENCES_PATH = join(CONFIG_DIR, 'preferences.json')
 export const normalizeRefreshInterval = (value) => Number.isInteger(value) && value >= 60000 && value <= 86400000 ? value : 300000
 
 /** Drop obsolete context selections without discarding unrelated saved settings. */
+export function normalizeSavedModelOverrides(overrides: ModelSelection['modelOverrides']): ModelSelection['modelOverrides']
+export function normalizeSavedModelOverrides(overrides: unknown): unknown
 export function normalizeSavedModelOverrides(overrides: unknown): unknown {
   if (!plain(overrides)) return overrides
   return Object.fromEntries(Object.entries(overrides).map(([id, patch]) => {
@@ -113,12 +117,20 @@ export function normalizeSavedModelOverrides(overrides: unknown): unknown {
 }
 
 export function readPreferences(): Record<string, any> {
+  const value = readPreferenceFile()
+  const { store, error } = locateStore()
+  // Compatibility projection only. Ordinary saves never copy routing back to this file.
+  return !error && store.routing ? { ...value, ...routingFor(store, {}) } : value
+}
+
+function readPreferenceFile(strict = false): Record<string, any> {
   // The one-time snapshot preserves old model choices without following future
   // account or scheduler changes in the original plugin.
   for (const path of configCandidates('preferences.json')) {
     try {
       const value = JSON.parse(readFileSync(path, 'utf8'))
-      if (!plain(value)) return {}
+      if (!plain(value)) throw new SyntaxError('偏好文件格式无效')
+      if (Array.isArray(value.enabledModelIds) && !value.enabledModelIds.length) value.enabledModelIds = null
       if ('modelOverrides' in value) value.modelOverrides = normalizeSavedModelOverrides(value.modelOverrides)
       if (plain(value.modelSelectionScopes)) {
         for (const selection of Object.values(value.modelSelectionScopes)) {
@@ -126,15 +138,21 @@ export function readPreferences(): Record<string, any> {
         }
       }
       return value
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       // Absent or corrupt Dock preferences use defaults, never another plugin.
     }
   }
   return {}
 }
 let pending: Promise<unknown> = Promise.resolve()
-export function persistPreferences(patch: unknown, options: { signal?: AbortSignal; isCurrent?: () => boolean } = {}) {
-  const write = pending.then(async () => {
+export function persistPreferences(patch: unknown, options: {
+  signal?: AbortSignal
+  isCurrent?: () => boolean
+  legacyRollback?: boolean
+  prepare?: (current: Record<string, any>) => Record<string, any>
+} = {}) {
+  const write = pending.then(() => withLocalWriteLock(PREFERENCES_PATH, async () => {
     const assertCurrent = () => {
       options.signal?.throwIfAborted()
       if (options.isCurrent?.() === false) throw new StateConflictError('设置操作已过期，请重试')
@@ -142,31 +160,53 @@ export function persistPreferences(patch: unknown, options: { signal?: AbortSign
     assertCurrent()
     await mkdir(CONFIG_DIR, { recursive: true })
     const path = `${PREFERENCES_PATH}.${randomUUID()}.tmp`
-    const next = { ...readPreferences(), ...(patch as Record<string, any>) }
+    // The one-time import may itself create preferences.json.
+    configCandidates('preferences.json')
+    const revision = configFileRevision(PREFERENCES_PATH)
+    const current = readPreferenceFile(true)
+    const next = { ...current, ...(options.prepare?.(current) ?? patch as Record<string, any>) }
+    if (!options.legacyRollback && ('accountPoolIds' in next || 'accountAutoSwitchEnabled' in next)) {
+      const located = locateStore()
+      if (located.status === 'valid' && located.store.routing) {
+        delete next.accountPoolIds
+        delete next.accountAutoSwitchEnabled
+      }
+    }
     delete next.favoriteModelIds
     delete next.modelPresets
     delete next.accountPoolEnabled
     delete next.accountPoolMemberIds
     try {
-      await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+      await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: 'wx', flush: true })
       assertCurrent()
-      await rename(path, PREFERENCES_PATH)
+      if (configFileRevision(PREFERENCES_PATH) !== revision) throw new StateConflictError('偏好文件已在其他位置更改，请刷新后重试')
+      renameSync(path, PREFERENCES_PATH)
     } finally {
-      const { rm } = await import('node:fs/promises')
       await rm(path, { force: true }).catch(() => {})
     }
     return next
-  })
+  }, options.signal))
   pending = write.catch(() => {})
   return write
 }
-export function portablePreferences(settings: Record<string, any>) {
+export function restoreLegacyAccountFiles() {
+  return rollbackAccountRouting(async routing => {
+    await persistPreferences(routing, { legacyRollback: true })
+    const saved = readPreferenceFile(true)
+    if (saved.accountAutoSwitchEnabled !== routing.accountAutoSwitchEnabled || JSON.stringify(saved.accountPoolIds) !== JSON.stringify(routing.accountPoolIds)) {
+      throw new Error('旧版入池设置写入校验失败，保留当前账号文件。')
+    }
+  })
+}
+
+export function portablePreferences(settings: Record<string, any>, includeModels = true) {
   return validatePreferences({
     composerChip: settings.composerChip !== false,
     dailyCheckinEnabled: settings.dailyCheckinEnabled === true,
     accountAutoSwitchEnabled: settings.accountAutoSwitchEnabled === true,
     accountPoolIds: settings.accountPoolIds ?? [],
-    enabledModelIds: settings.enabledModelIds ?? null, modelOverrides: normalizeSavedModelOverrides(settings.modelOverrides ?? {}),
+    ...(includeModels ? { enabledModelIds: settings.enabledModelIds ?? null,
+      modelOverrides: normalizeSavedModelOverrides(settings.modelOverrides ?? {}) } : {}),
     refreshIntervalMs: normalizeRefreshInterval(settings.refreshIntervalMs),
   })
 }

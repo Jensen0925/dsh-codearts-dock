@@ -52,3 +52,28 @@ test('caller cancellation releases a stalled body without waiting for cancel', a
   assert.equal(cancelled, true)
   assert.equal(stream.locked, false)
 })
+
+test('fragment batches preserve a split BOM, multibyte characters and a truncated final sequence', async () => {
+  const input = '\uFEFF' + '中🙂'.repeat(1500) + '\uFEFF'
+  const bytes = new TextEncoder().encode(input + '界').slice(0, -1)
+  const response = new Response(ReadableStream.from(Array.from(bytes, byte => Uint8Array.of(byte))))
+  const text = await readResponseText(response, bytes.length, new AbortController().signal)
+  assert.equal(text, input.slice(1) + '\uFFFD')
+  assert.equal(response.body!.locked, false)
+})
+
+test('abort cancels a pending reader exactly once even if its read and cancel never settle', async () => {
+  const controller = new AbortController()
+  let cancels = 0, releases = 0
+  const reader = {
+    read: () => new Promise(() => {}),
+    cancel: () => { cancels++; return new Promise(() => {}) },
+    releaseLock: () => { releases++ },
+  }
+  const response = { body: { getReader: () => reader } } as unknown as Response
+  const operation = readResponseText(response, 100, controller.signal)
+  controller.abort(new Error('cancelled by user'))
+  await assert.rejects(operation, /cancelled by user/)
+  assert.equal(cancels, 1)
+  assert.equal(releases, 1)
+})

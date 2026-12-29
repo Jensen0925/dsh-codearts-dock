@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +22,6 @@ mkdirSync(assets, { recursive: true })
 const png = buffer => `data:image/png;base64,${buffer.toString('base64')}`
 const icon = png(readFileSync(join(root, 'icons', 'dsh-codearts-dock-128.png')))
 const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
-const outputs = []
 const errors = []
 let browser
 let preview
@@ -34,7 +33,7 @@ function fit(source, area) {
 }
 // Layout outside the captured UI is promotional framing; the UI pixels remain unmodified.
 function frame({ number, dark = false, body, note = '当前源码预览 · 演示数据 · 功能以实际安装版本为准' }) {
-  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>码道驿站 · 插件市场展示</title><style>
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>码果驿站 · 插件市场展示</title><style>
   *{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
   .slide{position:relative;width:1600px;height:1000px;overflow:hidden;color:${dark ? '#f4f6fd' : '#17213b'};background:${dark ? '#111722' : '#f3f6fc'}}
   .slide:before{content:"";position:absolute;width:870px;height:870px;right:-240px;top:-240px;border-radius:50%;background:${dark ? '#1b2942' : '#e6edfd'};pointer-events:none}
@@ -53,7 +52,7 @@ function frame({ number, dark = false, body, note = '当前源码预览 · 演�
   .aside-models{left:1090px;top:360px;right:72px}
   .credit-copy{position:absolute;left:72px;top:235px;width:730px}.credit-copy h1{font-size:74px;line-height:1.25}.credit-copy p{font-size:25px;line-height:1.8;color:#aebbd0;margin:28px 0 0}
   .credits-points{position:absolute;left:73px;top:613px;display:grid;grid-template-columns:repeat(2,max-content);gap:15px}.credits-points span{font-size:20px;color:#bfcee7;background:#1a2436;border:1px solid #2e3d57;border-radius:9px;padding:11px 18px}
-  </style><div class="slide"><div class="brand"><img src="${icon}">码道驿站<span>CODEARTS DOCK</span></div><div class="section">DEEPSEEK HARNESS · ${String(number).padStart(2, '0')} / 04</div>${body}<div class="foot"><span>${escape(note)}</span><b>dsh-codearts-dock</b></div></div></html>`
+  </style><div class="slide"><div class="brand"><img src="${icon}">码果驿站<span>MAGUO DOCK</span></div><div class="section">DEEPSEEK HARNESS · ${String(number).padStart(2, '0')} / 04</div>${body}<div class="foot"><span>${escape(note)}</span><b>dsh-codearts-dock</b></div></div></html>`
 }
 
 try {
@@ -94,6 +93,7 @@ try {
   await page.waitForFunction(() => document.querySelector<HTMLInputElement>('input[aria-label="将开发备用加入自动切换账号池"]')?.checked === true)
   assert.equal(await page.getByRole('switch', { name: '账号池自动切换', exact: true }).getAttribute('aria-checked'), 'true')
   const accounts = await capturePanel('accounts')
+  const accountDetail = await page.locator('#root').screenshot()
   await page.getByRole('tab', { name: /^模型/ }).click()
   await page.getByRole('button', { name: '已启用', exact: true }).click()
   assert.equal(await page.locator('.dcad-model').count(), 2)
@@ -103,12 +103,19 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.dcad-model')].every(model => model.getAttribute('aria-busy') === 'false'))
   const models = await capturePanel('models')
 
+  // Include the actual OfficeAce settings alongside the framed CodeArts examples.
+  await page.getByRole('button', { name: '果办 OfficeAce', exact: true }).click()
+  await page.getByRole('button', { name: '果办 OfficeAce', pressed: true, exact: true }).waitFor()
+  await page.getByRole('button', { name: '已启用', exact: true }).click()
+  assert.equal(await page.locator('.dcad-model').count(), 2)
+  const modelDetail = await page.locator('#root').screenshot()
+
   await page.getByRole('button', { name: '切换主题 ◐', exact: true }).click()
   // Hide only development-host elements; preserve the real plugin components and their styles.
   await page.addStyleTag({ content: '#root,.preview-bar,.preview-composer>h2,.preview-composer-note{display:none!important}.preview-composer{margin-top:390px!important}' })
   await page.locator('.preview-composer-box').scrollIntoViewIfNeeded()
   await page.locator('.dcad-chip-trigger').click()
-  const popup = page.getByRole('dialog', { name: '码道驿站账号与积分', exact: true })
+  const popup = page.getByRole('dialog', { name: '码果驿站账号与积分', exact: true })
   await popup.waitFor()
   await popup.getByRole('button', { name: '重新读取所有账号的积分', exact: true }).click()
   await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('.dcad-pop-refresh')?.disabled === false)
@@ -123,11 +130,12 @@ try {
   const posterContext = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1, locale: 'zh-CN', reducedMotion: 'reduce' })
   const poster = await posterContext.newPage()
   const slides = [
-    { name: 'market-overview.png', number: 1, body: `<div class="hero-copy"><h1>把码道模型，<br>带进 <em>Harness。</em></h1><p>华为云授权，无需单独部署代理。<br>账号、模型与积分，一处管理。</p><div class="tags"><span>多账号管理</span><span>模型测试</span><span>一键签到</span></div><div class="install">在插件管理中搜索<code>dsh-codearts-dock</code></div></div><img class="screen" alt="码道驿站账号页" src="${overview}" style="${fit(overviewBox, { x: 668, y: 176, width: 860, height: 650 })}"><div class="steps" style="top:850px"><span><b>1</b>添加账号</span><i>→</i><span><b>2</b>选择模型</span><i>→</i><span><b>3</b>开始对话</span></div>` },
-    { name: 'market-accounts.png', number: 2, body: `<div class="intro"><h1>多个账号，<em>一个面板就够。</em></h1><p>凭证状态、积分与签到集中查看，按需开启账号池自动切换。</p></div><img class="screen" alt="码道账号池" src="${accounts.src}" style="${fit(accounts, { x: 72, y: 320, width: 960, height: 585 })}"><div class="aside aside-models"><article><h2>账号状态一眼看清</h2><p>凭证与连接是否正常<br>余额与签到集中查看</p></article><article><h2>参与账号由你决定</h2><p>手动选择当前账号<br>勾选参与切换的成员</p></article><article><h2>账号导入更方便</h2><p>浏览器授权或 AK / SK<br>支持 CSV / JSON 迁移</p></article></div>`, note: '当前源码演示 · 图中已手动开启账号池，默认关闭 · 凭证与账号导出含明文密钥' },
-    { name: 'market-models.png', number: 3, body: `<div class="intro" style="top:122px"><h1 style="font-size:58px">想用的模型，<em>选好再开聊。</em></h1><p>同步码道目录，按需启用与配置，一页完成可用性测试。</p></div><img class="screen" alt="码道模型配置与测试" src="${models.src}" style="${fit(models, { x: 72, y: 280, width: 960, height: 650 })}"><div class="aside aside-models"><article><h2>模型列表更清爽</h2><p>按名称与能力筛选<br>只启用需要的模型</p></article><article><h2>参数配置按需调整</h2><p>图片开关、推理强度<br>与上下文长度</p></article><article><h2>测试结果清楚可见</h2><p>支持单项或批量测试<br>查看结果与耗时</p></article></div>`, note: '当前源码演示 · 模型、倍率与测试结果仅供展示 · 实际测试可能消耗码道积分' },
-    { name: 'market-credits.png', number: 4, dark: true, body: `<div class="credit-copy"><h1>账号积分，<br><em>聊天时随手看。</em></h1><p>输入框旁打开账号面板。<br>查余额、刷新积分、切换账号，顺手完成。</p></div><div class="credits-points"><span>各账号余额</span><span>到期积分提示</span><span>快捷切换账号</span><span>直达设置</span></div><img class="screen" alt="码道账号积分浮层" src="${credits.src}" style="${fit(credits, { x: 870, y: 220, width: 658, height: 510 })};border-radius:22px">`, note: '当前源码演示 · 积分为查询快照，非实时账单 · 输入框为开发示意' },
+    { name: 'market-overview.png', number: 1, body: `<div class="hero-copy"><h1>码道与果办，<br>带进 <em>Harness。</em></h1><p>华为云授权，无需单独部署代理。<br>账号、模型与积分，一处管理。</p><div class="tags"><span>多账号管理</span><span>模型测试</span><span>一键签到</span></div><div class="install">在插件管理中搜索<code>dsh-codearts-dock</code></div></div><img class="screen" alt="码果驿站账号页" src="${overview}" style="${fit(overviewBox, { x: 668, y: 176, width: 860, height: 650 })}"><div class="steps" style="top:850px"><span><b>1</b>添加账号</span><i>→</i><span><b>2</b>选择模型</span><i>→</i><span><b>3</b>开始对话</span></div>` },
+    { name: 'market-accounts.png', number: 2, body: `<div class="intro"><h1>多个账号，<em>一个面板就够。</em></h1><p>码道与果办的凭证状态、积分与签到集中查看，按需开启账号池自动切换。</p></div><img class="screen" alt="码道与果办账号池" src="${accounts.src}" style="${fit(accounts, { x: 72, y: 320, width: 960, height: 585 })}"><div class="aside aside-models"><article><h2>账号状态一眼看清</h2><p>凭证与连接是否正常<br>余额与签到集中查看</p></article><article><h2>参与账号由你决定</h2><p>手动选择当前账号<br>勾选参与切换的成员</p></article><article><h2>账号导入更方便</h2><p>浏览器授权或 AK / SK<br>支持 CSV / JSON 迁移</p></article></div>`, note: '当前源码演示 · 图中已手动开启账号池，默认关闭 · 凭证与账号导出含明文密钥' },
+    { name: 'market-models.png', number: 3, body: `<div class="intro" style="top:122px"><h1 style="font-size:58px">想用的模型，<em>选好再开聊。</em></h1><p>同步码道与果办目录，按需启用与配置，一页完成可用性测试。</p></div><img class="screen" alt="码道与果办模型配置与测试" src="${models.src}" style="${fit(models, { x: 72, y: 280, width: 960, height: 650 })}"><div class="aside aside-models"><article><h2>模型列表更清爽</h2><p>按名称与能力筛选<br>只启用需要的模型</p></article><article><h2>参数配置按需调整</h2><p>图片开关、推理强度<br>与上下文长度</p></article><article><h2>测试结果清楚可见</h2><p>支持单项或批量测试<br>查看结果与耗时</p></article></div>`, note: '当前源码演示 · 模型、倍率与测试结果仅供展示 · 实际测试可能消耗码道或果办积分' },
+    { name: 'market-credits.png', number: 4, dark: true, body: `<div class="credit-copy"><h1>账号积分，<br><em>聊天时随手看。</em></h1><p>输入框旁打开账号面板。<br>查余额、刷新积分、切换账号，顺手完成。</p></div><div class="credits-points"><span>各账号余额</span><span>到期积分提示</span><span>快捷切换账号</span><span>直达设置</span></div><img class="screen" alt="码道与果办账号积分浮层" src="${credits.src}" style="${fit(credits, { x: 870, y: 220, width: 658, height: 510 })};border-radius:22px">`, note: '当前源码演示 · 积分为查询快照，非实时账单 · 输入框为开发示意' },
   ]
+  const captures = new Map<string, Buffer>()
   for (const slide of slides) {
     const html = frame(slide)
     assert.ok(!/豆包|DOUBAO|dsh-doubao/.test(html), `${slide.name}: stale branding`)
@@ -138,16 +146,21 @@ try {
       return { name: element.className, bottom: rect.bottom, right: rect.right }
     }).filter(rect => rect.bottom > 935 || rect.right > 1540))
     assert.deepEqual(overflow, [], `${slide.name}: content exceeds the safe area`)
-    const path = join(assets, slide.name)
-    await poster.screenshot({ path })
-    const bytes = readFileSync(path)
+    const bytes = await poster.screenshot()
     assert.equal(bytes.readUInt32BE(16), 1600)
     assert.equal(bytes.readUInt32BE(20), 1000)
-    outputs.push({ path: `docs/assets/${slide.name}`, width: 1600, height: 1000 })
+    captures.set(slide.name, bytes)
   }
+  captures.set('dsh-codearts-dock-account-pool.png', accountDetail)
+  captures.set('dsh-codearts-dock-model-settings.png', modelDetail)
+  // The native Harness picker is captured separately.
+  const outputs = [...captures].map(([name, bytes]) => ({
+    path: `docs/assets/${name}`, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20),
+  }))
   const manifest = JSON.parse(readFileSync(join(root, 'screenshots.json'), 'utf8'))
-  assert.deepEqual(manifest.slice(0, 4), outputs.map(output => output.path), 'Marketplace must begin with these four captures in order')
+  assert.deepEqual(manifest.slice(0, outputs.length), outputs.map(output => output.path), 'Marketplace must begin with these captures in order')
   assert.deepEqual(errors, [], 'Capture must not have browser errors or external requests')
+  for (const [name, bytes] of captures) writeFileSync(join(assets, name), bytes)
   console.log(JSON.stringify({ source: 'current client.js + in-memory demo data', captures: outputs, demoOnly: true, errors }, null, 2))
 } finally {
   await browser?.close()

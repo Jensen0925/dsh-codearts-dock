@@ -18,4 +18,5 @@ credentials.enc
 
 # Local OfficeAce grants, gateway keys and atomic writes
 officeace.json
+officeace.json.bak
 officeace.json.*.tmp

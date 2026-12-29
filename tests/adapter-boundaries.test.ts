@@ -266,7 +266,7 @@ test('a shared session remains busy until the final stream succeeds, fails or is
         if (streams === 2) started.resolve()
         await (stream === 1 ? firstGate.promise : secondGate.promise)
         if (stream === 2 && ending === 'failure') throw new Error('Second stream failed')
-        yield { finish: 'stop' }
+        yield { text: 'completed', finish: 'stop' }
       },
     })
     const first = collect(adapter)

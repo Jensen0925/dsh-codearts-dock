@@ -130,18 +130,27 @@ if (!location) {
       assert.deepEqual(saved(), { ...defaults, modelSelections: selected })
       await settings.update(name, { modelSelections: all }, edited.revision)
       await assert.rejects(settings.update(name, { modelSelections: selected }, edited.revision), { code: 'SETTINGS_CONFLICT' })
-      assert.deepEqual(descriptor().value.modelSelections, all)
-      assert.deepEqual(saved(), { ...defaults, modelSelections: all })
+      const confirmed = [{ scope, enabledModelIds: ['m', 'n'], modelOverrides: {} }]
+      await vi.waitFor(() => assert.deepEqual(descriptor().value.modelSelections, confirmed))
+      assert.deepEqual(saved(), { ...defaults, modelSelections: confirmed })
       await vi.waitFor(async () => assert.deepEqual(await list(), ['m', 'n']))
 
       // A save from Dock's own page must take the same native path, without another activation.
-      const result = await request('/models/select', { scope, enabledIds: ['m'], overrides: selected[0].modelOverrides })
-      assert.deepEqual(result, { ok: true, enabled: 1, total: 2 })
-      assert.deepEqual(saved(), { ...defaults, modelSelections: selected })
+      const { selectionRevision, catalogRevision } = await request('/models')
+      const result = await request('/models/select', { scope, selectionRevision, catalogRevision, enabledIds: ['m'], overrides: selected[0].modelOverrides })
+      assert.notEqual(result.selectionRevision, selectionRevision)
+      assert.deepEqual(result, { ok: true, scope, selectionRevision: result.selectionRevision, catalogRevision, enabled: 1, total: 2 })
+      const selectionToken = saved().modelSelections[0].selectionToken
+      assert.equal(typeof selectionToken, 'string')
+      const committed = [{ ...selected[0], selectionToken }]
+      const stale = await request('/preferences/save', { scope, selectionRevision, enabledModelIds: ['n'] })
+      assert.equal(stale.ok, false)
+      assert.equal(stale.selectionRevision, result.selectionRevision)
+      assert.deepEqual(saved(), { ...defaults, modelSelections: committed })
       assert.match(readFileSync(patchPath, 'utf8'), /modelSelections/)
       assert.equal(readFileSync(bundlePatch, 'utf8'), declaration)
       assert.deepEqual(await list(), ['m'])
-      assert.deepEqual(changes, [migrated, selected, all, selected])
+      assert.deepEqual(changes, [migrated, selected, all, confirmed, committed])
       assert.deepEqual(readPreferences(), { enabledModelIds: ['n'] })
       assert.equal(activations, 1, 'saving only volatile settings must keep the running plugin')
     } finally {

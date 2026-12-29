@@ -55,7 +55,7 @@ async function subscription(token: SubscriptionToken, claim: boolean, caller: Ab
     } as const
     const response: Response = await waitWithSignal(fetch(url, options).then(response => {
       // A transport may still deliver the response after our waiter has left.
-      if (signal.aborted || !response.ok || response.redirected) {
+      if (signal.aborted || !response.ok || response.redirected || [202, 206].includes(response.status)) {
         void response.body?.cancel().catch(() => {})
         throw new Error()
       }
@@ -103,14 +103,17 @@ export async function readOfficeCredits(token: SubscriptionToken, signal: AbortS
     credits += Math.max(0, points(total) - points(used))
   }
   for (const plan of rows(result.skus ?? [])) {
+    checkResult(plan)
     if (plan.status === 'UNSUBSCRIBED') continue
     for (const quota of rows(plan.quotas ?? [])) {
       if (quota.sku_attr_code === 'officeace_points') {
+        checkResult(quota)
         count(quota.sku_value, quota.current_value, plan.expired_time, quota.expired_time)
       }
     }
   }
   for (const bonus of rows(result.bonus_skus ?? [])) {
+    checkResult(bonus)
     if (bonus.status != null && bonus.status !== 'SUBSCRIBED') continue
     count(bonus.points, bonus.current_value, bonus.expired_time)
   }

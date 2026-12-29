@@ -78,11 +78,16 @@ for (const location of installed ? [pinned, installed] : [pinned]) {
     const seen: string[] = []
     if (!builtin) vi.stubGlobal('fetch', async () => assert.fail('Unexpected network request'))
     const destination = builtin ? mockOfficeCloud(seen) : 'officeace'
+    let contextWindow = 524288
+    let delegated = 0
+    let inputModalities = ['text', 'image']
+    let reasoning: { efforts: Array<{ id: string; name: string }>; defaultEffort: string } | undefined
     const releaseProvider = builtin ? undefined : llm.registerAdapter(['officeace'], new class extends host.LlmAdapter {
       providerInfo(provider) { return { id: provider, name: 'OfficeAce' } }
       async listModels(provider) { return [{ provider, id, name: 'Office model' }] }
-      async resolveModel(provider, id) { return { provider, id, name: 'Office model', context: { contextWindow: 524288 } } }
+      async resolveModel(provider, id) { return { provider, id, name: 'Office model', context: { contextWindow }, inputModalities, reasoning } }
       async *stream(options) {
+        delegated++
         seen.push(options.provider, options.model, options.tools[0].name)
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text: 'hello' }
@@ -142,6 +147,34 @@ for (const location of installed ? [pinned, installed] : [pinned]) {
     assert.deepEqual(assembler.blocks(), [{ type: 'text', text: 'hello' }, tool])
     assert.equal(assembler.finish.kind, 'tool-calls')
     if (releaseProvider) {
+      const vision = await llm.prepareCall({ provider: 'officeace-dock', model: id })
+      inputModalities = ['text']
+      const image = { attachmentId: 'sha256:' + 'a'.repeat(64), mediaType: 'image/png', width: 1, height: 1, bytes: 3 }
+      const visionResult: string[] = []
+      for await (const chunk of vision.stream({
+        ...vision.config, messages: [host.createUserMessage({ content: [{ type: 'image', attachment: image }] })],
+      })) visionResult.push(chunk.reason?.kind)
+      assert.deepEqual(visionResult, ['error'])
+      assert.equal(delegated, 1, 'the inner provider must not silently project retained images to text')
+      reasoning = { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' }
+      const thinking = await llm.prepareCall({ provider: 'officeace-dock', model: id })
+      reasoning = undefined
+      const thinkingResult: string[] = []
+      for await (const chunk of thinking.stream({ ...thinking.config, messages: [] })) thinkingResult.push(chunk.reason?.failure?.code)
+      assert.deepEqual(thinkingResult, ['INVALID_REQUEST'])
+      assert.equal(delegated, 1, 'withdrawn effort must fail before host dispatch')
+      const stale = await llm.prepareCall({ provider: 'officeace-dock', model: id })
+      contextWindow = 131072
+      const terminal: any[] = []
+      for await (const chunk of stale.stream({ ...stale.config, messages: [host.createUserMessage({ content: [{ type: 'text', text: 'ping' }] })] })) {
+        terminal.push(chunk)
+      }
+      assert.deepEqual(terminal.map(chunk => chunk.reason?.kind), ['error'])
+      assert.equal(terminal[0].reason.failure.code, 'INVALID_REQUEST')
+      assert.equal(terminal[0].reason.failure.status, 422)
+      assert.match(terminal[0].reason.failure.message, /重新准备/)
+      assert.equal(delegated, 1, 'a prepared larger window must never reach the smaller model')
+      assert.deepEqual(seen, [destination, id, 'echo'])
       releaseProvider()
       assert.deepEqual(await llm.listModels('officeace-dock'), [])
       await assert.rejects(llm.prepareCall({ provider: 'officeace-dock', model: id }))

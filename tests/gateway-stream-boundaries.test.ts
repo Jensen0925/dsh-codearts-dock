@@ -168,6 +168,7 @@ test.each(['partial', 'finished'])('a transport AbortError preserves the state o
   })
   const iterator = clientFor(body).streamChat({ model: 'offline', messages: [], signal })
   const first = await iterator.next()
+  assert.equal(first.done, false)
   assert.equal(first.value.text, 'received')
   interrupt()
   if (phase === 'finished') {
@@ -219,12 +220,17 @@ test('query values containing a second question mark reach the transport intact'
 test('the DONE sentinel releases a stalled body before the consumer stops pulling', async () => {
   let cancelled = false
   const stream = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')) },
+    start(controller) { controller.enqueue(new TextEncoder().encode('data: {"type":"text-delta","delta":"ok"}\n\ndata: [DONE]\n\n')) },
     cancel() { cancelled = true },
   })
   const iterator = clientFor(stream).streamChat({ model: 'offline', messages: [] })
   try {
-    assert.equal((await iterator.next()).value.done, true)
+    const first = await iterator.next()
+    assert.equal(first.done, false)
+    assert.equal(first.value.text, 'ok')
+    const terminal = await iterator.next()
+    assert.equal(terminal.done, false)
+    assert.equal(terminal.value.done, true)
     assert.equal(cancelled, true)
     assert.equal(stream.locked, false)
   } finally { await iterator.return(undefined) }
@@ -261,7 +267,7 @@ test('bare-CR event boundaries are accepted across byte-sized chunks', async () 
 test('terminal cleanup cannot hang behind a transport cancel implementation', async () => {
   let cancelled = false
   const body = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')) },
+    start(controller) { controller.enqueue(new TextEncoder().encode('data: {"type":"text-delta","delta":"ok"}\n\ndata: [DONE]\n\n')) },
     cancel() { cancelled = true; return new Promise(() => {}) },
   })
   const completion = collect(clientFor(body))
@@ -329,7 +335,7 @@ test('usage within the finish drain window is retained and cancellation still ab
   const encoder = new TextEncoder()
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(encoder.encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'))
+      controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}\n\n'))
       setTimeout(() => {
         controller.enqueue(encoder.encode('data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\ndata: [DONE]\n\n'))
         controller.close()
@@ -342,7 +348,7 @@ test('usage within the finish drain window is retained and cancellation still ab
   assert.deepEqual((events as any[]).find(event => event.usage)?.usage, { inputTokens: 2, outputTokens: 3, totalTokens: 5 })
 
   const aborter = new AbortController()
-  const waiting = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(encoder.encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')) } })
+  const waiting = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}\n\n')) } })
   const pending = (async () => {
     for await (const event of clientFor(waiting).streamChat({ model: 'offline', messages: [], signal: aborter.signal })) {
       if (event.finish) aborter.abort()
@@ -378,7 +384,7 @@ test('cancellation during a suspended usage yield wins over an expired drain dea
     const encoder = new TextEncoder()
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'))
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}\n\n'))
         controller.enqueue(encoder.encode('data: {"choices":[],"usage":{"total_tokens":5}}\n\n' + (bufferedDone ? 'data: [DONE]\n\n' : '')))
       },
     })

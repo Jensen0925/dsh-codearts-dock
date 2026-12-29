@@ -166,7 +166,7 @@ test('OfficeAce cannot treat explicit failures as valid catalog or chat results'
   for (const metadata of [{ code: 403, error_code: 0 }, { code: [] }, { status: 'FAILED' }, { status: 'PARTIAL_SUCCESS' }]) {
     await assert.rejects(simulate(JSON.stringify({ ...metadata, data: [{ id: chat.model }] })).listModels(), GatewayError)
   }
-  for (const finish of ['failed', 'ERROR', 'cancelled', 'aborted', 'tool_calls']) {
+  for (const finish of ['failed', 'ERROR', 'cancelled', 'aborted', 'fail', 'abort', 'partial_success', 'tool_calls']) {
     await assert.rejects(collect(simulate(delta({ content: 'partial' }, finish)).streamChat(chat)), { code: 'INVALID_RESPONSE' })
   }
 })
@@ -175,6 +175,12 @@ test('OfficeAce only switches on account-specific failures, including scoped HTT
   for (const [status, body, expected] of [
     [402, {}, false],
     [402, { error: { code: 'subscription_required' } }, false],
+    [402, { error: { scope: 'account', code: 'subscription_required' } }, false],
+    [402, { error: { scope: 'account', code: 'subscription_required', type: 'quota_exceeded' } }, false],
+    [402, { error: { code: 'quota_exceeded' } }, false],
+    [402, { error: { scope: 'model', code: 'quota_exhausted' } }, false],
+    [402, { scope: 'global', error: { scope: 'account', code: 'quota_exceeded' } }, false],
+    [402, { scope: 'tenant', error: { scope: 'user', code: 'quota_exhausted' } }, false],
     [402, { error: { code: 'insufficient_quota', scope: 'model' } }, false],
     [429, { scope: 'global', error: { code: 'account_rate_limit_exceeded' } }, false],
     [429, { scope: 'model', error: { scope: 'account', code: 'rate_limit_exceeded' } }, false],
@@ -186,6 +192,38 @@ test('OfficeAce only switches on account-specific failures, including scoped HTT
     await assert.rejects(simulate(JSON.stringify(body), status).listModels(), check)
     if ('error' in body) await assert.rejects(collect(simulate(frame(body)).streamChat(chat)), check)
   }
+})
+
+test('OfficeAce recognizes explicit account quota exhaustion over HTTP and SSE', async () => {
+  for (const body of [
+    { error: { scope: 'account', code: 'quota_exceeded', message: 'Quota exceeded' } },
+    { scope: 'user', error: { type: 'quota_exhausted' } },
+    { scope: 'TENANT', error: { scope: 'tenant', code: 'QUOTA_EXCEEDED' } },
+  ]) {
+    const check = (error: unknown) =>
+      error instanceof GatewayError && error.code === 'INSUFFICIENT_QUOTA' && canSwitchAccount(error)
+    await assert.rejects(collect(simulate(JSON.stringify(body), 402).streamChat(chat)), check)
+    await assert.rejects(collect(simulate(frame(body)).streamChat(chat)), check)
+  }
+})
+
+test('OfficeAce rejects pending and partial responses even when the body looks complete', async () => {
+  for (const status of [202, 206]) {
+    await assert.rejects(simulate('{"data":[{"id":"partial"}]}', status).listModels(), { code: 'INVALID_RESPONSE' })
+    await assert.rejects(collect(simulate(finished, status).streamChat(chat)), { code: 'INVALID_RESPONSE' })
+  }
+})
+
+test('OfficeAce cleans up when the caller aborts between fetch resolution and body acquisition', async () => {
+  const caller = new AbortController()
+  const cancel = vi.fn()
+  const body = new ReadableStream({ cancel })
+  const client = new OfficeAceClient({ ...options, fetch: async () => new Response(body) })
+  const pending = client.listModels(caller.signal)
+  await Promise.resolve()
+  caller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(cancel.mock.calls.length, 1)
 })
 
 test('OfficeAce limits response size, declines unserializable inputs and releases late responses', async () => {
@@ -236,6 +274,23 @@ test('OfficeAce strips untrusted error text while retaining safe routing and con
   }
   const client = new OfficeAceClient({ ...options, fetch: async () => { throw new Error(apiKey) } })
   await assert.rejects(client.listModels(), error => error instanceof GatewayError && !error.message.includes(apiKey))
+})
+
+test('OfficeAce releases a paused reader on abort even if the caller stops pulling', async () => {
+  const caller = new AbortController()
+  const cancel = vi.fn(() => new Promise<void>(() => {}))
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from(delta({ content: 'first' }) + finished)) },
+    cancel,
+  })
+  const client = new OfficeAceClient({ ...options, fetch: async () => new Response(body) })
+  const stream = client.streamChat({ ...chat, signal: caller.signal })
+  assert.deepEqual((await stream.next()).value, { text: 'first' })
+  caller.abort()
+  assert.equal(cancel.mock.calls.length, 1)
+  assert.equal(body.locked, false)
+  await assert.rejects(stream.next(), { name: 'AbortError' })
+  assert.equal(cancel.mock.calls.length, 1)
 })
 
 test('OfficeAce bounds stalled fetches and reads, preserves cancellation, and ends stalled usage drains', async () => {

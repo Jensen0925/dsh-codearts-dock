@@ -9,7 +9,7 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { PROVIDER_ID } from './identity.js'
 
@@ -34,6 +34,12 @@ export const LEGACY_CONFIG_DIR =
 
 /** Where the settings page writes the account store. */
 export const CREDENTIAL_PATH = join(CONFIG_DIR, 'credentials.json')
+
+/** Detect replacement, removal and in-place edits while preparing a local save. */
+export function configFileRevision(path: string) {
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false })
+  return file && [file.dev, file.ino, file.mtimeNs, file.size].join(':')
+}
 
 /** Where the account store used to live; imported once. */
 export const LEGACY_CONFIG_CREDENTIAL_PATH = join(LEGACY_CONFIG_DIR, 'credentials.json')
@@ -87,10 +93,10 @@ function validLegacyAccount(raw: unknown): string | undefined {
   if (entry.addedAt !== undefined && (typeof entry.addedAt !== 'number' || !Number.isFinite(entry.addedAt))) return undefined
   if (entry.identityKey !== undefined && (typeof entry.identityKey !== 'string' || !/^[a-f0-9]{64}$/i.test(entry.identityKey))) return undefined
 
-  const hasBrowserFields = entry.authType !== undefined || entry.browserAuth !== undefined || entry.securityToken !== undefined
+  const hasBrowserFields = entry.authType !== undefined || entry.browserAuth !== undefined || entry.securityToken !== undefined || entry.expiresAt !== undefined
   if (hasBrowserFields) {
     const auth = entry.browserAuth
-    if (entry.authType !== 'browser' || !hasSafeCredentialText(entry.securityToken) ||
+    if (entry.authType !== 'browser' || typeof entry.securityToken !== 'string' || !entry.securityToken.trim() || /[\u0000-\u001f\u007f]/.test(entry.securityToken) ||
       typeof entry.expiresAt !== 'string' || !Number.isFinite(Date.parse(entry.expiresAt)) ||
       !auth || typeof auth !== 'object' || Array.isArray(auth) ||
       typeof auth.clientId !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(auth.clientId) ||
@@ -190,6 +196,8 @@ export function initializeDataIsolation() {
           value = document.name === 'preferences.json'
             ? { ...parsed, dailyCheckinEnabled: false, accountAutoSwitchEnabled: false }
             : parsed
+          // The source plugin cannot opt Dock accounts into automatic routing.
+          if (document.name === 'credentials.json' && !Array.isArray(value)) delete value.routing
           foundCredentialSource = document.name === 'credentials.json'
           break
         } catch (error) {

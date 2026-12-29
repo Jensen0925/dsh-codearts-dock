@@ -309,6 +309,22 @@ test.each(['midnight', 'rotation'])('direct claims stop before submitting after 
   } finally { vi.useRealTimers(); vi.unstubAllEnvs(); benefitRead = undefined }
 })
 
+test('the legacy single-campaign route and account check-in share a durable reservation', async () => {
+  await accounts.clearAccounts()
+  const { account } = await accounts.addAccount({ ak: 'TEST_CLAIM_AK', sk: 'TEST_CLAIM_SK' })
+  const before = claimPosts.length
+  const resolved = { key: { ...resolvedKey, ak: account.ak, sk: account.sk }, source: 'file' as const, label: 'Test', accountId: account.id }
+  benefitRead = async () => [{ campaignId: 34, title: '每日签到', claimable: true, extra: { triggerMode: 'MANUAL_CLAIM' } }]
+  try {
+    vi.mocked(CredentialProvider.prototype.resolve).mockResolvedValueOnce(resolved)
+    assert.deepEqual((await request('/claim', { campaignId: 34 })).body, { ok: true, reply: { code: 0 } })
+    assert.equal((await request('/checkin/claim', { id: account.id })).body.claimed, false)
+    vi.mocked(CredentialProvider.prototype.resolve).mockResolvedValueOnce(resolved)
+    assert.equal((await request('/claim', { campaignId: 34 })).body.ok, false)
+    assert.equal(claimPosts.length, before + 1)
+  } finally { benefitRead = undefined }
+})
+
 test.each(['midnight', 'remove', 'rotation'])('the check-in roster reconciles %s while waiting for upstream', async change => {
   await accounts.clearAccounts()
   const { account } = await accounts.addAccount({ ak: 'TEST_STATUS_AK', sk: 'TEST_STATUS_SK' })
