@@ -13,6 +13,7 @@ import { normalizeEffort, reasoningLevels } from '../reasoning.js'
 import { normalizeOfficeAceBaseUrl, validateOfficeAceApiKey } from './transport.js'
 import { readGrant, type Grant } from './auth.js'
 import { disabledVersion } from './contract.js'
+import { declaredReasoning, nativeReasoning, type ReasoningSource } from './reasoning.js'
 
 export const HOST_PROVIDER = 'officeace'
 export const OFFICEACE = { id: 'officeace-dock', name: '果办 OfficeAce', channel: '果办' }
@@ -31,9 +32,15 @@ export type Model = {
   strengths: string[]
   defaultStrength?: string
   allowOff: boolean
+  reasoningSource?: ReasoningSource
 }
 
 type Overrides = ModelSelection['modelOverrides']
+export type ModelAvailability = {
+  status: 'available' | 'unavailable' | 'unknown'
+  reason?: 'not_found' | 'access_denied' | 'model_disabled' | 'transient'
+  checkedAt: number
+}
 export type Account = {
   id: string
   label: string
@@ -43,9 +50,17 @@ export type Account = {
   models: Model[]
   enabledIds: string[] | null
   overrides?: Overrides
-} & ({ kind: 'host' } | { kind: 'gateway'; baseUrl: string; apiKey: string } | { kind: 'native'; grant: Grant; claimedAt?: number })
+} & ({ kind: 'host' } | { kind: 'gateway'; baseUrl: string; apiKey: string } | {
+  kind: 'native'; grant: Grant; claimedAt?: number; availability?: Record<string, ModelAvailability>
+})
 
 export type NativeAccount = Extract<Account, { kind: 'native' }>
+
+/** Pruning another model does not change the account's authorization or edits. */
+export function sameNativeRevision(current: Account | undefined, previous: Account): current is NativeAccount {
+  return current?.kind === 'native' && previous.kind === 'native' && current.id === previous.id
+    && current.updatedAt === previous.updatedAt && current.grant === previous.grant
+}
 
 export type State = { version: 1; revision: number; activeId: string | null; accounts: Account[]; autoSwitch: boolean }
 const empty = (): State => ({ version: 1, revision: 0, activeId: null, accounts: [], autoSwitch: false })
@@ -73,6 +88,30 @@ function tokens(input: unknown) {
 }
 export const compatible = (model: Model) => model.context === null || model.context >= MIN_CONTEXT_WINDOW
 
+export const modelAvailable = (account: Account, id: string) =>
+  account.kind !== 'native' || account.availability?.[id]?.status === 'available'
+
+/** Availability is local evidence, never catalog metadata. Drop malformed or
+ * withdrawn entries without making an otherwise valid account unreadable. */
+export function readAvailability(value: unknown, models: readonly Model[]) {
+  const result: Record<string, ModelAvailability> = Object.create(null)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result
+  const now = Date.now()
+  for (const { id } of models) {
+    if (!Object.hasOwn(value, id)) continue
+    const entry = (value as Record<string, any>)[id]
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+      || !Number.isSafeInteger(entry.checkedAt) || entry.checkedAt <= 0 || entry.checkedAt > now) continue
+    const { status, reason, checkedAt } = entry
+    if (status === 'available' && reason === undefined
+      || status === 'unavailable' && ['not_found', 'access_denied', 'model_disabled'].includes(reason)
+      || status === 'unknown' && (reason === undefined || reason === 'transient')) {
+      result[id] = { status, ...(reason ? { reason } : {}), checkedAt }
+    }
+  }
+  return result
+}
+
 export function accountLabel(input: unknown) {
   if (!validText(input, 64)) throw new InputError('果办账号名称须为 1 到 64 个字符')
   return input.trim()
@@ -83,11 +122,17 @@ export function accountLabel(input: unknown) {
 export function nativeModelsFrom(rows: readonly Record<string, unknown>[], refreshing = false): Model[] {
   const available = rows.filter(row => !disabledVersion(row))
   if (refreshing && !available.length && rows.length && rows.every(row => validId(row.id))) return []
-  return modelsFrom(available)
+  return parseModels(available, { native: 'catalog' })
 }
 
 /** Whitelist catalog metadata before it reaches the picker, status API or disk. */
 export function modelsFrom(rows: readonly Record<string, any>[], key?: string, delegated = false): Model[] {
+  return parseModels(rows, { key, delegated })
+}
+
+function parseModels(rows: readonly Record<string, any>[], {
+  key, delegated = false, native,
+}: { key?: string; delegated?: boolean; native?: 'catalog' | 'saved' }): Model[] {
   const result = new Map<string, Model>()
   const containsKey = (value: string) => key && (key.length >= 6 ? value.includes(key) : value === key)
   for (const row of rows) {
@@ -98,10 +143,11 @@ export function modelsFrom(rows: readonly Record<string, any>[], key?: string, d
     const window = tokens(row.context_window ?? row.context_length ?? row.contextWindow ?? row.context?.contextWindow ?? row.context)
     const output = tokens(row.max_output_tokens ?? row.max_tokens ?? row.maxOutput ?? row.defaultMaxTokens)
     const modalities = row.input_modalities ?? row.inputModalities
-    const efforts = row.reasoning_efforts ?? row.strengths
+    const reasoning: ReturnType<typeof nativeReasoning> = native ? nativeReasoning(row, native === 'saved') : declaredReasoning(row)
+    const efforts = reasoning.efforts
     const strengths: string[] = Array.isArray(efforts)
       ? [...new Set(efforts.map(normalizeEffort).filter((level): level is string => !!level && !containsKey(level)))].slice(0, 16) : []
-    const preferred = normalizeEffort(row.default_reasoning_effort ?? row.defaultStrength)
+    const preferred = normalizeEffort(reasoning.preferred)
     // Only accept explicitly labelled multipliers. Raw prices, model names
     // and CodeArts prices cannot establish a cost for an OfficeAce model.
     const display = row.credit?.[0]?.ratio_display ?? row.ratio_display ?? row.ratio
@@ -115,6 +161,7 @@ export function modelsFrom(rows: readonly Record<string, any>[], key?: string, d
       supportsImages: row.supports_images === true || row.supportsImages === true || (Array.isArray(modalities) && modalities.includes('image')),
       strengths, defaultStrength: preferred && strengths.includes(preferred) ? preferred : undefined,
       allowOff: strengths.includes('off'),
+      ...(reasoning.source ? { reasoningSource: reasoning.source } : {}),
     })
     if (result.size > MAX_MODELS) throw new InputError('果办目录超过 2048 个模型，请缩小网关返回的范围')
   }
@@ -170,12 +217,12 @@ export function effectiveModel(model: Model, patch?: Overrides[string] | null): 
 export function visibleModels(account?: Account) {
   if (!account) return []
   const enabled = account.enabledIds && new Set(account.enabledIds)
-  return account.models.filter(model => compatible(model) && (!enabled || enabled.has(model.id)))
+  return account.models.filter(model => compatible(model) && modelAvailable(account, model.id) && (!enabled || enabled.has(model.id)))
     .map(model => effectiveModel(model, modelOverride(account, model)))
 }
 
 export function findVisibleModel(account: Account | undefined, id: string) {
-  if (!account || account.enabledIds && !account.enabledIds.includes(id)) return
+  if (!account || !modelAvailable(account, id) || account.enabledIds && !account.enabledIds.includes(id)) return
   const model = account.models.find(row => row.id === id)
   if (model && compatible(model)) return effectiveModel(model, modelOverride(account, model))
 }
@@ -195,7 +242,9 @@ function readAccount(raw: any): Account {
   const overrides = validateSelection({ enabledModelIds: null, modelOverrides: raw.overrides ?? {} }, validId).modelOverrides
   if (raw.kind === 'native' && raw.id !== HOST_PROVIDER) {
     const claimedAt = Number.isSafeInteger(raw.claimedAt) && raw.claimedAt > 0 && raw.claimedAt <= Date.now() ? raw.claimedAt : undefined
-    return { ...fields, kind: 'native', grant: readGrant(raw.grant), claimedAt, models: raw.models.length ? modelsFrom(raw.models) : [], overrides }
+    const models = raw.models.length ? parseModels(raw.models, { native: 'saved' }) : []
+    return { ...fields, kind: 'native', grant: readGrant(raw.grant), claimedAt, models, overrides,
+      availability: readAvailability(raw.availability, models) }
   }
   if (raw.kind !== 'gateway' || raw.id === HOST_PROVIDER) throw new Error('Unknown OfficeAce source')
   const apiKey = validateOfficeAceApiKey(raw.apiKey)
@@ -272,7 +321,7 @@ export class OfficeAceStore {
   checkClaimOwner(account: NativeAccount, day: string) {
     const latest = this.#latest()
     const active = latest.active
-    if (this.active !== account || day !== beijingDayKey() || active?.kind !== 'native' ||
+    if (!sameNativeRevision(this.active, account) || day !== beijingDayKey() || active?.kind !== 'native' ||
         active.id !== account.id || active.grant.subject !== account.grant.subject) {
       throw new StateConflictError('果办账号或签到日期已变化，请重新查询积分')
     }

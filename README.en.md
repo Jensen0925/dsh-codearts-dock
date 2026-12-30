@@ -46,6 +46,8 @@ CodeArts and OfficeAce share four tabs. Switching providers keeps the current ta
 
 OfficeAce and CodeArts require separate authorization. Each service determines your available credits. This unofficial beta integration may break if upstream interfaces change. Existing Harness `officeace` connections and custom gateways remain supported. **Temporary Huawei Cloud credentials, renewal credentials, and custom gateway keys are stored locally in plain text.** See the [setup guide](docs/USAGE.md#接入果办-officeace) and [security notes](SECURITY.md#果办-officeace) in Chinese.
 
+An OfficeAce catalog status of `active` does not establish live availability. Built-in accounts test compatible models when first authorizing, reauthorizing, or reloading the catalog. Only models that pass the current checks enter the list; failed models are excluded. **Catalog validation sends short real requests and may consume credits or incur charges.** The validated catalog is cached locally per account. Ordinary status reads do not repeat the tests.
+
 <p align="center">
   <img src="docs/assets/market-overview.png" width="960" alt="Maguo Dock overview: manage CodeArts and OfficeAce accounts, credits, and models in DeepSeek Harness" />
 </p>

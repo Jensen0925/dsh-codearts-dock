@@ -7,7 +7,7 @@ import { InputError, StateConflictError } from '../preferences.js'
 import { signRequest } from '../protocol/sign.js'
 import { authorizationFailure } from './contract.js'
 import { OfficeAceClient } from './transport.js'
-import type { NativeAccount, OfficeAceStore } from './store.js'
+import { sameNativeRevision, type NativeAccount, type OfficeAceStore } from './store.js'
 
 const CLAW = 'https://agentarts.cn-southwest-2.myhuaweicloud.com/v1/claw'
 const CALLBACK = CLAW + '/auth/callback'
@@ -193,7 +193,8 @@ export class OfficeAuthorization {
 
   async poll(id: unknown, signal: AbortSignal, save: (result: {
     previous?: NativeAccount; originalId?: string; grant: Grant; label: string; rows: Record<string, unknown>[]
-  }) => void) {
+    client: OfficeAceClient; signal: AbortSignal
+  }) => void | Promise<void>) {
     const login = this.#login
     if (!login || id !== login.id || Date.now() >= login.expiresAt) throw invalidLogin()
     const pending = { ok: true, stage: 'pending' }
@@ -220,10 +221,11 @@ export class OfficeAuthorization {
       if (Date.now() >= login.expiresAt) throw invalidLogin()
       const proof = login.key.export({ format: 'der', type: 'pkcs8' }).toString('base64')
       this.#access.set(token, access)
-      save({
+      await save({
         previous: login.previous, originalId: login.accountIds.get(access.subject),
-        grant: { subject: access.subject, proof, token }, label: access.label, rows,
+        grant: { subject: access.subject, proof, token }, label: access.label, rows, client: access.client, signal: live,
       })
+      if (this.#login !== login) throw invalidLogin()
       this.#clear()
       return { ok: true, stage: 'complete' }
     } catch (error) {
@@ -236,7 +238,7 @@ export class OfficeAuthorization {
   async token(account: NativeAccount, signal: AbortSignal) {
     signal.throwIfAborted()
     const grant = account.grant
-    if (this.store.active !== account || !this.store.isCurrent()) throw new StateConflictError('果办账号已变更，请重试')
+    if (!sameNativeRevision(this.store.active, account) || !this.store.isCurrent()) throw new StateConflictError('果办账号已变更，请重试')
     const remaining = Date.parse(grant.token.expiration) - Date.now()
     if (remaining <= 120_000 && grant.token.refreshToken) {
       // Rotation consumes a one-use refresh token. Finish and persist it even
@@ -254,7 +256,7 @@ export class OfficeAuthorization {
       await waitWithSignal(pending, signal)
     }
     signal.throwIfAborted()
-    if (this.store.active !== account || !this.store.isCurrent()) throw new StateConflictError('果办账号已变更，请重试')
+    if (!sameNativeRevision(this.store.active, account) || !this.store.isCurrent()) throw new StateConflictError('果办账号已变更，请重试')
     if (Date.parse(grant.token.expiration) <= Date.now()) throw expired()
     return grant.token
   }
@@ -268,7 +270,7 @@ export class OfficeAuthorization {
       this.#access.set(token, access)
     }
     signal.throwIfAborted()
-    if (this.store.active !== account || !this.store.isCurrent() || account.grant.token !== token) throw new StateConflictError('果办授权已变化，请重试')
+    if (!sameNativeRevision(this.store.active, account) || !this.store.isCurrent() || account.grant.token !== token) throw new StateConflictError('果办授权已变化，请重试')
     return access
   }
 }

@@ -11,6 +11,8 @@ const MAX_CHAT_BYTES = 32 * 1024 * 1024
 const MAX_STREAM_BYTES = 64 * 1024 * 1024
 export const MODEL_DISABLED_CODE = 'ModelArts.81004'
 export const MODEL_DISABLED_MESSAGE = '果办未启用该模型服务，请重读模型目录并选择其他可用模型'
+export const MODEL_NOT_FOUND_CODE = 'ModelArts.81009'
+export const MODEL_NOT_FOUND_MESSAGE = '果办模型不存在，请检查模型可用性并选择其他模型'
 
 // Older hosts and standalone probes may lack the optional LLM package.
 // Resolve the helper once but let the host read its launcher suffix per call.
@@ -102,6 +104,9 @@ function providerError(value: unknown, status?: number, native = false) {
   if (native && (status === 403 || status === undefined) && failure.code === MODEL_DISABLED_CODE) {
     return new OfficeAceError(MODEL_DISABLED_MESSAGE, { status, code: 'INVALID_REQUEST', providerCode: MODEL_DISABLED_CODE })
   }
+  if (native && (status === 404 || status === undefined) && failure.code === MODEL_NOT_FOUND_CODE) {
+    return new OfficeAceError(MODEL_NOT_FOUND_MESSAGE, { status, code: 'INVALID_REQUEST', providerCode: MODEL_NOT_FOUND_CODE })
+  }
   if (status === 401 || status === 403 || facts.some(value => value && /^(authentication_error|unauthorized|invalid_api_key|permission_denied|forbidden)$/.test(value))) {
     if (native) return error(status === 403 ? '果办拒绝访问，请检查订阅和模型权限' : '果办模型授权无效，请重新登录', 'INVALID_API_KEY')
     return error('果办授权无效或权限不足，请检查 API Key 和服务权限', 'INVALID_API_KEY')
@@ -186,15 +191,22 @@ function frameData(lines: string[]) {
   return lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
 }
 
-// Even a non-2xx chat response can be an SSE error followed by [DONE].
+// Even a non-2xx chat response can contain ordinary SSE frames before its
+// error. Only explicit error events may supply provider facts; ping, usage,
+// content and [DONE] frames cannot establish model or account failures.
 function errorPayload(text: string) {
   if (!/^(?:data:|event:|:)/m.test(text)) return text
   const { blocks, rest } = splitSseEvents(text)
   for (const block of [...blocks, rest]) {
-    const data = frameData(block.split(/\r\n|[\r\n]/))
-    if (data) return data
+    const lines = block.split(/\r\n|[\r\n]/)
+    const data = frameData(lines)
+    if (!data) continue
+    const isError = lines.some(line => /^event:\s*error\s*$/.test(line))
+    try {
+      if (parseStreamEvent(data, isError ? 'error' : '').error) return data
+    } catch { /* Malformed frames do not establish a provider classification. */ }
   }
-  return text
+  return undefined
 }
 
 function parseFrame(block: string, native: boolean): ParsedEvent {
@@ -301,7 +313,7 @@ export class OfficeAceClient {
       const signal = this.#native && response.status === 403 ? AbortSignal.any([op.signal, AbortSignal.timeout(3000)]) : op.signal
       try { text = await op.wait(readResponseText(response, 64 * 1024, signal), idle) }
       catch { op.signal.throwIfAborted() }
-      throw providerError(this.#native && chat ? errorPayload(text) : text, response.status, this.#native)
+      throw providerError(chat ? errorPayload(text) : text, response.status, this.#native)
     }
     return response
   }

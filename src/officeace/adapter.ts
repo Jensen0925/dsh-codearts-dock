@@ -5,10 +5,12 @@ import { DelegationError, hostCapabilities, prepareDelegation } from './host-cal
 import { GatewayError } from '../gateway.js'
 import { isTextProbeEvent } from '../protocol/completion.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE } from '../provider-errors.js'
+import { normalizeEffort } from '../reasoning.js'
 import { InputError, StateConflictError } from '../preferences.js'
 import { OfficeAceClient, canSwitchAccount } from './transport.js'
 import type { OfficeAuthorization } from './auth.js'
-import { HOST_PROVIDER, OFFICEACE, compatible, findVisibleModel, modelsFrom, visibleModels, type Account, type Model, type OfficeAceStore } from './store.js'
+import { declaredReasoning } from './reasoning.js'
+import { HOST_PROVIDER, OFFICEACE, compatible, findVisibleModel, modelAvailable, modelsFrom, sameNativeRevision, visibleModels, type Account, type Model, type OfficeAceStore } from './store.js'
 
 export type Host = Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo'> & Partial<Pick<LlmRuntime, 'prepareCall'>>
 export function hasHost(llm: Host) {
@@ -39,12 +41,19 @@ export async function loadHostCatalog(llm: Host, signal: AbortSignal, previous?:
       const row = models[index]
       try {
         const info = await waitWithSignal(llm.resolveModelInfo(HOST_PROVIDER, row.id, signal), signal)
+        const reasoning = declaredReasoning(info)
+        const efforts = Array.isArray(reasoning.efforts) ? reasoning.efforts : undefined
         models[index] = modelsFrom([{
           ...row, ...info, id: row.id,
           supportsImages: info.inputModalities?.includes('image') ?? row.supportsImages,
           maxOutput: info.defaultMaxTokens ?? row.maxOutput,
-          reasoning_efforts: info.reasoning?.efforts.map(level => level.id) ?? row.strengths,
-          default_reasoning_effort: info.reasoning?.defaultEffort ?? row.defaultStrength,
+          reasoning_efforts: efforts ?? row.strengths,
+          default_reasoning_effort: reasoning.preferred ?? row.defaultStrength,
+          // List rows derive allowOff=false when they omit capabilities. A
+          // resolved declaration replaces that placeholder, including [] or
+          // a later declaration that withdraws the off/none level.
+          allowOff: 'allowOff' in info && info.allowOff === false ? false
+            : efforts ? efforts.some(level => normalizeEffort(level) === 'off') : row.allowOff,
         }], undefined, true)[0]
         resolved.add(row.id)
       } catch {
@@ -80,7 +89,8 @@ function bindGateway(store: OfficeAceStore, signal: AbortSignal, model: string, 
         const token = active.grant.token
         return { source: 'officeace', accountId: active.id, client: {
           streamChat(request: Parameters<OfficeAceClient['streamChat']>[0]) {
-            if (!store.isCurrent() || store.active !== active || active.grant.token !== token) throw routeError()
+            if (!store.isCurrent() || !sameNativeRevision(store.active, active) || !findVisibleModel(store.active, model)
+              || request.model !== model || active.grant.token !== token) throw routeError()
             onRequest?.(active.id)
             return client.streamChat(request)
           },
@@ -140,7 +150,7 @@ export class OfficeAceAdapter extends GatewayAdapter {
     private readonly store: OfficeAceStore,
     private readonly owner: AbortSignal,
     attachments: () => unknown,
-    private readonly report: (account: Account, error?: unknown, phase?: 'credentials' | 'before_output' | 'partial') => void,
+    private readonly report: (account: Account, error?: unknown, phase?: 'credentials' | 'before_output' | 'partial', modelId?: string) => void,
     auth: OfficeAuthorization,
     onSwitch?: (error: unknown) => void,
     private readonly onRequest?: (accountId: string) => void,
@@ -163,6 +173,11 @@ export class OfficeAceAdapter extends GatewayAdapter {
     if (provider !== OFFICEACE.id || !current || !findVisibleModel(current, id)) throw routeError()
     if (current.kind === 'host' && !hasHost(this.llm)) throw unavailable()
     return current
+  }
+
+  private checkAccount(account: Account, id: string) {
+    const current = this.store.active
+    if ((!sameNativeRevision(current, account) && current !== account) || !current || !findVisibleModel(current, id)) throw routeError()
   }
 
   override async resolveModel(provider: string, id: string, signal?: AbortSignal): Promise<any> {
@@ -194,7 +209,8 @@ export class OfficeAceAdapter extends GatewayAdapter {
     return {
       model,
       stream: (options: GenerateOptions) => {
-        if (this.store.active !== account || provider !== options.provider || id !== options.model) throw routeError()
+        this.checkAccount(account, id)
+        if (provider !== options.provider || id !== options.model) throw routeError()
         // Dispatch is lazy. A caller may reuse its options before the first pull.
         return this.dispatch({ ...options }, account, generation, expected)
       },
@@ -224,7 +240,8 @@ export class OfficeAceAdapter extends GatewayAdapter {
         if (generation.aborted || !hasHost(this.llm)) throw routeError()
       }
       signal.throwIfAborted()
-      if (this.store.active !== account || !this.store.isCurrent()) throw routeError()
+      this.checkAccount(account, options.model)
+      if (!this.store.isCurrent()) throw routeError()
       preparingHost = false
       const events = dispatchHost
         ? cancellableEvents(dispatchHost(), signal)
@@ -240,7 +257,7 @@ export class OfficeAceAdapter extends GatewayAdapter {
           hasOutput = block.type === 'tool-call' || (block.type === 'text' || block.type === 'reasoning') && !!block.text
         }
         if (chunk.type === 'finish' && !signal.aborted) {
-          if (chunk.reason.kind === 'error') this.report(account, chunk.reason.failure, hasOutput ? 'partial' : 'before_output')
+          if (chunk.reason.kind === 'error') this.report(account, chunk.reason.failure, hasOutput ? 'partial' : 'before_output', options.model)
           else if (chunk.reason.kind !== 'aborted') this.report(account)
           if (account.kind === 'host' && ['error', 'aborted'].includes(chunk.reason.kind)) {
             const cancelled = chunk.reason.kind === 'aborted'
@@ -261,7 +278,7 @@ export class OfficeAceAdapter extends GatewayAdapter {
     } catch (error) {
       if (preparingHost && generation.aborted && !signal.aborted) throw new DelegationError('果办提供方已变化，请重新准备调用')
       if (!signal.aborted) this.report(account, error, hasOutput ? 'partial'
-        : account.kind === 'native' && error instanceof InputError ? 'credentials' : 'before_output')
+        : account.kind === 'native' && error instanceof InputError ? 'credentials' : 'before_output', options.model)
       if (account.kind !== 'host' || signal.aborted || error instanceof DelegationError) throw error
       if (preparingHost) throw new DelegationError('Harness 果办准备失败，请检查提供方授权并刷新目录')
       throw new GatewayError('Harness 果办调用失败，请检查提供方授权并刷新目录', { code: 'REQUEST_FAILED' })
@@ -275,7 +292,12 @@ export async function testOfficeModel(llm: Host, account: Account, model: Model,
   const maxTokens = Math.min(model.maxOutput ?? 128, 128)
   const checkAccount = () => {
     signal.throwIfAborted()
-    if (store.active !== account || !store.isCurrent()) throw new StateConflictError('果办账号或模型已变化，请重新测试')
+    const current = store.active
+    const same = account.kind === 'native' ? sameNativeRevision(current, account) : current === account
+    // Explicit model tests also cover unchecked entries in the current catalog.
+    if (!same || !current || !store.isCurrent() || !current.models.some(model => model.id === id && compatible(model) && modelAvailable(current, id))) {
+      throw new StateConflictError('果办账号或模型已变化，请重新测试')
+    }
   }
   checkAccount()
   const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'Reply with OK.' }] }]

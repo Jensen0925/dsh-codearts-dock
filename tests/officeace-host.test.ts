@@ -21,7 +21,7 @@ afterEach(() => {
 
 const id = 'shared'
 const tool = { type: 'tool-call', id: 'call_1', name: 'echo', arguments: '{"x":1}' }
-function mockOfficeCloud(seen: string[]) {
+function mockOfficeCloud(seen: string[], probes: Array<{ model: string; maxTokens: number }>) {
   const service = 'https://agentarts.cn-southwest-2.myhuaweicloud.com/v1/claw'
   const origin = 'https://officeace.cn-southwest-2.huaweicloud-agentarts.com'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -40,6 +40,13 @@ function mockOfficeCloud(seen: string[]) {
       case origin + '/v2/models': return Response.json({ models: [{ id }] })
       case origin + '/v2/chat/completions': {
         const body = JSON.parse(String(init.body))
+        assert.equal(body.model, id)
+        if (!body.tools?.length) {
+          assert.equal(body.max_tokens, 8)
+          assert.deepEqual(body.messages, [{ role: 'user', content: 'Reply OK.' }])
+          probes.push({ model: body.model, maxTokens: body.max_tokens })
+          return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+        }
         seen.push(url, body.model, body.tools[0].function.name)
         const chunks = [
           { delta: { content: 'hello' } },
@@ -76,8 +83,9 @@ for (const location of installed ? [pinned, installed] : [pinned]) {
     Object.assign(llm, { adapters: new Map(), directory: new Map(), discoveries: new Map() })
     const signal = new AbortController().signal
     const seen: string[] = []
+    const probes: Array<{ model: string; maxTokens: number }> = []
     if (!builtin) vi.stubGlobal('fetch', async () => assert.fail('Unexpected network request'))
-    const destination = builtin ? mockOfficeCloud(seen) : 'officeace'
+    const destination = builtin ? mockOfficeCloud(seen, probes) : 'officeace'
     let contextWindow = 524288
     let delegated = 0
     let inputModalities = ['text', 'image']
@@ -121,6 +129,7 @@ for (const location of installed ? [pinned, installed] : [pinned]) {
       assert.deepEqual(result, { ok: true, stage: 'complete' })
       assert.equal(service.status().hostAvailable, false)
       assert.deepEqual(service.status().accounts.map(a => a.kind), ['native'])
+      assert.deepEqual(probes, [{ model: id, maxTokens: 8 }])
     } else await service.mutate('/officeace/accounts/connect', {}, signal)
     assert.deepEqual(llm.listConfigurableProviders().map(row => row.provider), ['codearts-dock', 'officeace-dock'])
     assert.equal((await llm.discoverModels(settingsNs, { provider: 'officeace-dock' }))[0].id, id)
@@ -143,6 +152,7 @@ for (const location of installed ? [pinned, installed] : [pinned]) {
       assembler.push(chunk)
     }
     assert.deepEqual(seen, [destination, id, 'echo'])
+    assert.equal(probes.length, builtin ? 1 : 0, 'model discovery and the conversation must not repeat catalog probes')
     assert.deepEqual(deltas, ['hello', tool.arguments])
     assert.deepEqual(assembler.blocks(), [{ type: 'text', text: 'hello' }, tool])
     assert.equal(assembler.finish.kind, 'tool-calls')

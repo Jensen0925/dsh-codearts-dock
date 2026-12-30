@@ -107,22 +107,41 @@ if (register) {
     assert.ok(registrations.routes > 0, 'the installed archive registers its HTTP routes')
     // Exercise the packed login and model client without installing a second
     // provider, invoking the desktop browser, or contacting any remote service.
-    globalThis.fetch = async input => {
-      const path = new URL(String(input)).pathname
-      switch (path) {
-        case '/v1/claw/auth/state': return Response.json({ state: 'offline-state' })
-        case '/v1/claw/auth/code': return Response.json({ code: 'offline-code' })
-        case '/v1/oauth2/tokens': return Response.json({ credentials: {
+    const clawRoot = 'https://agentarts.cn-southwest-2.myhuaweicloud.com/v1/claw'
+    const officeRoot = 'https://modelgw-0004.officeace.cn-southwest-2.huaweicloud-agentarts.com/v2'
+    const requests: string[] = []
+    const probes: string[] = []
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      requests.push(url)
+      switch (url) {
+        case clawRoot + '/auth/state': return Response.json({ state: 'offline-state' })
+        case clawRoot + '/auth/code?state=offline-state': return Response.json({ code: 'offline-code' })
+        case 'https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens': return Response.json({ credentials: {
           access_key_id: 'offline-ak', secret_access_key: 'offline-sk', security_token: 'offline-token',
           expiration: new Date(Date.now() + 3600_000).toISOString(),
         } })
-        case '/v1/claw/client-permission-validate': return Response.json({
+        case clawRoot + '/client-permission-validate': return Response.json({
           account_id: 'offline-user', subscription: { model_info: {
             model_auth_info: { model_app_key: 'offline-app', model_app_secret: 'offline-secret' },
             model_api_url_base: 'modelgw-0004.officeace.cn-southwest-2.huaweicloud-agentarts.com',
           } },
         })
-        case '/v2/models': return Response.json({ data: [{ id: 'fixture' }] })
+        case officeRoot + '/models': return Response.json({ data: [{ id: 'fixture' }, { id: 'missing-fixture' }] })
+        case officeRoot + '/chat/completions': {
+          assert.equal(init?.method, 'POST')
+          assert.equal(new Headers(init.headers).get('authorization'), 'Basic ' + Buffer.from('offline-app:offline-secret').toString('base64'))
+          const body = JSON.parse(String(init.body))
+          assert.equal(body.stream, true)
+          assert.equal(body.max_tokens, 8)
+          assert.deepEqual(body.messages, [{ role: 'user', content: 'Reply OK.' }])
+          assert.equal(body.tools, undefined)
+          assert.ok(['fixture', 'missing-fixture'].includes(body.model))
+          probes.push(body.model)
+          if (body.model === 'missing-fixture') return Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 })
+          return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] })
+            + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+        }
         default: throw new Error('Unexpected request in offline verification')
       }
     }
@@ -138,10 +157,16 @@ if (register) {
     const login = await office('/auth/start')
     assert.ok(login.ok && login.sessionId)
     assert.equal((await office('/auth/poll', { sessionId: login.sessionId })).stage, 'complete')
+    assert.deepEqual(probes.slice().sort(), ['fixture', 'missing-fixture'], 'authorization checks each catalog model once')
+    assert.deepEqual(requests, [clawRoot + '/auth/state', clawRoot + '/auth/code?state=offline-state',
+      'https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens', clawRoot + '/client-permission-validate',
+      officeRoot + '/models', officeRoot + '/chat/completions', officeRoot + '/chat/completions'])
+    const requestsBeforeStatus = requests.length
     const result = await office('/status')
     assert.equal(result.hostAvailable, false)
     assert.equal(result.accounts[0].kind, 'native')
-    assert.equal(result.models[0].id, 'fixture')
+    assert.deepEqual(result.models.map(model => model.id), ['fixture'], 'unavailable catalog models never enter the installed picker')
+    assert.equal(requests.length, requestsBeforeStatus, 'status reads must not repeat model probes or contact upstream services')
     assert.equal(registrations.adapters, 2)
     assert.equal(registrations.directories, 2)
     assert.equal(registrations.discoveries, 1, 'the two channels share one settings namespace')

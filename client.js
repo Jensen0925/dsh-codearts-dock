@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
         const PROVIDER_ID = 'codearts-dock';
         const OFFICEACE_PROVIDER_ID = 'officeace-dock';
         /** Replaced by scripts/build-client.ts with package.json's version. */
-        const PACKAGE_VERSION = '2.1.0';
+        const PACKAGE_VERSION = '2.1.1';
         /**
          * Notifications that a credit reading became stale.
          *
@@ -106,6 +106,9 @@ window.__ModuleLoader__.load({
             'request.tooLarge': ['响应过大，请缩小操作范围', 'Response is too large. Please reduce the operation scope.'],
             'account.fileTooLarge': ['账号文件不能超过 8 MiB', 'Account files cannot exceed 8 MiB.'],
             'request.invalidResponse': ['服务返回了无效响应', 'The server returned an invalid response.'],
+            'request.hostUnavailable': ['宿主连接暂未就绪，请稍后重试；若持续出现，请确认插件已启用并刷新宿主页面。', 'The host connection is not ready. Retry shortly; if this persists, check that the plugin is enabled and reload the host.'],
+            'request.hostUnauthorized': ['宿主会话验证失败，请刷新宿主页面后重试。', 'The host session could not be verified. Reload the host and retry.'],
+            'request.hostForbidden': ['宿主拒绝访问，请检查当前会话权限后重试。', 'The host denied access. Check the current session permissions and retry.'],
             'pool.autoSwitch': ['自动切换', 'Automatic switching'],
             'pool.rewards': ['积分与签到', 'Credits and check-in'],
             'pool.scopeInfo': ['操作范围', 'Scope'],
@@ -401,8 +404,8 @@ window.__ModuleLoader__.load({
             'office.unsupportedGateway': ['驿站暂不支持该账号的果办模型网关，未保存本次授权。', 'Dock does not yet support the OfficeAce gateway for this account. This authorization was not saved.'],
             'office.removeNative': ['移除果办账号「{name}」并删除本机保存的果办授权信息？', 'Remove OfficeAce account “{name}” and delete its locally saved authorization data?'],
             'office.sameAccount': [
-                '可用码道的华为云账号单独授权果办，返回后会自动添加账号并加载模型。',
-                'You can use the same Huawei Cloud account as CodeArts. Authorize OfficeAce separately to add the account and load its models.',
+                '可用码道的华为云账号单独授权果办。返回后会自动验证并加载可用模型，验证会发送真实请求，可能消耗积分或产生费用。',
+                'Authorize OfficeAce separately with your Huawei Cloud account. It then verifies and loads available models using real requests, which may use credits or incur charges.',
             ],
             'office.providerHint': ['以下操作由 Harness 中的果办提供方执行，仅适用于该提供方管理的账号。', 'These actions apply only to accounts managed by the OfficeAce provider in Harness.'],
             'office.currentRewards': ['仅操作当前果办账号', 'Applies to the current OfficeAce account only'],
@@ -574,6 +577,11 @@ window.__ModuleLoader__.load({
                 'Reloading fetches the latest models and capabilities from the current connection. Credit multipliers appear only when provided by the service.',
             ],
             'models.refresh': ['重读模型目录', 'Reload catalog'],
+            'office.modelsLoading': ['正在读取并验证模型…', 'Loading and verifying models…'],
+            'office.modelsHint': [
+                '登录或重读目录时会自动发送简短真实请求，仅加载验证可用的模型，可能消耗积分或产生费用。',
+                'Sign-in and catalog reload send short real requests and load only verified models. Verification may use credits or incur charges.',
+            ],
             'models.source': ['来源', 'Source'],
             'models.sourceGateway': ['上游网关', 'Upstream gateway'],
             'models.sourceCache': ['本地缓存', 'Local cache'],
@@ -624,8 +632,8 @@ window.__ModuleLoader__.load({
             'common.loading': ['加载中…', 'Loading…'],
             'common.retry': ['重试', 'Retry'],
             'common.retryHint': [
-                '读不到宿主的这条路由，可能插件刚装好还没挂上。',
-                'Could not reach this plugin\'s Host route; it may not be mounted yet.',
+                '暂时无法完成请求，请重试。',
+                'The request could not be completed. Please retry.',
             ],
             'pool.title': ['账号池', 'Accounts'],
             'pool.expiring': ['{amount} 积分即将到期', '{amount} credits expiring'],
@@ -785,7 +793,7 @@ window.__ModuleLoader__.load({
                 return key;
             return isChinese() ? entry[0] : entry[1];
         }
-        /** Fetch one plugin route, tolerating a non-JSON answer. */
+        /** Read a plugin route, allowing its Host half time to mount. */
         async function getRoute(path, options = {}) {
             return requestRoute(path, { ...options, headers: { accept: 'application/json' } });
         }
@@ -808,79 +816,120 @@ window.__ModuleLoader__.load({
         /** Bound the whole operation, including a slow or oversized response body. */
         async function requestRoute(path, options, root = ROUTE, view) {
             const controller = new AbortController();
+            const hostRoute = root === ROUTE;
+            const readOnly = hostRoute && (options.method ?? 'GET') === 'GET';
+            // Client slots can mount before webServer routes during install/reload.
+            // Replay only reads that received the host's fallback, never mutations
+            // or valid JSON errors from an already mounted handler.
+            const retryDelays = [250, 750, 1500, 2500];
             // Keep the transport tied to its owner's lifetime even when the reply
             // settles before a deferred navigation/configuration cleanup cancels it.
             const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
             const timeoutMs = path === '/models/test' ? 210000 : ['/accounts/check-all', '/checkin/claim-all', '/accounts/preview', '/accounts/import'].includes(path) ? 300000 : 60000;
             const timer = setTimeout(() => controller.abort(new Error(t('request.timeout'))), timeoutMs);
+            let retryTimer;
             let reader;
             let onAbort;
             const cancelled = new Promise((_, reject) => {
                 onAbort = () => {
                     if (reader)
                         void reader.cancel().catch(() => { });
+                    clearTimeout(retryTimer);
                     reject(signal.reason ?? new Error(t('request.timeout')));
                 };
                 signal.addEventListener('abort', onAbort, { once: true });
             });
             const wait = (operation) => Promise.race([operation, cancelled]);
             try {
-                signal.throwIfAborted();
-                const response = await wait(fetch(`${root}${path}`, { ...options, signal, redirect: 'error' }));
-                if (response.status === 304 && view?.tag && options.headers['If-None-Match'] === view.tag) {
+                for (let attempt = 0;; attempt++) {
                     signal.throwIfAborted();
-                    return view.value;
-                }
-                // A full enterprise catalog includes both the 16 MiB selection and
-                // display metadata. Keep the smaller bound for ordinary responses.
-                const limit = path === '/models' || path.startsWith('/models?') ? 32 * 1024 * 1024
-                    : path === '/accounts/export' ? 2 * accountFileLimit + 65536 : 8 * 1024 * 1024;
-                const readBody = async () => {
-                    if (!response.body?.getReader) {
-                        const text = await response.text();
-                        if (new Blob([text]).size > limit)
-                            throw new Error(t('request.tooLarge'));
-                        return text;
-                    }
-                    reader = response.body.getReader();
-                    let bytes = 0;
-                    const decoder = new TextDecoder();
-                    let text = '';
-                    while (true) {
-                        const part = await reader.read();
+                    // A missing route may be served as a cacheable HTML app shell. Do not
+                    // reuse that response after the plugin has finished registering.
+                    const response = await wait(fetch(`${root}${path}`, { ...options, ...(readOnly && { cache: 'no-store' }), signal, redirect: 'error' }));
+                    if (response.status === 304 && view?.tag && options.headers['If-None-Match'] === view.tag) {
                         signal.throwIfAborted();
-                        if (part.done)
-                            return text + decoder.decode();
-                        bytes += part.value.byteLength;
-                        if (bytes > limit) {
-                            void reader.cancel().catch(() => { });
-                            throw new Error(t('request.tooLarge'));
-                        }
-                        text += decoder.decode(part.value, { stream: true });
+                        return view.value;
                     }
-                };
-                // One cancellation race for the entire body, including large catalogs.
-                signal.throwIfAborted();
-                const text = await wait(readBody());
-                signal.throwIfAborted();
-                const payload = JSON.parse(text);
-                if (!response.ok) {
-                    const detail = path.startsWith('/officeace/auth/') ? { code: payload?.code } : {};
-                    throw Object.assign(new Error(payload?.error ?? `${path}: HTTP ${response.status}`), { status: response.status, ...detail });
+                    // A full enterprise catalog includes both the 16 MiB selection and
+                    // display metadata. Keep the smaller bound for ordinary responses.
+                    const limit = path === '/models' || path.startsWith('/models?') ? 32 * 1024 * 1024
+                        : path === '/accounts/export' ? 2 * accountFileLimit + 65536 : 8 * 1024 * 1024;
+                    const readBody = async () => {
+                        if (!response.body?.getReader) {
+                            const text = await response.text();
+                            if (new Blob([text]).size > limit)
+                                throw new Error(t('request.tooLarge'));
+                            return text;
+                        }
+                        reader = response.body.getReader();
+                        let bytes = 0;
+                        const decoder = new TextDecoder();
+                        let text = '';
+                        while (true) {
+                            const part = await reader.read();
+                            signal.throwIfAborted();
+                            if (part.done)
+                                return text + decoder.decode();
+                            bytes += part.value.byteLength;
+                            if (bytes > limit) {
+                                void reader.cancel().catch(() => { });
+                                throw new Error(t('request.tooLarge'));
+                            }
+                            text += decoder.decode(part.value, { stream: true });
+                        }
+                    };
+                    // One cancellation race for the entire body, including large catalogs.
+                    signal.throwIfAborted();
+                    let text;
+                    try {
+                        text = await wait(readBody());
+                    }
+                    finally {
+                        reader?.releaseLock();
+                        reader = undefined;
+                    }
+                    signal.throwIfAborted();
+                    let payload;
+                    try {
+                        payload = JSON.parse(text);
+                    }
+                    catch (error) {
+                        if (!(error instanceof SyntaxError))
+                            throw error;
+                        const status = response.status;
+                        if (hostRoute && (status === 401 || status === 403)) {
+                            throw Object.assign(new Error(t(status === 401 ? 'request.hostUnauthorized' : 'request.hostForbidden')), { status });
+                        }
+                        const html = response.headers?.get?.('content-type')?.split(';')[0].trim().toLowerCase() === 'text/html'
+                            || /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text);
+                        const unavailable = hostRoute && (response.ok && html || [404, 502, 503, 504].includes(status));
+                        if (readOnly && unavailable && attempt < retryDelays.length) {
+                            await wait(new Promise(resolve => { retryTimer = setTimeout(resolve, retryDelays[attempt]); }));
+                            continue;
+                        }
+                        const message = unavailable ? t('request.hostUnavailable')
+                            : response.ok ? `${path}: ${t('request.invalidResponse')}` : `${path}: HTTP ${status}`;
+                        throw Object.assign(new Error(message), { status });
+                    }
+                    if (!response.ok) {
+                        const detail = path.startsWith('/officeace/auth/') ? { code: payload?.code } : {};
+                        const fallback = hostRoute && (response.status === 401 || response.status === 403)
+                            ? t(response.status === 401 ? 'request.hostUnauthorized' : 'request.hostForbidden') : `${path}: HTTP ${response.status}`;
+                        throw Object.assign(new Error(payload?.error ?? fallback), { status: response.status, ...detail });
+                    }
+                    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                        throw Object.assign(new Error(`${path}: ${t('request.invalidResponse')}`), { status: response.status });
+                    }
+                    if (view && !signal.aborted && payload?.ok === true && Array.isArray(payload.models)) {
+                        view.tag = response.headers?.get?.('etag') || undefined;
+                        view.value = payload;
+                    }
+                    return payload;
                 }
-                if (view && !signal.aborted && payload?.ok === true && Array.isArray(payload.models)) {
-                    view.tag = response.headers?.get?.('etag') || undefined;
-                    view.value = payload;
-                }
-                return payload;
-            }
-            catch (error) {
-                if (error instanceof SyntaxError)
-                    throw new Error(`${path}: ${t('request.invalidResponse')}`);
-                throw error;
             }
             finally {
                 clearTimeout(timer);
+                clearTimeout(retryTimer);
                 signal.removeEventListener('abort', onAbort);
                 reader?.releaseLock();
             }
@@ -3651,7 +3700,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const catalog = office ? models.models : models;
             const account = accountLabel || t('cap.current');
             const fallback = models.source === 'fallback';
-            const resolving = models.loading === true && (scope === null || fallback);
+            const nativeVerifying = office?.account?.kind === 'native' && models.loading === true;
+            const resolving = models.loading === true && (scope === null || fallback || nativeVerifying);
             const noCredentials = !resolving && models.scope === null && models.testSource === null;
             const unidentified = models.testSource === null || (models.testSource === 'file' && (!models.testAccountId || !accountLabel?.trim()));
             const [conflictedCatalog, setConflictedCatalog] = useState(null);
@@ -3791,7 +3841,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             useEffect(() => {
                 if (testRequest.current && runningConfiguration.current !== testConfiguration())
                     stopTests();
-                setBatch(current => current && !current.running && !current.stopped && current.configuration !== testConfiguration() ? null : current);
+                setBatch(current => current && !current.running && !current.stopped && current.configuration !== testConfiguration()
+                    && (!office || current.testPrincipal !== testPrincipal) ? null : current);
             }, [testConfiguration]);
             useEffect(() => {
                 if (!active) {
@@ -3827,7 +3878,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 // An interrupted request may still use credits.
                 office?.onTestStart();
                 setNotice(null);
-                setBatch(isBatch ? { running: true, stopped: false, completed: 0, total: snapshots.length, failures: [], configuration } : null);
+                setBatch(isBatch ? { running: true, stopped: false, completed: 0, total: snapshots.length, failures: [], configuration, testPrincipal } : null);
                 try {
                     for (const [index, { body, configurationKey }] of snapshots.entries()) {
                         if (!isCurrent())
@@ -3887,6 +3938,10 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             runningConfiguration.current = null;
                             setBusy(null);
                         }
+                    }
+                    office?.onTestEnd?.();
+                    if (office?.account?.kind === 'native' && !controller.signal.aborted && testView.current.active) {
+                        void office.onTestComplete();
                     }
                 }
             };
@@ -4050,9 +4105,11 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 ? visibleModels.filter(model => isEnabled(model.id)) : null, [visibleModels, isEnabled, normalizedQuery, imagesOnly, reasoningOnly]);
             const openPreview = options => setPreview({ ...options, dirty, account, configuration: testConfiguration() });
             const stalePreview = preview && (preview.account !== account || preview.configuration !== testConfiguration());
-            const canRetry = !batch?.running && !batch?.stopped && batch?.failures.length && batch.configuration === testConfiguration();
+            const retryTargets = batch?.failures.map(item => byId.get(item.model.id)).filter(Boolean) ?? [];
+            const canRetry = !batch?.running && !batch?.stopped && retryTargets.length && !testingBlocked
+                && (office ? batch.testPrincipal === testPrincipal : batch.configuration === testConfiguration());
             return h('div', { className: 'dcad-page dcad-model-page' }, h('div', { className: 'dcad-pool-card-head' }, h('div', null, h('h2', { className: 'dcad-title' }, t('models.title'), dirty ? h('span', { className: 'dcad-dirty' }, t('models.dirty')) : null)), h('div', { className: 'dcad-pool-actions-group' }, models.source !== 'gateway' ? h('span', { className: 'dcad-pool-tag' }, source) : null, h('button', { type: 'button', className: 'dcad-btn', disabled: testingBlocked || busy !== null || testableModels.length === 0,
-                'aria-haspopup': 'dialog', onClick: () => openPreview({ targets: testableModels, filtered }) }, t('cap.batch')), h('button', { type: 'button', className: 'dcad-btn', onClick: refresh, disabled: externalBusy || busy !== null }, busy === 'refresh' ? t('account.refreshing') : t('models.refresh')))), h('div', { className: 'dcad-catalog-meta' }, !setup ? h('span', null, resolving ? t('start.syncing') : noCredentials ? t('cap.unverified')
+                'aria-haspopup': 'dialog', onClick: () => openPreview({ targets: testableModels, filtered }) }, t('cap.batch')), h('button', { type: 'button', className: 'dcad-btn', onClick: refresh, disabled: externalBusy || busy !== null || nativeVerifying }, busy === 'refresh' ? t(office?.account?.kind === 'native' ? 'office.modelsLoading' : 'account.refreshing') : t('models.refresh')))), h('div', { className: 'dcad-catalog-meta' }, !setup ? h('span', null, resolving ? t(nativeVerifying ? 'office.modelsLoading' : 'start.syncing') : noCredentials ? t('cap.unverified')
                 : unidentified ? t('cap.accountUnknown') : `${t('cap.account')} · ${account}`) : null, h('span', null, t('models.selectedCount').replace('{enabled}', selectedCount).replace('{total}', available.length)), h('span', null, models.providerEnabled === false ? t('start.disabled') :
                 t(dirty ? 'models.afterSave' : 'models.chatCount').replace('{count}', String(disconnected ? 0 : chatCount))), h('span', null, `${t('models.refreshedAt')}：${formatTime(models?.refreshedAt)}`)), preview && active ? h(BatchTestPreview, {
                 preview, stale: stalePreview, onClose: () => setPreview(null),
@@ -4063,7 +4120,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     return runTests(targets, true);
                 },
             }) : null, batch ? h('div', { className: 'dcad-model-batch', 'aria-label': t('cap.batch'), 'aria-busy': batch.running }, h('span', { className: 'dcad-hint', role: 'status', 'aria-live': 'polite' }, `${batch.stopped ? t('cap.batchStopped') + ' · ' : ''}${t('cap.batchProgress').replace('{completed}', String(batch.completed)).replace('{total}', String(batch.total))}`), h('span', null, t('cap.counts').replace('{passed}', String(batch.completed - batch.failures.length)).replace('{failed}', String(batch.failures.length))), batch.running ? h('button', { type: 'button', className: 'dcad-btn', onClick: stopTests }, t('cap.stop')) : null, canRetry ? h('button', { type: 'button', className: 'dcad-btn', 'aria-haspopup': 'dialog', disabled: busy !== null,
-                onClick: () => openPreview({ targets: batch.failures.map(item => item.model), retry: true }) }, t('cap.retry')) : null, batch.failures.length ? h('details', { className: 'dcad-details' }, h('summary', null, t('cap.failures')), h('ul', { className: 'dcad-model-preview-list' }, ...batch.failures.map(({ model, error }) => h('li', { key: model.id }, h('b', null, model.name), error || t('cap.failed'))))) : null) : null, !office && (models.baselineAdopted || models.baselinePending) ? h('p', { className: 'dcad-hint' }, t(models.baselinePending ? 'models.baselinePending' : 'models.baseline')) : null, h(CatalogChanges, { changes: models.changes }), h(ModelToolbar, { hasRatio, disabled: !!setup, query, setQuery, filter, setFilter, sort, setSort, imagesOnly, setImagesOnly, reasoningOnly, setReasoningOnly }), h('details', { className: 'dcad-details' }, h('summary', null, t('models.about')), h('div', { className: 'dcad-details-body' }, h('p', { className: 'dcad-hint' }, t(readOnly ? 'office.hostSettings' : 'models.saveHint')), h('p', { className: 'dcad-hint' }, t('models.contextHint')), h('p', { className: 'dcad-hint' }, t('models.hint')), h('p', { className: 'dcad-hint' }, t('models.pickerHint').replace('{group}', office ? t('channel.officeace') : '码果驿站 Maguo Dock'), fallback ? ' ' + t('models.pickerFallback') : null))), models?.error ? h('p', { className: 'dcad-msg dcad-msg-warn' }, models.error) : null, h('div', { className: 'dcad-models' }, setup ? h('div', { className: 'dcad-empty', role: 'status' }, h('p', { className: 'dcad-hint' }, setup.message), h('button', { type: 'button', className: 'dcad-btn', onClick: setup.manage }, t('diag.account'))) : available.length === 0
+                onClick: () => openPreview({ targets: retryTargets, retry: true }) }, t('cap.retry')) : null, batch.failures.length ? h('details', { className: 'dcad-details' }, h('summary', null, t('cap.failures')), h('ul', { className: 'dcad-model-preview-list' }, ...batch.failures.map(({ model, error }) => h('li', { key: model.id }, h('b', null, model.name), error || t('cap.failed'))))) : null) : null, !office && (models.baselineAdopted || models.baselinePending) ? h('p', { className: 'dcad-hint' }, t(models.baselinePending ? 'models.baselinePending' : 'models.baseline')) : null, h(CatalogChanges, { changes: models.changes }), h(ModelToolbar, { hasRatio, disabled: !!setup, query, setQuery, filter, setFilter, sort, setSort, imagesOnly, setImagesOnly, reasoningOnly, setReasoningOnly }), h('details', { className: 'dcad-details' }, h('summary', null, t('models.about')), h('div', { className: 'dcad-details-body' }, h('p', { className: 'dcad-hint' }, t(readOnly ? 'office.hostSettings' : 'models.saveHint')), h('p', { className: 'dcad-hint' }, t('models.contextHint')), h('p', { className: 'dcad-hint' }, t(office?.account?.kind === 'native' ? 'office.modelsHint' : 'models.hint')), h('p', { className: 'dcad-hint' }, t('models.pickerHint').replace('{group}', office ? t('channel.officeace') : '码果驿站 Maguo Dock'), fallback ? ' ' + t('models.pickerFallback') : null))), models?.error ? h('p', { className: 'dcad-msg dcad-msg-warn' }, models.error) : null, h('div', { className: 'dcad-models' }, setup ? h('div', { className: 'dcad-empty', role: 'status' }, h('p', { className: 'dcad-hint' }, setup.message), h('button', { type: 'button', className: 'dcad-btn', onClick: setup.manage }, t('diag.account'))) : available.length === 0
                 ? h('p', { className: 'dcad-hint' }, t('models.empty'))
                 : visibleModels.length === 0
                     ? h('div', { className: 'dcad-empty', role: 'status' }, h('p', { className: 'dcad-hint' }, t('models.noMatches')), h('button', { type: 'button', className: 'dcad-btn', onClick: () => { setQuery(''); setFilter('all'); setImagesOnly(false); setReasoningOnly(false); } }, t('models.clearFilters')))
@@ -4158,7 +4215,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 disabled: editingBlocked || busy !== null || !start }, t('models.checkDraft'))) : null, h('span', { className: 'dcad-save-status', role: 'status', 'aria-live': 'polite' }, busy === 'save' ? t('account.saving') : setup ? t('models.providerUnavailable') : disconnected ? t('office.unavailable') : resolving ? t('start.syncing') : models.selectionNeedsAccount ? t('models.needsAccount')
                 : incomplete ? t('models.incomplete')
                     : selectionBlocksSave ? t(selectedIds.length ? 'models.noCompatible' : 'models.needOne')
-                        : dirty ? t('models.changedCount').replace('{count}', String(changedIds.size)) : t('models.clean')), h(FeatureNotice, { notice })), h('div', { className: 'dcad-model-actions-buttons' }, h('button', {
+                        : dirty ? t('models.changedCount').replace('{count}', String(changedIds.size)) : t('models.clean')), h(FeatureNotice, { notice: office?.initialNotice ?? notice })), h('div', { className: 'dcad-model-actions-buttons' }, h('button', {
                 type: 'button',
                 className: 'dcad-btn',
                 disabled: !dirty || editingBlocked || busy !== null,
@@ -4734,6 +4791,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
         function validOfficeStatus(value) {
             if (!validOfficeAccounts(value) || !Array.isArray(value.models) || (!value.activeId && value.models.length))
                 return false;
+            if (value.modelsLoading !== undefined && typeof value.modelsLoading !== 'boolean')
+                return false;
             const models = new Set();
             for (const model of value.models) {
                 if (typeof model?.id !== 'string' || !model.id || models.has(model.id) || typeof model.name !== 'string'
@@ -4781,6 +4840,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 source: 'gateway', scope: account.id, testSource: account.kind, testAccountId: account.id,
                 changes: status.changes,
                 refreshedAt: account.refreshedAt ?? account.updatedAt, models: status.models, selectionIsDefault: status.selectionIsDefault,
+                loading: account.kind === 'native' && status.modelsLoading === true,
                 enabledIds: status.enabledIds ?? status.models.filter(row => row.enabled && row.compatible).map(row => row.id),
             };
         }
@@ -5063,20 +5123,27 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                 recentTitle: failure?.action && failure.action !== 'models.request' ? 'office.error' : 'diag.recent',
                 advice: diagnosticAdvice(failure, failure?.action), manageModels: !hostMissing && modelIssue }));
         }
-        function OfficeAceSettings({ hasProviderSection, tab, setTab, draftStore, close }) {
+        function OfficeAceSettings({ hasProviderSection, subscribeModels, tab, setTab, draftStore, close }) {
             const { tabButtons, navigate, reviewActivity, selectedHistory, setSelectedHistory } = useSettingsNavigation(tab, setTab);
             const [status, setStatus] = useState(null);
             const [statusError, setStatusError] = useState(false);
             const [switchPending, setSwitchPending] = useState(false);
             const [editing, setEditing] = useState(null);
             const [busy, setBusy] = useState('');
+            const [modelTesting, setModelTesting] = useState(false);
+            const [catalogUpdate, setCatalogUpdate] = useState(0);
             const [notice, setNotice] = useState(null);
             const [reading, setReading] = useState(null);
             const request = useRef(null);
             const balanceRequest = useRef(null);
+            const modelStatusRequest = useRef(null);
+            const catalogStatusRequest = useRef(null);
+            const catalogUpdateDue = useRef(false);
             const balanceDue = useRef(false);
             const statusGeneration = useRef(0);
             const active = status?.accounts.find(account => account.id === status.activeId);
+            const activeIdRef = useRef(null);
+            activeIdRef.current = active?.id ?? null;
             const nativeId = active?.kind === 'native' ? active.id : null;
             const balanceVisible = tab === 'account' || tab === 'diagnostics';
             const balanceTarget = useRef(null);
@@ -5172,6 +5239,12 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     return;
                 if (path === '/claim' && !window.confirm(t('office.claimCurrent').replace('{name}', () => accountLabel)))
                     return;
+                if (modelStatusRequest.current) {
+                    catalogUpdateDue.current = true;
+                    setCatalogUpdate(current => current + 1);
+                }
+                modelStatusRequest.current?.abort();
+                catalogStatusRequest.current?.abort();
                 if (credits)
                     stopBalance();
                 statusGeneration.current++;
@@ -5287,6 +5360,95 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     }
                 }
             }, [hasProviderSection, refreshBalance, saveBalance, saveCheckin, stopBalance]);
+            const refreshTestedModels = useCallback(async (account, acceptChanges = false) => {
+                if (request.current)
+                    return;
+                const accountId = account?.id ?? null;
+                catalogUpdateDue.current = false;
+                modelStatusRequest.current?.abort();
+                const controller = new AbortController();
+                modelStatusRequest.current = controller;
+                const generation = statusGeneration.current;
+                try {
+                    const response = await getRoute('/officeace/status', { signal: controller.signal });
+                    if (controller.signal.aborted || request.current || generation !== statusGeneration.current || !validOfficeStatus(response)
+                        || !acceptChanges && (response.activeId !== accountId
+                            || response.accounts.find(row => row.id === accountId)?.updatedAt !== account?.updatedAt))
+                        return;
+                    setStatus(previous => (previous?.activeId ?? null) === accountId && previous?.accounts.find(row => row.id === accountId)?.updatedAt === account?.updatedAt
+                        ? { ...response, refreshIntervalMs: response.refreshIntervalMs ?? previous?.refreshIntervalMs } : previous);
+                    if (response.activeId !== accountId) {
+                        setReading(previous => previous?.id === response.activeId ? previous : null);
+                        setNotice(null);
+                    }
+                }
+                catch { /* Keep the current draft and test results until a later status read. */ }
+                finally {
+                    if (modelStatusRequest.current === controller)
+                        modelStatusRequest.current = null;
+                }
+            }, []);
+            useEffect(() => subscribeModels?.(OFFICEACE_PROVIDER_ID, () => {
+                catalogUpdateDue.current = true;
+                setCatalogUpdate(current => current + 1);
+            }), [subscribeModels]);
+            useEffect(() => {
+                if (!catalogUpdateDue.current || busy || modelTesting || request.current)
+                    return;
+                void refreshTestedModels(active, true);
+            }, [catalogUpdate, busy, modelTesting, active?.id, active?.kind, active?.updatedAt, refreshTestedModels]);
+            useEffect(() => {
+                if (active?.kind !== 'native' || status?.modelsLoading !== true || busy)
+                    return;
+                const controller = new AbortController();
+                catalogStatusRequest.current = controller;
+                const generation = statusGeneration.current;
+                const accountId = active.id;
+                let timer;
+                const deadline = setTimeout(() => {
+                    if (controller.signal.aborted)
+                        return;
+                    controller.abort();
+                    if (request.current || generation !== statusGeneration.current || activeIdRef.current !== accountId)
+                        return;
+                    setStatus(previous => previous?.activeId === accountId ? { ...previous, modelsLoading: false } : previous);
+                    setNotice({ path: '/status', catalog: true, error: true, text: t('request.timeout') });
+                }, 45_000);
+                const poll = async () => {
+                    if (controller.signal.aborted || request.current || generation !== statusGeneration.current)
+                        return;
+                    try {
+                        const response = await getRoute('/officeace/status', { signal: controller.signal });
+                        if (controller.signal.aborted || request.current || generation !== statusGeneration.current
+                            || !validOfficeStatus(response))
+                            return;
+                        // Another window can switch accounts while this catalog is being
+                        // verified. Reconcile its valid snapshot instead of waiting until
+                        // the old account's verification deadline expires.
+                        setStatus(previous => previous?.activeId === accountId
+                            ? { ...response, refreshIntervalMs: response.refreshIntervalMs ?? previous.refreshIntervalMs } : previous);
+                        if (response.activeId !== accountId) {
+                            setReading(previous => previous?.id === response.activeId ? previous : null);
+                            setNotice(null);
+                        }
+                        if (response.modelsLoading !== true)
+                            return;
+                    }
+                    catch {
+                        if (controller.signal.aborted)
+                            return;
+                    }
+                    timer = setTimeout(poll, 1000);
+                };
+                timer = setTimeout(poll, 1000);
+                return () => {
+                    clearTimeout(timer);
+                    clearTimeout(deadline);
+                    controller.abort();
+                    if (catalogStatusRequest.current === controller)
+                        catalogStatusRequest.current = null;
+                };
+            }, [active?.id, active?.kind, status?.modelsLoading, busy]);
             useEffect(() => {
                 void run('/status');
                 const switched = () => {
@@ -5299,6 +5461,8 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     officeSwitchListeners.delete(switched);
                     request.current?.abort();
                     request.current = null;
+                    modelStatusRequest.current?.abort();
+                    catalogStatusRequest.current?.abort();
                 };
             }, [run, stopBalance]);
             // A switch can land during a save, login or an older status read.
@@ -5474,9 +5638,19 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         message: t(formOpen ? 'office.finishEdit' : 'office.noAccount'), manage: () => navigate('account'),
                     },
                     onTestStart: () => {
+                        // A pushed read begun before this batch must not change its reviewed
+                        // targets. Keep its pending update until the test finishes.
+                        if (modelStatusRequest.current)
+                            catalogUpdateDue.current = true;
+                        modelStatusRequest.current?.abort();
+                        setModelTesting(true);
                         setReading(previous => previous && { ...previous, creditStale: !!previous.credit });
                         setNotice(previous => previous?.path === '/credits' || previous?.path === '/host/credits' || previous?.path === '/models/test' ? null : previous);
                     },
+                    onTestEnd: () => setModelTesting(false),
+                    // A deferred push can include a newer revision from another window.
+                    // Let this final read consume that update before clearing its flag.
+                    onTestComplete: () => refreshTestedModels(modelAccount, catalogUpdateDue.current),
                 },
             });
             const refresh = () => refreshStatus();
@@ -5794,6 +5968,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             setModels(null);
                             return;
                         }
+                        let loading = value.loading === true;
                         if (office) {
                             if (!validOfficeStatus(value)) {
                                 setModels(null);
@@ -5801,12 +5976,14 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                             }
                             const account = value.accounts?.find(row => row.id === value.activeId);
                             const unavailable = !account || account.kind === 'host' && !value.hostAvailable;
-                            setModels({ ...officeCatalog(value, account), unavailable });
+                            const catalog = officeCatalog(value, account);
+                            loading = catalog.loading === true;
+                            setModels({ ...catalog, unavailable });
                         }
                         else
                             setModels(value);
                         // Finishing a sync with an identical roster emits no change event.
-                        if (value.loading)
+                        if (loading)
                             retry = setTimeout(load, 1200);
                     }
                     catch {
@@ -5841,7 +6018,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             };
             return h('div', { className: 'dcad-catalog-meta' }, h('span', { role: 'status' }, summary()), h('button', { type: 'button', className: 'dcad-btn-xs', onClick: onManage }, t('diag.models')));
         }
-        function SettingsPage({ close, hasProviderSection, updateNotice }) {
+        function SettingsPage({ close, hasProviderSection, subscribeModels, updateNotice }) {
             const requested = settingsTarget && Date.now() < settingsTarget.until ? settingsTarget : null;
             const [office, setOffice] = useState(requested?.provider === OFFICEACE_PROVIDER_ID);
             // A channel switch keeps the current view. Only drafts and account data
@@ -5860,7 +6037,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             const officeDraftStore = useRef(new Map());
             return h('div', { className: 'dcad-page dcad-settings' }, h('header', { className: 'dcad-brand' }, h('div', { className: 'dcad-brand-main' }, h('img', { className: 'dcad-brand-icon', src: NAV_ICON, alt: '' }), h('div', { className: 'dcad-brand-copy' }, h('h1', { className: 'dcad-brand-title' }, t('brand.title')), h('p', { className: 'dcad-brand-subtitle' }, t('brand.subtitle')))), h('div', { className: 'dcad-brand-actions' }, updateNotice, h(ProjectStarLink))), h('div', { role: 'group', className: 'dcad-filter-group dcad-channels', 'aria-label': t('channel.label') }, h('button', { type: 'button', className: 'dcad-filter dcad-channel', 'aria-pressed': !office, onClick: () => setOffice(false) }, t('channel.codearts')), h('button', { type: 'button', className: 'dcad-filter dcad-channel', 'aria-pressed': office, onClick: () => setOffice(true) }, t('channel.officeace'))),
             // Mount one channel at a time. Its request and polling effects end on switch.
-            office ? h(OfficeAceSettings, { close, hasProviderSection, tab, setTab, draftStore: officeDraftStore }) : h(CodeArtsSettings, { close, tab, setTab, draftStore }));
+            office ? h(OfficeAceSettings, { close, hasProviderSection, subscribeModels, tab, setTab, draftStore: officeDraftStore }) : h(CodeArtsSettings, { close, tab, setTab, draftStore }));
         }
         // ── the composer chip ──────────────────────────────────────────────────
         /**
@@ -6555,6 +6732,19 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                     return false;
                 }
             };
+            const softGet = (name) => (typeof ctx.get === 'function' ? ctx.get(name) : undefined);
+            const subscribeModels = (target, reload) => {
+                try {
+                    return softGet('remote')?.$on?.('llm/models-updated', (provider) => {
+                        if (provider === target)
+                            reload();
+                    });
+                }
+                catch {
+                    // The initial read and navigation also work without pushed updates.
+                    return undefined;
+                }
+            };
             // Observe only the Plugins panel's existing checks. Never initiate registry
             // lookups from settings. Older hosts may not expose this optional store.
             function pluginManagerStore() {
@@ -6619,7 +6809,7 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
                         id: 'dsh-codearts-dock',
                         order: 36,
                         label: () => t('nav.label'),
-                    }, props => h(SettingsPage, { ...props, hasProviderSection, updateNotice: h(UpdateNotice, { close: props.close }) })),
+                    }, props => h(SettingsPage, { ...props, hasProviderSection, subscribeModels, updateNotice: h(UpdateNotice, { close: props.close }) })),
                 ];
                 try {
                     const iconInject = ctx.slots.inject('settings.section.icon', () => {
@@ -6654,7 +6844,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             // `settings.section` entry's store, create its handle, and ask it to open
             // the section by id. Everything here is soft-probed and wrapped, because it
             // is another bundle's service on a composed profile.
-            const softGet = (name) => (typeof ctx.get === 'function' ? ctx.get(name) : undefined);
             /**
              * The shipped slot whose STORE SEAT is the settings shell's state handle.
              *
@@ -6825,18 +7014,6 @@ button.dcad-brand-update:is(:hover,:focus-visible){text-decoration:underline}
             // This keyed slot is owned by the native Models section. Its dispatch
             // key is the settings namespace, not the provider route. Older shells
             // can omit the declaration without affecting Dock's own section.
-            const subscribeModels = (target, reload) => {
-                try {
-                    return softGet('remote')?.$on?.('llm/models-updated', (provider) => {
-                        if (provider === target)
-                            reload();
-                    });
-                }
-                catch {
-                    // The initial read and navigation also work without pushed updates.
-                    return undefined;
-                }
-            };
             const manageModels = (provider) => {
                 requestSettings(provider, 'models');
                 openSettings();

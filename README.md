@@ -46,6 +46,8 @@
 
 果办与码道分别授权，积分以各自服务为准。此接入为非官方测试功能，上游接口变更可能影响使用。已有的 Harness `officeace` 连接和自备网关仍可使用。**华为云临时凭证、续期材料和自备网关密钥在本机明文保存。** 详见[果办接入步骤](docs/USAGE.md#接入果办-officeace)和[安全说明](SECURITY.md#果办-officeace)。
 
+果办目录中的 `active` 不代表实时可调用。内置账号首次授权、重新授权和重读目录时，会先逐个测试兼容模型，只有本轮测试成功的模型才进入列表，失败项会剔除。**目录验证会发送简短真实请求，可能消耗积分或产生费用**。已验证的目录按账号缓存在本机，普通状态查询不会重复测试。
+
 <p align="center">
   <img src="docs/assets/market-overview.png" width="960" alt="Maguo Dock · 码果驿站功能概览：在 DeepSeek Harness 中管理码道与果办 OfficeAce 的账号、积分与模型" />
 </p>

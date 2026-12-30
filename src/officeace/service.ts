@@ -12,11 +12,13 @@ import { diffModels, type CatalogChanges } from '../models.js'
 import { InputError, StateConflictError } from '../preferences.js'
 import { OfficeAceAdapter, hasHost, loadHostCatalog, testOfficeModel } from './adapter.js'
 import { OfficeAuthorization, OfficeLoginError } from './auth.js'
+import { availabilityFailure, checkNativeModels, modelRejection, ModelValidationError } from './availability.js'
+import { disabledVersion } from './contract.js'
 import { claimOfficeCredits, readOfficeCredits } from './credits.js'
 import { MODEL_DISABLED_CODE, MODEL_DISABLED_MESSAGE, OfficeAceClient, normalizeOfficeAceBaseUrl, validateOfficeAceApiKey } from './transport.js'
 import {
-  OFFICEACE, HOST_PROVIDER, OfficeAceStore, accountLabel, compatible, effectiveModel, modelOverride, modelsFrom, nativeModelsFrom, validateOverrides, visibleModels,
-  type Account, type Model, type State,
+  OFFICEACE, HOST_PROVIDER, OfficeAceStore, accountLabel, compatible, effectiveModel, modelAvailable, modelOverride, modelsFrom, nativeModelsFrom, readAvailability, sameNativeRevision, validateOverrides, visibleModels,
+  type Account, type Model, type ModelAvailability, type NativeAccount, type State,
 } from './store.js'
 
 const OFFICE_ACTIONS = {
@@ -144,10 +146,14 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
   // Selection edits keep the same declaration array. Reconfiguration, removal
   // and reauthorization replace it, so stale diffs cannot follow a reused ID.
   const changesByCatalog = new WeakMap<Account['models'], CatalogChanges & { at: number }>()
+  const attemptedLegacy = new WeakSet<Account['models']>()
+  const validatingLegacy = new WeakSet<Account['models']>()
   let lastRequest: { source: Account['kind']; accountId: string; at: number } | undefined
   let registrationError: string | undefined
-  const adapter = new OfficeAceAdapter(ctx.llm, store, owner, () => ctx.get('attachments'), (account, error, phase) => {
-    if (owner.aborted || store.active !== account) return
+  const adapter = new OfficeAceAdapter(ctx.llm, store, owner, () => ctx.get('attachments'), (account, error, phase, modelId) => {
+    const current = store.active
+    const sameNative = account.kind === 'native' && currentNativeAccount(account) === current
+    if (owner.aborted || !current || current !== account && !sameNative) return
     if (!phase) {
       errors.delete(account.id)
       return
@@ -159,6 +165,13 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       : reason === 'model_disabled' ? MODEL_DISABLED_MESSAGE
       : account.kind === 'native' ? '果办请求失败，请刷新模型目录或重新登录，并检查订阅与积分'
       : '网关请求失败，请检查连接、模型权限与额度')
+    if (current.kind === 'native' && modelId && error && typeof error === 'object' && 'providerCode' in error) {
+      const rejected = modelRejection(error.providerCode)
+      if (rejected && current.models.some(model => model.id === modelId)) {
+        try { saveAvailability(store.state, current, { [modelId]: rejected }, owner) }
+        catch { /* Keep the original request failure if local state changed or cannot be saved. */ }
+      }
+    }
   }, auth, error => {
     void recordActivity({ activity }, 'account.autoswitch', 'success', { reason: failureReason(error) })
   }, accountId => {
@@ -220,6 +233,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
         try { register() } catch { /* Report registrationError in the status. */ }
       } else unregister()
       notify()
+      validateLegacyCatalog()
     }
     return view === 'accounts' ? accountStatus() : status()
   }
@@ -232,7 +246,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       accounts: accounts.map(a => ({
         id: a.id, kind: a.kind, label: a.label, updatedAt: a.updatedAt, refreshedAt: a.refreshedAt ?? a.updatedAt,
         ...(a.kind === 'native' && a.claimedAt ? { claimedAt: a.claimedAt } : {}),
-        baseUrl: a.kind === 'gateway' ? a.baseUrl : '', modelCount: a.models.length,
+        baseUrl: a.kind === 'gateway' ? a.baseUrl : '', modelCount: a.models.filter(model => modelAvailable(a, model.id)).length,
       })),
     }
   }
@@ -240,12 +254,13 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
   function status() {
     const active = store.active
     const selected = active?.enabledIds && new Set(active.enabledIds)
-    const models = active ? active.models.map(upstream => {
+    const models = active ? active.models.filter(model => modelAvailable(active, model.id)).map(upstream => {
       const overrides = modelOverride(active, upstream)
       const model = active.kind === 'host' ? upstream : effectiveModel(upstream, overrides)
       return {
         ...model, defaultStrength: model.defaultStrength ?? null, maxOutput: model.maxOutput ?? null,
-        enabled: compatible(model) && (!selected || selected.has(model.id)), compatible: compatible(model),
+        enabled: compatible(model) && modelAvailable(active, model.id) && (!selected || selected.has(model.id)), compatible: compatible(model),
+        ...(active.kind === 'native' && active.availability?.[model.id] ? { availability: active.availability[model.id] } : {}),
         overrides, defaults: { context: upstream.context }, minContextWindow: MIN_CONTEXT_WINDOW,
         declaredImages: upstream.supportsImages, declaredAllowOff: upstream.allowOff,
         declaredStrengths: upstream.strengths, declaredDefaultStrength: upstream.defaultStrength ?? null,
@@ -255,6 +270,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
     return {
       ...accountStatus(),
       models, enabledIds, selectionIsDefault: active?.enabledIds === null, enabled: enabledIds.length, total: models.length,
+      modelsLoading: active !== undefined && validatingLegacy.has(active.models),
       changes: active ? changesByCatalog.get(active.models) ?? null : null,
       lastError: registrationError ?? (active && errors.get(active.id)),
     }
@@ -270,6 +286,59 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       throw error
     }
     if (!store.active) unregister()
+  }
+
+  function saveAvailability(snapshot: State, account: NativeAccount, entries: Record<string, ModelAvailability>, signal: AbortSignal) {
+    if (!store.state.accounts.includes(account)) throw new StateConflictError('果办账号或模型已变化，请重新检查')
+    // A definite single-model failure removes that row. Keep the selection
+    // revision stable so the remaining items in an existing batch can continue.
+    const evidence = { ...account.availability, ...entries }
+    const models = account.models.filter(model => evidence[model.id]?.status === 'available')
+    const availability = readAvailability(evidence, models)
+    commit(snapshot, updated(snapshot, { ...account, models, availability }), signal)
+    notify()
+  }
+
+  // Availability-only updates may merge across concurrent requests. Catalog,
+  // selection and authorization changes invalidate their earlier evidence.
+  function currentNativeAccount(account: NativeAccount) {
+    const current = store.active
+    return sameNativeRevision(current, account) ? current : undefined
+  }
+
+  async function validateNativeCatalog(rows: Record<string, unknown>[], client: OfficeAceClient, signal: AbortSignal,
+    current: () => void, previous?: NativeAccount) {
+    const candidates = nativeModelsFrom(rows, true).filter(compatible)
+    try {
+      const results = await checkNativeModels(candidates, client, signal, current)
+      current()
+      const models = candidates.filter(model => results[model.id]?.status === 'available')
+      return { models, availability: readAvailability(results, models) }
+    } catch (error) {
+      current()
+      if (previous && error instanceof ModelValidationError) {
+        // Keep last-known-good entries for inconclusive requests, but never
+        // restore a model the same round explicitly rejected or withdrew.
+        const disabled = new Set(rows.filter(disabledVersion).map(row => row.id))
+        const candidateIds = new Set(candidates.map(model => model.id))
+        const entries: Record<string, ModelAvailability> = Object.create(null)
+        for (const model of previous.models) {
+          const result = error.results[model.id]
+          if (disabled.has(model.id)) entries[model.id] = {
+            status: 'unavailable', reason: 'model_disabled', checkedAt: Date.now(),
+          }
+          else if (result?.status === 'unavailable') entries[model.id] = result
+          else if (!candidateIds.has(model.id)) entries[model.id] = {
+            status: 'unavailable', reason: 'not_found', checkedAt: Date.now(),
+          }
+        }
+        if (Object.keys(entries).length) {
+          saveAvailability(store.state, previous, entries, signal)
+          errors.set(previous.id, error.message)
+        }
+      }
+      throw error
+    }
   }
 
   async function change(path: Mutation, body: Record<string, any>, signal: AbortSignal) {
@@ -292,24 +361,29 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       case '/officeace/auth/cancel':
         return auth.cancel(body.sessionId)
       case '/officeace/auth/poll':
-        return auth.poll(body.sessionId, signal, ({ previous, originalId, grant, label, rows }) => {
+        return auth.poll(body.sessionId, signal, async ({ previous, originalId, grant, label, rows, client, signal: live }) => {
           // Preserve unrelated settings saved during login, but never recreate
           // a removed account even when the login began without an explicit ID.
-          const latest = store.state
-          const existing = latest.accounts.find(a => a.kind === 'native' && a.grant.subject === grant.subject)
-          if (existing?.id !== originalId || (previous && previous !== existing)) {
-            throw new StateConflictError('原果办账号已变化，请重新登录')
+          const existing = store.state.accounts.find(a => a.kind === 'native' && a.grant.subject === grant.subject)
+          const current = () => {
+            live.throwIfAborted()
+            const saved = store.state.accounts.find(a => a.kind === 'native' && a.grant.subject === grant.subject)
+            if (!store.isCurrent() || saved !== existing || saved?.id !== originalId || (previous && previous !== saved)) {
+              throw new StateConflictError('原果办账号已变化，请重新登录')
+            }
           }
+          current()
           const id = existing?.id ?? randomUUID()
-          const models = nativeModelsFrom(rows)
-          if (!models.some(compatible)) throw new InputError('当前果办账号没有兼容的模型，请检查订阅')
+          const { models, availability } = await validateNativeCatalog(rows, client, live, current,
+            existing?.kind === 'native' ? existing : undefined)
+          const latest = store.state
           const patch = updated(latest, {
-            kind: 'native', id, grant, models, label: existing?.label ?? label,
+            kind: 'native', id, grant, models, availability, label: existing?.label ?? label,
             claimedAt: existing?.kind === 'native' ? existing.claimedAt : undefined,
             updatedAt: Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1), enabledIds: selectionAfterReload(existing, models),
             overrides: existing?.overrides,
           })
-          commit(latest, { ...patch, activeId: previous ? latest.activeId : id }, signal)
+          commit(latest, { ...patch, activeId: previous ? latest.activeId : id }, live)
           if (lastRequest?.accountId === id) lastRequest = undefined
           errors.delete(id)
           notify()
@@ -338,7 +412,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
           const receipt = 'already' in result && !result.already && !signal.aborted
             ? await store.recordClaim(account, submittedAt, signal) : undefined
           const claimedAt = receipt?.claimedAt ?? account.claimedAt
-          if (store.active !== account || receipt?.conflict) {
+          if (!sameNativeRevision(store.active, account) || receipt?.conflict) {
             // The reward was confirmed upstream, even if its original account
             // has since been removed. History only records the outcome.
             if ('already' in result) throw new ClaimedConflict(result.claimed, result.already)
@@ -413,8 +487,20 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
           throw new StateConflictError('请刷新当前果办账号后再测试连接')
         }
         const started = Date.now()
-        const models = account.kind === 'host' ? await loadHostCatalog(ctx.llm, hostSignal, account.models)
-          : account.kind === 'native' ? nativeModelsFrom(await (await auth.access(account, signal, true)).catalog(signal), path === '/officeace/refresh')
+        let models: Model[]
+        let availability: Record<string, ModelAvailability> | undefined
+        if (account.kind === 'native') {
+          const access = await auth.access(account, signal, true)
+          const rows = await access.catalog(signal)
+          if (path === '/officeace/refresh') {
+            const current = () => {
+              if (store.active !== account || store.revision !== snapshot.revision || !store.isCurrent()) {
+                throw new StateConflictError('果办账号或目录已变化，请重读模型目录')
+              }
+            }
+            ;({ models, availability } = await validateNativeCatalog(rows, access.client, signal, current, account))
+          } else models = nativeModelsFrom(rows)
+        } else models = account.kind === 'host' ? await loadHostCatalog(ctx.llm, hostSignal, account.models)
           : modelsFrom(await new OfficeAceClient(account).listModels(signal), account.apiKey)
         if (account.kind === 'host') hostSignal.throwIfAborted()
         if (path === '/officeace/test') {
@@ -432,14 +518,16 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
         const latest = changes.hasChanges ? { ...changes, at: updatedAt } : changesByCatalog.get(account.models)
         if (latest) changesByCatalog.set(models, latest)
         const enabledIds = selectionAfterReload(account, models)
-        patch = updated(snapshot, { ...account, models, enabledIds, updatedAt, refreshedAt: updatedAt })
+        patch = updated(snapshot, { ...account, models, enabledIds, updatedAt, refreshedAt: updatedAt,
+          ...(account.kind === 'native' ? { availability } : {}),
+        })
         break
       }
       case '/officeace/models/select': {
         const account = activeFor(snapshot, body)
-        const ids = new Set(account.models.filter(compatible).map(m => m.id))
+        const ids = new Set(account.models.filter(model => compatible(model) && modelAvailable(account, model.id)).map(m => m.id))
         if (body.enabledIds !== null && (!Array.isArray(body.enabledIds) || !body.enabledIds.every((id: string) => ids.has(id)))) {
-          throw new InputError('只能启用当前目录中兼容的果办模型')
+          throw new InputError('只能启用当前目录中兼容且未确认不可用的果办模型')
         }
         const enabledIds = body.enabledIds === null ? null : [...new Set<string>(body.enabledIds)]
         const overrides = body.overrides === undefined ? account.overrides : validateOverrides(account, body.overrides)
@@ -462,9 +550,31 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
           preview = validateOverrides(account, { [model.id]: body.overrides })[model.id] ?? null
         }
         const started = Date.now()
-        await testOfficeModel(ctx.llm, account, effectiveModel(model, preview), account.kind === 'host' ? hostSignal : signal, auth, store)
+        try {
+          await testOfficeModel(ctx.llm, account, effectiveModel(model, preview), account.kind === 'host' ? hostSignal : signal, auth, store)
+        } catch (error) {
+          if (account.kind === 'native' && !signal.aborted) {
+            const result = availabilityFailure(error)
+            // Parameter errors, network failures and cancellation are not
+            // grounds to erase an earlier model availability decision.
+            if (result.status === 'unavailable') {
+              const current = currentNativeAccount(account)
+              if (current?.models.some(row => row.id === model.id)) {
+                saveAvailability(store.state, current, { [model.id]: result }, signal)
+                if (error instanceof GatewayError) errors.set(account.id, error.message)
+              }
+            }
+          }
+          throw error
+        }
         if (account.kind === 'host') hostSignal.throwIfAborted()
-        if (store.active !== account) throw new StateConflictError('果办账号或模型已变化，请重新测试')
+        if (account.kind === 'native') {
+          const current = currentNativeAccount(account)
+          if (!current?.models.some(row => row.id === model.id)) throw new StateConflictError('果办账号或模型已变化，请重新测试')
+          saveAvailability(store.state, current, {
+            [model.id]: { status: 'available', checkedAt: Date.now() },
+          }, signal)
+        } else if (store.active !== account) throw new StateConflictError('果办账号或模型已变化，请重新测试')
         errors.delete(account.id)
         return { ...status(), elapsedMs: Date.now() - started }
       }
@@ -475,6 +585,7 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
     }
     if (body.id && ['/officeace/accounts/save', '/officeace/accounts/remove', '/officeace/refresh'].includes(path)) errors.delete(body.id)
     if (path !== '/officeace/preferences' && path !== '/officeace/accounts/rename') notify()
+    if (path === '/officeace/accounts/activate' || path === '/officeace/accounts/remove') validateLegacyCatalog()
     return status()
   }
 
@@ -524,5 +635,39 @@ export function installOfficeAce(ctx: Context, settingsNs: string, owner: AbortS
       throw failure
     }
   }
+  function validateLegacyCatalog() {
+    const account = store.active
+    if (owner.aborted || account?.kind !== 'native' || attemptedLegacy.has(account.models)
+      || !account.models.some(model => !modelAvailable(account, model.id))) return
+    const snapshot = store.state
+    attemptedLegacy.add(account.models)
+    validatingLegacy.add(account.models)
+    // Older caches lacked request evidence. Validate each declaration once on
+    // adoption, rather than making status polls repeatedly send model requests.
+    queueMicrotask(async () => {
+      let interrupted = false
+      try {
+        if (owner.aborted) return
+        if (store.active !== account) { interrupted = true; return }
+        await mutate('/officeace/refresh', { id: account.id, updatedAt: account.updatedAt }, owner)
+      } catch (error) {
+        interrupted = error instanceof StateConflictError
+        if (!owner.aborted && store.active === account) {
+          errors.set(account.id, '果办模型验证未完成，请稍后重读模型目录或重新授权')
+        }
+      } finally {
+        validatingLegacy.delete(account.models)
+        if (interrupted) attemptedLegacy.delete(account.models)
+        if (!owner.aborted) {
+          // Configuration edits can interrupt a valid probe. Retry only after
+          // local state made progress; external changes wait for status reload,
+          // and write-lock conflicts must not repeatedly send paid requests.
+          if (interrupted && store.isCurrent() && store.state !== snapshot) validateLegacyCatalog()
+          notify()
+        }
+      }
+    })
+  }
+  validateLegacyCatalog()
   return { status: readStatus, mutate, discover }
 }

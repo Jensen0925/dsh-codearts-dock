@@ -824,11 +824,13 @@ const modelAuthorization = Buffer.from('private-fixture-app:private-fixture-secr
 
 function nativeCloud() {
   const urls: string[] = []
+  const chats: any[] = []
   let state = ''
   let challenge = ''
   const cloud = {
-    urls, account: 'private-fixture-account-000001', subscribed: true, base: officeOrigin,
+    urls, chats, account: 'private-fixture-account-000001', subscribed: true, base: officeOrigin,
     models: [roster[0]] as unknown[],
+    chat: (_body: any, _init: RequestInit): Response | Promise<Response> => reply(),
     code: (): Response | Promise<Response> => Response.json({ state, code: 'private-fixture-code' }),
     async start(app: ReturnType<typeof mount>, id?: string) {
       const result = await app.request('/auth/start', { id })
@@ -888,11 +890,13 @@ function nativeCloud() {
         assert.equal(auth, 'Basic ' + modelAuthorization)
         assert.equal(headers.get('x-security-token'), null)
         return Response.json({ models: [...cloud.models, ...['private-fixture-secret', modelAuthorization].map(id => ({ id }))] })
-      case officeOrigin + '/v2/chat/completions':
+      case officeOrigin + '/v2/chat/completions': {
         assert.equal(auth, 'Basic ' + modelAuthorization)
         assert.equal(headers.get('x-security-token'), null)
-        assert.equal(JSON.parse(String(init.body)).model, model)
-        return reply()
+        const body = JSON.parse(String(init.body))
+        chats.push(body)
+        return cloud.chat(body, init)
+      }
       case officeOrigin + '/v1/subscription':
         assert.match(auth!, /^V11-HMAC-SHA256 /)
         return Response.json({ bonus_skus: [{ points: '90', current_value: '5' }] })
@@ -1035,6 +1039,216 @@ test.each([
   assert.equal(fetch.mock.calls.length, 0)
 })
 
+test('explicit native reasoning restrictions survive restart and only absent declarations regain compatibility on refresh', async () => {
+  const cloud = nativeCloud()
+  const disabled = 'deepseek-v4.1-flash-1017'
+  const empty = 'glm-5.3'
+  const restricted = 'kimi-k3'
+  cloud.models = [
+    { ...roster[0], id: disabled, reasoning: false },
+    { ...roster[0], id: empty, reasoning: { efforts: [] } },
+    { ...roster[0], id: restricted, allowOff: false,
+      reasoning: { efforts: [{ id: 'none' }, { id: 'high' }], defaultEffort: 'none' } },
+  ]
+  const app = mount()
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const assertDeclarations = async (current: ReturnType<typeof mount>) => {
+    const status = await current.request('/status')
+    for (const modelId of [disabled, empty]) {
+      const row = status.models.find(row => row.id === modelId)
+      assert.deepEqual(row.declaredStrengths, [])
+      assert.equal(row.declaredAllowOff, false)
+      assert.equal(row.reasoningSource, 'catalog')
+      assert.equal((await current.llm.resolveModelInfo(route, modelId)).reasoning, undefined)
+    }
+    const row = status.models.find(row => row.id === restricted)
+    assert.deepEqual(row.declaredStrengths, ['high'])
+    assert.equal(row.declaredAllowOff, false)
+    assert.equal(row.defaultStrength, 'high')
+    assert.equal(row.reasoningSource, 'catalog')
+    const resolved = await current.llm.resolveModelInfo(route, restricted)
+    assert.deepEqual(resolved.reasoning.efforts.map(row => row.id), ['high'])
+    assert.equal(resolved.reasoning.defaultEffort, 'high')
+  }
+  await assertDeclarations(app)
+  const count = cloud.chats.length
+  for (const modelId of [disabled, empty, restricted]) {
+    assert.equal((await app.stream({ model: modelId, reasoningEffort: 'off' })).at(-1).reason.kind, 'error')
+    assert.equal((await app.request('/models/test', { id, modelId, overrides: { allowOff: true } })).status, 400)
+  }
+  assert.equal(cloud.chats.length, count, 'rejected efforts must not reach the gateway')
+  assert.equal((await app.stream({ model: restricted })).at(-1).reason.kind, 'stop')
+  assert.equal(cloud.chats.at(-1).reasoning_effort, 'high')
+  await app.dispose()
+
+  const restarted = mount()
+  await assertDeclarations(restarted)
+  cloud.models = [
+    { ...roster[0], id: disabled },
+    { ...roster[0], id: empty, reasoning: { efforts: [] } },
+    { ...roster[0], id: restricted, allowOff: false,
+      reasoning: { efforts: ['none', 'high'], defaultEffort: 'none' } },
+  ]
+  const refreshed = await restarted.request('/refresh', { id })
+  assert.equal(refreshed.ok, true, refreshed.error)
+  assert.deepEqual(refreshed.models.find(row => row.id === disabled).declaredStrengths, ['off', 'low', 'high', 'max'])
+  assert.equal(refreshed.models.find(row => row.id === disabled).reasoningSource, 'fallback')
+  assert.deepEqual(refreshed.models.find(row => row.id === empty).declaredStrengths, [])
+  assert.deepEqual(refreshed.models.find(row => row.id === restricted).declaredStrengths, ['high'])
+})
+
+test('gateway structured efforts and off restrictions agree across settings, requests and restart without native fallback', async () => {
+  const modelId = 'deepseek-v4.1-flash-1017'
+  respond = call => call.body ? reply() : Response.json({ data: [{
+    ...roster[0], id: modelId, allowOff: false,
+    reasoning: { efforts: [{ id: 'off' }, { id: 'max' }], defaultEffort: 'off' },
+  }] })
+  const app = mount()
+  const initial = await app.add()
+  const id = initial.activeId
+  assert.deepEqual(initial.models[0].declaredStrengths, ['max'])
+  assert.equal(initial.models[0].declaredAllowOff, false)
+  assert.equal(initial.models[0].defaultStrength, 'max')
+  assert.equal(initial.models[0].reasoningSource, undefined)
+  const count = calls.length
+  assert.equal((await app.stream({ model: modelId, reasoningEffort: 'none' })).at(-1).reason.kind, 'error')
+  assert.equal((await app.request('/models/select', { id, enabledIds: null, overrides: { [modelId]: { allowOff: true } } })).status, 400)
+  assert.equal(calls.length, count)
+  assert.equal((await app.stream({ model: modelId })).at(-1).reason.kind, 'stop')
+  assert.equal(calls.at(-1)?.body.reasoning_effort, 'max')
+  await app.dispose()
+
+  const restarted = mount()
+  const restored = await restarted.request('/status')
+  assert.deepEqual(restored.models[0].declaredStrengths, ['max'])
+  assert.equal(restored.models[0].declaredAllowOff, false)
+  assert.equal((await restarted.llm.resolveModelInfo(route, modelId)).reasoning.defaultEffort, 'max')
+  respond = call => call.body ? reply() : Response.json({ data: [{ ...roster[0], id: modelId }] })
+  const refreshed = await restarted.request('/refresh', { id })
+  assert.deepEqual(refreshed.models[0].declaredStrengths, [])
+  assert.equal((await restarted.llm.resolveModelInfo(route, modelId)).reasoning, undefined)
+})
+
+test('native reasoning fallbacks reach model settings, Host discovery, probes and chat without allowing off for required-thinking models', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  const optional = 'deepseek-v4.1-flash-1017'
+  const required = 'glm-5.4'
+  const unknown = 'unverified-reasoner'
+  cloud.models = [optional, required, unknown].map(id => ({ ...roster[0], id }))
+  const upstream = globalThis.fetch
+  const requests: Array<{ model: string; reasoning_effort?: string }> = []
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== officeOrigin + '/v2/chat/completions') return upstream(url, init)
+    requests.push(JSON.parse(String(init?.body)))
+    return reply()
+  })
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const initial = await app.request('/status')
+  const id = initial.activeId
+  const optionalModel = initial.models.find(row => row.id === optional)
+  const requiredModel = initial.models.find(row => row.id === required)
+  assert.deepEqual(optionalModel.declaredStrengths, ['off', 'low', 'high', 'max'])
+  assert.equal(optionalModel.declaredAllowOff, true)
+  assert.equal(optionalModel.defaultStrength, 'high')
+  assert.equal(optionalModel.reasoningSource, 'fallback')
+  assert.deepEqual(requiredModel.declaredStrengths, ['low', 'high', 'max'])
+  assert.equal(requiredModel.declaredAllowOff, false)
+  assert.equal(requiredModel.defaultStrength, 'high')
+  assert.deepEqual(initial.models.find(row => row.id === unknown).declaredStrengths, [])
+  const resolved = await app.llm.resolveModelInfo(route, optional)
+  assert.deepEqual(resolved.reasoning.efforts.map(row => row.id), ['off', 'low', 'high', 'max'])
+  assert.equal(resolved.reasoning.defaultEffort, 'high')
+  assert.deepEqual((await app.llm.resolveModelInfo(route, required)).reasoning.efforts.map(row => row.id), ['low', 'high', 'max'])
+  assert.equal((await app.llm.resolveModelInfo(route, unknown)).reasoning, undefined)
+
+  assert.equal((await app.stream({ model: optional })).at(-1).reason.kind, 'stop')
+  assert.deepEqual([requests.at(-1)?.model, requests.at(-1)?.reasoning_effort], [optional, 'high'])
+  assert.equal((await app.stream({ model: optional, reasoningEffort: 'off' })).at(-1).reason.kind, 'stop')
+  assert.equal(requests.at(-1)?.reasoning_effort, 'none')
+  let count = requests.length
+  assert.equal((await app.stream({ model: required, reasoningEffort: 'off' })).at(-1).reason.kind, 'error')
+  assert.equal((await app.request('/models/test', { id, modelId: required, overrides: { allowOff: true, defaultStrength: 'off' } })).status, 400)
+  assert.equal(requests.length, count)
+  assert.equal((await app.request('/models/test', { id, modelId: optional, overrides: { defaultStrength: 'low' } })).ok, true)
+  assert.equal(requests.at(-1)?.reasoning_effort, 'low')
+  assert.equal((await app.request('/status')).models.find(row => row.id === optional).defaultStrength, 'high')
+
+  const overrides = { allowOff: false, defaultStrength: 'max' }
+  const saved = await app.request('/models/select', { id, enabledIds: [optional, required], overrides: { [optional]: overrides } })
+  const chosen = saved.models.find(row => row.id === optional)
+  assert.deepEqual(chosen.declaredStrengths, optionalModel.declaredStrengths)
+  assert.deepEqual(chosen.strengths, ['low', 'high', 'max'])
+  assert.equal(chosen.allowOff, false)
+  assert.equal(chosen.defaultStrength, 'max')
+  assert.deepEqual(chosen.overrides, overrides)
+  count = requests.length
+  assert.equal((await app.stream({ model: optional, reasoningEffort: 'off' })).at(-1).reason.kind, 'error')
+  assert.equal(requests.length, count)
+  await app.dispose()
+
+  const restarted = mount()
+  const restored = await restarted.request('/status')
+  assert.deepEqual(restored.models.find(row => row.id === optional), chosen)
+  assert.deepEqual(restored.enabledIds, [optional, required])
+  assert.equal((await restarted.llm.resolveModelInfo(route, optional)).reasoning.defaultEffort, 'max')
+  assert.equal((await restarted.stream({ model: optional })).at(-1).reason.kind, 'stop')
+  assert.equal(requests.at(-1)?.reasoning_effort, 'max')
+  assert.equal((await restarted.request('/models/test', { id, modelId: optional })).ok, true)
+  assert.equal(requests.at(-1)?.reasoning_effort, 'max')
+
+  cloud.models = [
+    { ...roster[0], id: optional, reasoning_efforts: ['low'], default_reasoning_effort: 'low' },
+    { ...roster[0], id: required, reasoning_efforts: [] },
+    { ...roster[0], id: unknown },
+  ]
+  const refreshed = await restarted.request('/refresh', { id })
+  assert.deepEqual(refreshed.models.find(row => row.id === optional).strengths, ['low'])
+  assert.equal(refreshed.models.find(row => row.id === optional).defaultStrength, 'low')
+  assert.deepEqual(refreshed.models.find(row => row.id === required).declaredStrengths, [])
+  assert.equal(refreshed.models.find(row => row.id === required).reasoningSource, 'catalog')
+  await restarted.dispose()
+
+  const declared = mount()
+  const reread = await declared.request('/status')
+  assert.deepEqual(reread.models.find(row => row.id === optional).strengths, ['low'])
+  assert.deepEqual(reread.models.find(row => row.id === required).strengths, [])
+  assert.equal((await declared.llm.resolveModelInfo(route, required)).reasoning, undefined)
+})
+
+test('legacy native models without reasoning declarations gain fallback options on restart without a catalog request', async () => {
+  const cloud = nativeCloud()
+  const app = mount()
+  const optional = 'deepseek-v4.1-flash-1017'
+  const required = 'glm-5.3'
+  cloud.models = [optional, required].map(id => ({ ...roster[0], id }))
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  await app.dispose()
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  const account = saved.accounts.find(row => row.id === id)
+  for (const row of account.models) {
+    row.strengths = []
+    row.allowOff = false
+    delete row.defaultStrength
+    delete row.reasoningSource
+  }
+  writeFileSync(file, JSON.stringify(saved))
+  cloud.urls.length = 0
+
+  const restarted = mount()
+  const restored = await restarted.request('/status')
+  const optionalModel = restored.models.find(row => row.id === optional)
+  assert.deepEqual(optionalModel.declaredStrengths, ['off', 'low', 'high', 'max'])
+  assert.equal(optionalModel.allowOff, true)
+  assert.equal(optionalModel.defaultStrength, 'high')
+  assert.deepEqual(restored.models.find(row => row.id === required).declaredStrengths, ['low', 'high', 'max'])
+  assert.equal(restored.models.find(row => row.id === required).allowOff, false)
+  assert.equal((await restarted.llm.resolveModelInfo(route, optional)).reasoning.defaultEffort, 'high')
+  assert.deepEqual(cloud.urls, [])
+})
+
 test('native discovery and refresh skip disabled models and reject stale picks before sending', async () => {
   const cloud = nativeCloud()
   const app = mount()
@@ -1084,13 +1298,15 @@ test('explicit withdrawal of every native version survives restart without trust
   assert.deepEqual((await restarted.request('/refresh', { id })).enabledIds, [model])
 })
 
-test('a native disabled-model rejection reports a model issue in tests, chat and persisted diagnostics', async () => {
+test('a native disabled-model probe reports a model issue in persisted diagnostics', async () => {
   const cloud = nativeCloud()
   const app = mount()
   const upstream = globalThis.fetch
   const requests: string[] = []
+  let rejecting = false
   vi.stubGlobal('fetch', async (url, init) => {
     if (url !== officeOrigin + '/v2/chat/completions') return upstream(url, init)
+    if (!rejecting) return reply()
     requests.push(String(url))
     const error = { code: 'ModelArts.81004', type: 'Forbidden', message: 'private-fixture-error' }
     return new Response('data:' + JSON.stringify({ error, error_code: error.code }) + '\n\ndata:[DONE]\n\n',
@@ -1098,20 +1314,824 @@ test('a native disabled-model rejection reports a model issue in tests, chat and
   })
   assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
   const { activeId: id } = await app.request('/status')
+  rejecting = true
   const probe = await app.request('/models/test', { id, modelId: model })
   assert.match(probe.error, /未启用.*重读模型目录/)
-  const { failure } = (await app.stream()).at(-1).reason
-  assert.equal(failure.message, probe.error)
-  assert.equal(failure.status, 403)
-  assert.equal(failure.providerCode, 'ModelArts.81004')
-  assert.deepEqual(requests, Array(2).fill(officeOrigin + '/v2/chat/completions'))
+  assert.deepEqual(requests, [officeOrigin + '/v2/chat/completions'])
   assert.equal((await app.request('/status')).lastError, probe.error)
   await app.dispose()
   const restarted = mount()
   assert.equal((await restarted.request('/status')).lastFailure.reason, 'model_disabled')
   const history = await restarted.request('/activities')
-  assert.deepEqual(history.records.slice(0, 2).map(row => row.details.reason), ['model_disabled', 'model_disabled'])
+  assert.deepEqual(history.records.filter(row => row.status === 'error').map(row => [row.action, row.details.reason]),
+    [['models.test', 'model_disabled']])
   assert.doesNotMatch(readFileSync(historyFile, 'utf8'), /private-fixture-|ModelArts/)
+})
+
+test.each([
+  ['missing-model JSON', 404, 'ModelArts.81009', false],
+  ['missing-model HTTP SSE', 404, 'ModelArts.81009', true],
+  ['missing-model successful-HTTP SSE', 200, 'ModelArts.81009', true],
+  ['disabled-model HTTP SSE', 403, 'ModelArts.81004', true],
+] as const)('a native chat %s rejection immediately removes only that model from every catalog', async (_name, status, code, eventStream) => {
+  const cloud = nativeCloud()
+  const other = 'still-available'
+  cloud.models = [roster[0], { id: other }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const beforeEvents = app.events.length
+  cloud.chat = body => {
+    if (body.model !== model) return reply()
+    const error = { code, message: 'private-fixture-error' }
+    return eventStream
+      ? new Response('data:' + JSON.stringify({ error }) + '\n\ndata:[DONE]\n\n', { status, headers: { 'Content-Type': 'text/event-stream' } })
+      : Response.json({ error }, { status })
+  }
+
+  const chunks = await app.stream()
+  assert.equal(chunks.at(-1).reason.kind, 'error')
+  assert.equal(chunks.at(-1).reason.failure.providerCode, code)
+  const filtered = await app.request('/status')
+  assert.deepEqual(filtered.models.map(row => row.id), [other])
+  assert.equal(filtered.accounts[0].modelCount, 1)
+  assert.deepEqual((await app.discover()).map(row => row.id), [other])
+  assert.deepEqual((await app.llm.listModels(route)).map(row => row.id), [other])
+  assert.ok(app.events.length > beforeEvents, 'the host model picker must be notified after a chat rejects its selected model')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts[0].models.map(row => row.id), [other])
+  const beforeStalePick = cloud.chats.length
+  await assert.rejects(app.stream(), /已变化/)
+  assert.equal((await app.request('/models/test', { id, modelId: model })).ok, false)
+  assert.equal((await app.request('/models/select', { id, enabledIds: [model] })).ok, false)
+  assert.equal(cloud.chats.length, beforeStalePick, 'a removed model cannot be submitted again through a stale picker or test')
+  assert.equal((await app.stream({ model: other })).at(-1).reason.kind, 'stop')
+
+  await app.dispose()
+  const beforeRestart = cloud.chats.length
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/status')).models.map(row => row.id), [other])
+  assert.deepEqual((await restarted.discover()).map(row => row.id), [other])
+  assert.deepEqual((await restarted.llm.listModels(route)).map(row => row.id), [other])
+  assert.equal(cloud.chats.length, beforeRestart, 'restart must retain the filtered catalog without new probes')
+})
+
+test.each([
+  [404, 'route_not_found'],
+  [429, 'rate_limit_exceeded'],
+] as const)('a native chat HTTP %i without a definite model rejection preserves the validated catalog', async (status, code) => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const saved = readFileSync(file, 'utf8')
+  cloud.chat = () => Response.json({ error: { code, message: 'private-fixture-error' } }, { status })
+  assert.equal((await app.stream()).at(-1).reason.kind, 'error')
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), [model])
+  assert.deepEqual((await app.discover()).map(row => row.id), [model])
+  assert.deepEqual((await app.llm.listModels(route)).map(row => row.id), [model])
+  assert.equal(readFileSync(file, 'utf8'), saved, 'routing errors and rate limits cannot erase successful model evidence')
+})
+
+test('concurrent native chat rejections both remove their own models from the same account', async () => {
+  const cloud = nativeCloud()
+  const other = 'also-rejected'
+  cloud.models = [roster[0], { id: other }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const firstEntered = deferred<void>()
+  const secondEntered = deferred<void>()
+  const first = deferred<Response>()
+  const second = deferred<Response>()
+  cloud.chat = body => {
+    if (body.model === model) { firstEntered.resolve(); return first.promise }
+    secondEntered.resolve()
+    return second.promise
+  }
+  const firstRequest = app.stream()
+  const secondRequest = app.stream({ model: other })
+  await Promise.all([firstEntered.promise, secondEntered.promise])
+  first.resolve(Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 }))
+  assert.equal((await firstRequest).at(-1).reason.kind, 'error')
+  second.resolve(Response.json({ error: { code: 'ModelArts.81004' } }, { status: 403 }))
+  assert.equal((await secondRequest).at(-1).reason.kind, 'error')
+  const filtered = await app.request('/status')
+  assert.deepEqual(filtered.models, [])
+  assert.equal(filtered.accounts[0].modelCount, 0)
+  assert.deepEqual(await app.discover(), [])
+  assert.deepEqual(await app.llm.listModels(route), [])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts[0].models, [])
+})
+
+test.each(['prepared call', 'created iterator'] as const)('an unaffected native model keeps its %s after another model is removed', async source => {
+  const cloud = nativeCloud()
+  const other = 'still-available'
+  cloud.models = [roster[0], { id: other }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const adapter = app.adapters.get(route)
+  const removed = await adapter.prepareCall(route, model)
+  const options = { ...app.options, model: other }
+  const prepared = source === 'prepared call' ? await adapter.prepareCall(route, other) : undefined
+  const iterator = source === 'created iterator' ? adapter.stream(options) : undefined
+  cloud.chat = body => body.model === model
+    ? Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 }) : reply()
+  assert.equal((await app.stream()).at(-1).reason.failure.providerCode, 'ModelArts.81009')
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), [other])
+  const before = cloud.chats.length
+  const chunks: any[] = []
+  for await (const chunk of iterator ?? prepared.stream(options)) chunks.push(chunk)
+  assert.equal(chunks.at(-1).reason.kind, 'stop', 'removing another model must not invalidate an unchanged native target')
+  assert.equal(cloud.chats.length, before + 1)
+  assert.equal(cloud.chats.at(-1).model, other)
+  await assert.rejects(async () => {
+    for await (const _chunk of removed.stream(app.options)) { /* A stale prepared target must fail before dispatch. */ }
+  }, /已变化/)
+  assert.equal(cloud.chats.length, before + 1, 'the prepared model that was removed must remain blocked')
+})
+
+test.each(['refresh', 'account switch'] as const)('a late native chat rejection cannot overwrite a newer %s', async change => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: originalId } = await app.request('/status')
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chat = () => { entered.resolve(); return gate.promise }
+  const pending = app.stream()
+  await entered.promise
+  cloud.chat = () => reply()
+  if (change === 'refresh') {
+    cloud.models = [{ ...roster[0], name: 'Fresh declaration' }, { id: 'new-model' }]
+    assert.equal((await app.request('/refresh', { id: originalId })).ok, true)
+  } else {
+    cloud.account = 'private-fixture-account-000002'
+    assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+    assert.notEqual((await app.request('/status')).activeId, originalId)
+  }
+  const current = await app.request('/status')
+  const saved = readFileSync(file, 'utf8')
+  const beforeEvents = app.events.length
+  gate.resolve(new Response('data:' + JSON.stringify({ error: { code: 'ModelArts.81009' } }) + '\n\ndata:[DONE]\n\n',
+    { status: 404, headers: { 'Content-Type': 'text/event-stream' } }))
+  assert.equal((await pending).at(-1).reason.failure.providerCode, 'ModelArts.81009')
+  const after = await app.request('/status')
+  assert.equal(after.activeId, current.activeId)
+  assert.deepEqual(after.models, current.models)
+  assert.deepEqual((await app.discover()).map(row => row.id), current.enabledIds)
+  assert.equal(readFileSync(file, 'utf8'), saved, 'the old account or declaration must not remove a current model with the same id')
+  assert.equal(app.events.length, beforeEvents)
+})
+
+test('native authorization and refresh test the complete active directory and publish only successful models', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  const outcomes = new Map<string, { status: number; code?: string }>([
+    ['missing', { status: 404, code: 'ModelArts.81009' }],
+    ['unauthorized', { status: 401 }], ['forbidden', { status: 403 }],
+    ['disabled', { status: 403, code: 'ModelArts.81004' }],
+    ['limited', { status: 429 }], ['unknown-route', { status: 404 }],
+    ['invalid-parameters', { status: 400 }], ['temporary-server', { status: 503 }],
+  ])
+  cloud.models = [{ ...roster[0], availability: { status: 'unavailable', reason: 'not_found', checkedAt: Date.now() } },
+    ...[...outcomes.keys()].map(id => ({ id, status: 'active' })),
+    { id: 'too-short', context_window: 8192 }]
+  cloud.chat = body => {
+    const outcome = outcomes.get(body.model)
+    return outcome ? Response.json({ error: { code: outcome.code, message: 'private-fixture-error' } }, { status: outcome.status }) : reply()
+  }
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const initial = await app.request('/status')
+  const id = initial.activeId
+  assert.deepEqual(initial.models.map(row => row.id), [model])
+  assert.deepEqual(cloud.chats.map(body => body.model).sort(), [model, ...outcomes.keys()].sort())
+  assert.ok(cloud.chats.every(body => body.max_tokens > 0 && body.max_tokens <= 16 && body.messages.length === 1))
+  const beforeReads = cloud.chats.length
+  await app.request('/status')
+  await app.request('/status?view=accounts')
+  assert.deepEqual((await app.discover()).map(row => row.id), [model])
+  assert.equal(cloud.chats.length, beforeReads, 'polling and discovery reuse the checked catalog')
+  assert.equal((await app.request('/models/select', { id, enabledIds: ['missing'] })).ok, false)
+  assert.equal((await app.request('/models/test', { id, modelId: 'missing' })).ok, false)
+  await assert.rejects(app.stream({ model: 'missing' }), /已变化/)
+  assert.equal(cloud.chats.length, beforeReads)
+  assert.equal((await app.request('/models/select', { id, enabledIds: [] })).ok, true)
+  cloud.chats.length = 0
+  outcomes.delete('missing')
+  const refreshed = await app.request('/refresh', { id })
+  assert.equal(refreshed.ok, true, refreshed.error)
+  assert.deepEqual(refreshed.models.map(row => row.id), [model, 'missing'])
+  assert.deepEqual(refreshed.enabledIds, [], 'refresh does not enable newly recovered or unchecked models')
+  assert.equal(cloud.chats.length, 9, 'every active compatible model is retested, including unchecked and previously failed entries')
+  const saved = await app.request('/models/select', { id, enabledIds: [model, 'missing'] })
+  assert.deepEqual(saved.enabledIds, [model, 'missing'])
+  assert.deepEqual((await app.discover()).map(row => row.id), [model, 'missing'])
+  assert.doesNotMatch(JSON.stringify(JSON.parse(readFileSync(file, 'utf8')).accounts[0].models), /private-fixture-/)
+  await app.dispose()
+  cloud.chats.length = 0
+  cloud.urls.length = 0
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/status')).models.map(row => row.id), [model, 'missing'])
+  assert.deepEqual((await restarted.discover()).map(row => row.id), [model, 'missing'])
+  assert.equal(cloud.chats.length, 0)
+  assert.equal(cloud.urls.length, 0, 'restart restores a validated catalog without repeating model requests')
+})
+
+test('native refresh excludes transient failures from a partial success but preserves the last good cache if no model can be verified', async () => {
+  const cloud = nativeCloud()
+  cloud.models = [roster[0], { id: 'limited' }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  cloud.chat = body => body.model === model ? reply() : Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  const partial = await app.request('/refresh', { id })
+  assert.equal(partial.ok, true, partial.error)
+  assert.deepEqual(partial.models.map(row => row.id), [model])
+  const saved = readFileSync(file, 'utf8')
+  cloud.chat = () => Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  assert.equal((await app.request('/refresh', { id })).ok, false)
+  assert.equal(readFileSync(file, 'utf8'), saved)
+  assert.deepEqual((await app.discover()).map(row => row.id), [model])
+  cloud.chat = () => Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 })
+  const withdrawn = await app.request('/refresh', { id })
+  assert.equal(withdrawn.ok, true, withdrawn.error)
+  assert.deepEqual(withdrawn.models, [])
+  assert.deepEqual(await app.discover(), [])
+  await app.dispose()
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/status')).models, [])
+  assert.deepEqual(await restarted.discover(), [])
+})
+
+test.each(['missing', 'disabled', 'withdrawn', 'omitted', 'incompatible', 'disabled-flag'] as const)('a failed native refresh persists a definite %s rejection while retaining inconclusive old models', async outcome => {
+  const cloud = nativeCloud()
+  const retained = 'temporarily-limited'
+  cloud.models = [roster[0], { id: retained }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const original = JSON.parse(readFileSync(file, 'utf8')).accounts[0]
+  if (outcome === 'withdrawn') cloud.models = [{ ...roster[0], status: 'disabled' }, { id: retained }]
+  if (outcome === 'omitted') cloud.models = [{ id: retained }]
+  if (outcome === 'incompatible') cloud.models = [{ ...roster[0], context_length: 8192 }, { id: retained }]
+  if (outcome === 'disabled-flag') cloud.models = [{ ...roster[0], enabled: false }, { id: retained }]
+  cloud.chats.length = 0
+  cloud.chat = body => body.model === model
+    ? Response.json({ error: { code: outcome === 'missing' ? 'ModelArts.81009' : 'ModelArts.81004' } }, { status: outcome === 'missing' ? 404 : 403 })
+    : Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  const refreshed = await app.request('/refresh', { id })
+  assert.equal(refreshed.ok, false, 'an incomplete round must still report that no model could be verified')
+  const filtered = await app.request('/status')
+  assert.deepEqual(filtered.models.map(row => row.id), [retained])
+  assert.deepEqual((await app.discover()).map(row => row.id), [retained])
+  assert.deepEqual((await app.llm.listModels(route)).map(row => row.id), [retained])
+  const saved = JSON.parse(readFileSync(file, 'utf8')).accounts[0]
+  assert.deepEqual(saved.models.map(row => row.id), [retained])
+  assert.deepEqual(saved.grant, original.grant)
+  assert.deepEqual(saved.availability[retained], original.availability[retained], 'a temporary failure must retain the last successful evidence')
+  if (!['missing', 'disabled'].includes(outcome)) {
+    assert.deepEqual(cloud.chats.map(body => body.model), [retained], 'a withdrawn or incompatible version must not receive a chat probe')
+  }
+  await app.dispose()
+  const requests = cloud.chats.length
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/status')).models.map(row => row.id), [retained])
+  assert.deepEqual((await restarted.discover()).map(row => row.id), [retained])
+  assert.equal(cloud.chats.length, requests, 'restart must preserve the filtered result without repeating an inconclusive round')
+})
+
+test.each([
+  ['HTTP 401', 401, undefined],
+  ['unclassified HTTP 403', 403, undefined],
+  ['in-band invalid API key', 200, 'invalid_api_key'],
+] as const)('native %s failures cannot erase previously validated models during tests or refresh', async (_name, status, code) => {
+  const cloud = nativeCloud()
+  cloud.models = [roster[0], { id: 'other' }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const saved = readFileSync(file, 'utf8')
+  cloud.chat = () => status === 200
+    ? sse([{ error: { code, message: 'private-fixture-error' } }])
+    : Response.json({ error: { message: 'private-fixture-error' } }, { status })
+  const probe = await app.request('/models/test', { id, modelId: model })
+  assert.equal(probe.ok, false)
+  assert.notEqual(probe.status, 409)
+  assert.equal(readFileSync(file, 'utf8'), saved, 'a single credential failure does not establish that its selected model is unavailable')
+  const refreshed = await app.request('/refresh', { id })
+  assert.equal(refreshed.ok, false, 'a round with only credential failures cannot publish an empty validated catalog')
+  assert.equal(readFileSync(file, 'utf8'), saved)
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), [model, 'other'])
+  assert.deepEqual((await app.discover()).map(row => row.id), [model, 'other'])
+  await app.dispose()
+  const requests = cloud.chats.length
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/status')).models.map(row => row.id), [model, 'other'])
+  assert.equal(cloud.chats.length, requests)
+})
+
+test('a successful token-limited reasoning response is enough for automatic model validation', async () => {
+  const cloud = nativeCloud()
+  cloud.models = [roster[0], { id: 'reasoning-only', reasoning_efforts: ['high'] }]
+  cloud.chat = body => body.model === model ? reply()
+    : sse([{ choices: [{ delta: { reasoning_content: 'thinking' }, finish_reason: 'length' }] }])
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), [model, 'reasoning-only'])
+})
+
+test('automatic native probes use the same inferred reasoning default as conversations', async () => {
+  const cloud = nativeCloud()
+  cloud.models = [
+    { id: 'flat-efforts', reasoning_efforts: ['low', 'high'] },
+    { id: 'nested-efforts', reasoning: { efforts: [{ id: 'max' }, { id: 'high' }] } },
+    { id: 'off-denied', reasoning_efforts: ['none', 'high'], default_reasoning_effort: 'none', allowOff: false },
+  ]
+  const expected: Array<[string, string]> = [['flat-efforts', 'low'], ['nested-efforts', 'max'], ['off-denied', 'high']]
+  const defaults = new Map(expected)
+  cloud.chat = body => body.reasoning_effort === defaults.get(body.model) ? reply()
+    : Response.json({ error: { code: 'invalid_reasoning_effort' } }, { status: 400 })
+  const app = mount(false)
+  const authorized = await app.request('/auth/poll', await cloud.start(app))
+  assert.equal(authorized.stage, 'complete', authorized.error)
+  const initial = await app.request('/status')
+  assert.deepEqual(initial.models.map(row => [row.id, row.defaultStrength]), expected)
+  assert.deepEqual(cloud.chats.map(body => [body.model, body.reasoning_effort]), expected)
+  cloud.chats.length = 0
+  const refreshed = await app.request('/refresh', { id: initial.activeId })
+  assert.equal(refreshed.ok, true, refreshed.error)
+  assert.deepEqual(cloud.chats.map(body => [body.model, body.reasoning_effort]), expected)
+  cloud.chats.length = 0
+  for (const [id] of expected) assert.equal((await app.stream({ model: id })).at(-1).reason.kind, 'stop')
+  assert.deepEqual(cloud.chats.map(body => [body.model, body.reasoning_effort]), expected)
+})
+
+test('an entirely transient initial authorization creates no account while definitive failures can be refreshed from an empty catalog', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  cloud.chat = () => Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).ok, false)
+  assert.equal(existsSync(file), false)
+  assert.deepEqual((await app.request('/status')).accounts, [])
+  cloud.chat = () => Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 })
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const empty = await app.request('/status')
+  assert.equal(empty.accounts.length, 1)
+  assert.deepEqual(empty.models, [])
+  cloud.chat = () => reply()
+  const restored = await app.request('/refresh', { id: empty.activeId })
+  assert.equal(restored.ok, true, restored.error)
+  assert.deepEqual(restored.models.map(row => row.id), [model])
+})
+
+test('single native probes preserve the batch revision and a refreshed catalog can restore removed models', async () => {
+  const cloud = nativeCloud()
+  cloud.models = [roster[0], { id: 'missing' }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id, accounts } = await app.request('/status')
+  const updatedAt = accounts[0].updatedAt
+  cloud.chat = body => body.model === 'missing'
+    ? Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 }) : reply()
+  assert.equal((await app.request('/models/test', { id, updatedAt, modelId: 'missing' })).status, 400)
+  const second = await app.request('/models/test', { id, updatedAt, modelId: model })
+  assert.equal(second.ok, true, second.error)
+  assert.equal(second.accounts[0].updatedAt, updatedAt)
+  assert.deepEqual(second.models.map(row => row.id), [model])
+  cloud.chat = () => reply()
+  assert.deepEqual((await app.request('/refresh', { id })).models.map(row => row.id), [model, 'missing'])
+})
+
+test.each([
+  ['test', 'success'], ['test', 'rejection'], ['chat', 'success'], ['chat', 'rejection'],
+] as const)('a concurrent native %s %s cannot discard another test\'s definite model rejection', async (source, outcome) => {
+  const cloud = nativeCloud()
+  const other = 'second-model'
+  cloud.models = [roster[0], { id: other }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id, accounts } = await app.request('/status')
+  const updatedAt = accounts[0].updatedAt
+  const firstEntered = deferred<void>()
+  const secondEntered = deferred<void>()
+  const first = deferred<Response>()
+  const second = deferred<Response>()
+  cloud.chat = body => {
+    if (body.model === model) { firstEntered.resolve(); return first.promise }
+    secondEntered.resolve()
+    return second.promise
+  }
+  const firstRequest = source === 'test' ? app.request('/models/test', { id, updatedAt, modelId: model }) : app.stream()
+  const secondRequest = app.request('/models/test', { id, updatedAt, modelId: other })
+  await Promise.all([firstEntered.promise, secondEntered.promise])
+  first.resolve(outcome === 'success' ? reply() : Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 }))
+  const firstResult = await firstRequest
+  if (source === 'test') assert.equal(firstResult.ok, outcome === 'success')
+  else assert.equal(firstResult.at(-1).reason.kind, outcome === 'success' ? 'stop' : 'error')
+  second.resolve(Response.json({ error: { code: 'ModelArts.81004' } }, { status: 403 }))
+  const rejected = await secondRequest
+  assert.equal(rejected.status, 400, 'an unrelated completed request must not replace the actual model rejection with a conflict')
+  assert.match(rejected.error, /未启用/)
+  const expected = outcome === 'success' ? [model] : []
+  const filtered = await app.request('/status')
+  assert.deepEqual(filtered.models.map(row => row.id), expected)
+  assert.equal(filtered.accounts[0].updatedAt, updatedAt)
+  assert.deepEqual((await app.discover()).map(row => row.id), expected)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts[0].models.map(row => row.id), expected)
+})
+
+test.each(['test', 'chat'] as const)('a late successful native test cannot revive a model rejected by a concurrent %s', async source => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chat = () => { entered.resolve(); return gate.promise }
+  const successful = app.request('/models/test', { id, modelId: model })
+  await entered.promise
+  cloud.chat = () => Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 })
+  if (source === 'test') assert.equal((await app.request('/models/test', { id, modelId: model })).ok, false)
+  else assert.equal((await app.stream()).at(-1).reason.kind, 'error')
+  assert.deepEqual((await app.request('/status')).models, [])
+  gate.resolve(reply())
+  await successful
+  assert.deepEqual((await app.request('/status')).models, [])
+  assert.deepEqual(await app.discover(), [])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts[0].models, [])
+})
+
+test('native validated catalogs stay with their accounts and reauthorization tests again before replacing the old cache', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  const firstSubject = cloud.account
+  cloud.models = [roster[0], { id: 'account-specific' }]
+  cloud.chat = body => body.model !== model && cloud.account === firstSubject
+    ? Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 }) : reply()
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const first = (await app.request('/status')).activeId
+  assert.deepEqual((await app.discover()).map(row => row.id), [model])
+  cloud.account = 'private-fixture-account-000002'
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const next = await app.request('/status')
+  assert.notEqual(next.activeId, first)
+  assert.deepEqual(next.models.map(row => row.id), [model, 'account-specific'])
+  assert.deepEqual((await app.request('/accounts/activate', { id: first })).models.map(row => row.id), [model])
+  cloud.account = firstSubject
+  cloud.chat = () => reply()
+  const before = cloud.chats.length
+  assert.equal((await app.request('/auth/poll', await cloud.start(app, first))).stage, 'complete')
+  assert.equal(cloud.chats.length - before, 2)
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), [model, 'account-specific'])
+  const saved = readFileSync(file, 'utf8')
+  cloud.chat = () => Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  assert.equal((await app.request('/auth/poll', await cloud.start(app, first))).ok, false)
+  assert.equal(readFileSync(file, 'utf8'), saved, 'a failed reauthorization cannot replace the saved grant or successful cache')
+})
+
+test('an inconclusive native reauthorization keeps the old grant but persists its definite model rejection', async () => {
+  const cloud = nativeCloud()
+  const retained = 'temporarily-limited'
+  cloud.models = [roster[0], { id: retained }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const original = JSON.parse(readFileSync(file, 'utf8')).accounts[0]
+  cloud.chat = body => body.model === model
+    ? Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 })
+    : Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  const result = await app.request('/auth/poll', await cloud.start(app, id))
+  assert.equal(result.ok, false)
+  const filtered = await app.request('/status')
+  assert.equal(filtered.activeId, id)
+  assert.deepEqual(filtered.models.map(row => row.id), [retained])
+  assert.deepEqual((await app.discover()).map(row => row.id), [retained])
+  const saved = JSON.parse(readFileSync(file, 'utf8')).accounts[0]
+  assert.deepEqual(saved.grant, original.grant, 'the incomplete login cannot adopt its new token or proof')
+  assert.deepEqual(saved.availability[retained], original.availability[retained])
+  assert.deepEqual(saved.models.map(row => row.id), [retained])
+  await app.dispose()
+  const restarted = mount(false)
+  assert.deepEqual((await restarted.request('/status')).models.map(row => row.id), [retained])
+})
+
+test('an automatic catalog probe cannot publish results after another instance removes its account', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chat = () => { entered.resolve(); return gate.promise }
+  const pending = app.request('/refresh', { id })
+  await entered.promise
+  const peer = mount(false)
+  assert.equal((await peer.request('/accounts/remove', { id })).ok, true)
+  const saved = readFileSync(file, 'utf8')
+  gate.resolve(reply())
+  assert.equal((await pending).status, 409)
+  assert.equal(readFileSync(file, 'utf8'), saved)
+  assert.deepEqual((await app.request('/status')).accounts, [])
+})
+
+test('automatic model probes bound concurrency and do not write cancelled refresh results', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  cloud.models = Array.from({ length: 12 }, (_, index) => ({ id: 'probe-' + index }))
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  let started = 0
+  cloud.chat = () => {
+    if (++started === 4) entered.resolve()
+    return gate.promise.then(response => response.clone())
+  }
+  const saved = readFileSync(file, 'utf8')
+  const pending = app.request('/refresh', { id })
+  await entered.promise
+  assert.equal(started, 4)
+  await app.dispose()
+  gate.resolve(reply())
+  assert.equal((await pending).ok, false)
+  assert.equal(started, 4, 'cancellation must not dispatch the remaining directory')
+  assert.equal(readFileSync(file, 'utf8'), saved)
+})
+
+test('a hanging native model is excluded while successfully checked models are published', async () => {
+  const cloud = nativeCloud()
+  cloud.models = [roster[0], { id: 'slow' }]
+  cloud.chat = body => body.model === 'slow' ? new Promise<Response>(() => {}) : reply()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), [model])
+  assert.deepEqual((await app.discover()).map(row => row.id), [model])
+}, 10_000)
+
+test('a legacy native catalog stays hidden until its one background validation succeeds', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  await app.dispose()
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  delete legacy.accounts[0].availability
+  writeFileSync(file, JSON.stringify(legacy))
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chats.length = 0
+  cloud.chat = () => { entered.resolve(); return gate.promise }
+  const restarted = mount(false)
+  await entered.promise
+  assert.deepEqual((await restarted.request('/status')).models, [])
+  assert.deepEqual(await restarted.discover(), [])
+  await restarted.request('/status')
+  await restarted.request('/status?view=accounts')
+  assert.equal(cloud.chats.length, 1)
+  gate.resolve(reply())
+  await vi.waitFor(async () => assert.deepEqual((await restarted.request('/status')).models.map(row => row.id), [model]))
+  assert.equal(cloud.chats.length, 1)
+  await restarted.dispose()
+  cloud.chats.length = 0
+  const checked = mount(false)
+  assert.deepEqual((await checked.request('/status')).models.map(row => row.id), [model])
+  assert.equal(cloud.chats.length, 0)
+})
+
+test.each(['rename', 'preferences'] as const)('a legacy background validation recovers from a concurrent %s without discarding the edit', async change => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  await app.dispose()
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  delete legacy.accounts[0].availability
+  writeFileSync(file, JSON.stringify(legacy))
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chats.length = 0
+  cloud.chat = () => {
+    if (cloud.chats.length !== 1) return reply()
+    entered.resolve()
+    return gate.promise
+  }
+  const restarted = mount(false)
+  await entered.promise
+  const edited = change === 'rename'
+    ? await restarted.request('/accounts/rename', { id: legacy.activeId, label: 'Renamed during validation' })
+    : await restarted.request('/preferences', { autoSwitch: true })
+  assert.equal(edited.ok, true, edited.error)
+  gate.resolve(reply())
+  await vi.waitFor(async () => {
+    const status = await restarted.request('/status')
+    assert.deepEqual(status.models.map(row => row.id), [model])
+    assert.equal(status.modelsLoading, false)
+    assert.equal(status.lastError, undefined)
+  })
+  const recovered = await restarted.request('/status')
+  assert.equal(recovered.activeId, legacy.activeId)
+  assert.equal(recovered.accounts[0].label, change === 'rename' ? 'Renamed during validation' : legacy.accounts[0].label)
+  assert.equal(recovered.autoSwitch, change === 'preferences')
+  assert.deepEqual((await restarted.discover()).map(row => row.id), [model])
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(saved.accounts[0].label, recovered.accounts[0].label)
+  assert.equal(saved.autoSwitch, recovered.autoSwitch)
+  const requests = cloud.chats.length
+  for (let index = 0; index < 3; index++) await restarted.request('/status')
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(cloud.chats.length, requests, 'a recovered catalog must not be probed again by status polls')
+})
+
+test('a legacy background validation recovers after switching away from its account and back', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const first = (await app.request('/status')).activeId
+  const firstSubject = cloud.account
+  cloud.account = 'private-fixture-account-000002'
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const second = (await app.request('/status')).activeId
+  await app.dispose()
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  delete legacy.accounts.find(account => account.id === first).availability
+  legacy.activeId = first
+  writeFileSync(file, JSON.stringify(legacy))
+  cloud.account = firstSubject
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chats.length = 0
+  cloud.chat = () => {
+    if (cloud.chats.length !== 1) return reply()
+    entered.resolve()
+    return gate.promise
+  }
+  const restarted = mount(false)
+  await entered.promise
+  const switched = await restarted.request('/accounts/activate', { id: second })
+  assert.equal(switched.ok, true, switched.error)
+  assert.equal(switched.activeId, second)
+  assert.deepEqual(switched.models.map(row => row.id), [model])
+  const savedSecond = JSON.parse(readFileSync(file, 'utf8')).accounts.find(account => account.id === second)
+  const returned = await restarted.request('/accounts/activate', { id: first })
+  assert.equal(returned.ok, true, returned.error)
+  gate.resolve(reply())
+  await vi.waitFor(async () => {
+    const status = await restarted.request('/status')
+    assert.equal(status.activeId, first)
+    assert.deepEqual(status.models.map(row => row.id), [model])
+    assert.equal(status.modelsLoading, false)
+    assert.equal(status.lastError, undefined)
+  })
+  assert.deepEqual((await restarted.discover()).map(row => row.id), [model])
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(saved.activeId, first)
+  assert.equal(saved.accounts.find(account => account.id === first).availability[model].status, 'available')
+  assert.deepEqual(saved.accounts.find(account => account.id === second), savedSecond)
+})
+
+test('concurrent legacy background validations keep the current account loading until it recovers', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  const firstModel = 'first-account-model'
+  const secondModel = 'second-account-model'
+  cloud.models = [{ ...roster[0], id: firstModel }]
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const first = (await app.request('/status')).activeId
+  const firstSubject = cloud.account
+  cloud.account = 'private-fixture-account-000002'
+  cloud.models = [{ ...roster[0], id: secondModel }]
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const second = (await app.request('/status')).activeId
+  const secondSubject = cloud.account
+  await app.dispose()
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  for (const account of legacy.accounts) delete account.availability
+  legacy.activeId = first
+  writeFileSync(file, JSON.stringify(legacy))
+  cloud.account = firstSubject
+  cloud.models = [{ ...roster[0], id: firstModel }]
+  const enteredFirst = deferred<void>()
+  const enteredSecond = deferred<void>()
+  const firstGate = deferred<Response>()
+  const secondGate = deferred<Response>()
+  const attempts = new Map<string, number>()
+  cloud.chats.length = 0
+  cloud.chat = body => {
+    const count = (attempts.get(body.model) ?? 0) + 1
+    attempts.set(body.model, count)
+    if (count !== 1) return reply()
+    if (body.model === firstModel) { enteredFirst.resolve(); return firstGate.promise }
+    assert.equal(body.model, secondModel)
+    enteredSecond.resolve()
+    return secondGate.promise
+  }
+  const restarted = mount(false)
+  await enteredFirst.promise
+  cloud.account = secondSubject
+  cloud.models = [{ ...roster[0], id: secondModel }]
+  assert.equal((await restarted.request('/accounts/activate', { id: second })).ok, true)
+  await enteredSecond.promise
+  cloud.account = firstSubject
+  cloud.models = [{ ...roster[0], id: firstModel }]
+  const returned = await restarted.request('/accounts/activate', { id: first })
+  assert.equal(returned.ok, true, returned.error)
+  assert.equal(returned.activeId, first)
+  assert.equal(returned.modelsLoading, true)
+  secondGate.resolve(reply())
+  await vi.waitFor(async () => {
+    const { records } = await restarted.request('/activities')
+    assert.ok(records.some(record => record.action === 'catalog.refresh' && record.status === 'error'))
+  })
+  const stillLoading = await restarted.request('/status')
+  assert.equal(stillLoading.activeId, first)
+  assert.equal(stillLoading.modelsLoading, true, 'finishing the other account must not hide this account\'s pending validation')
+  assert.deepEqual(stillLoading.models, [])
+  firstGate.resolve(reply())
+  await vi.waitFor(async () => {
+    const status = await restarted.request('/status')
+    assert.equal(status.activeId, first)
+    assert.deepEqual(status.models.map(row => row.id), [firstModel])
+    assert.equal(status.modelsLoading, false)
+    assert.equal(status.lastError, undefined)
+  })
+  assert.deepEqual((await restarted.discover()).map(row => row.id), [firstModel])
+})
+
+test('an externally interrupted legacy background validation waits for status reload before retrying', async () => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  await app.dispose()
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  delete legacy.accounts[0].availability
+  writeFileSync(file, JSON.stringify(legacy))
+  const entered = deferred<void>()
+  const gate = deferred<Response>()
+  cloud.chats.length = 0
+  cloud.chat = () => {
+    if (cloud.chats.length !== 1) return reply()
+    entered.resolve()
+    return gate.promise
+  }
+  const restarted = mount(false)
+  await entered.promise
+  const external = JSON.parse(readFileSync(file, 'utf8'))
+  external.accounts[0].label = 'Edited in another window'
+  external.revision++
+  const saved = JSON.stringify(external)
+  writeFileSync(file, saved)
+  gate.resolve(reply())
+  await vi.waitFor(async () => {
+    const { records } = await restarted.request('/activities')
+    assert.equal(records[0].action, 'catalog.refresh')
+    assert.equal(records[0].status, 'error')
+  })
+  for (let index = 0; index < 3; index++) await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(cloud.chats.length, 1, 'an external conflict must wait for adoption instead of repeatedly probing stale state')
+  assert.equal(readFileSync(file, 'utf8'), saved)
+  await restarted.request('/status')
+  await vi.waitFor(async () => {
+    const status = await restarted.request('/status')
+    assert.deepEqual(status.models.map(row => row.id), [model])
+    assert.equal(status.accounts[0].label, 'Edited in another window')
+    assert.equal(status.modelsLoading, false)
+    assert.equal(status.lastError, undefined)
+  })
+  assert.equal(cloud.chats.length, 2)
+  for (let index = 0; index < 3; index++) await restarted.request('/status')
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(cloud.chats.length, 2)
+})
+
+test.each(['rate limit', 'network failure'] as const)('a legacy background %s stays hidden without repeating on status polls and can be refreshed manually', async failure => {
+  const cloud = nativeCloud()
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  await app.dispose()
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  delete legacy.accounts[0].availability
+  const saved = JSON.stringify(legacy)
+  writeFileSync(file, saved)
+  cloud.chats.length = 0
+  cloud.chat = () => {
+    if (failure === 'network failure') throw new TypeError('fetch failed')
+    return Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+  }
+  const restarted = mount(false)
+  await vi.waitFor(async () => {
+    const { records } = await restarted.request('/activities')
+    assert.equal(records[0].action, 'catalog.refresh')
+    assert.equal(records[0].status, 'error')
+  })
+  assert.equal(cloud.chats.length, 1)
+  for (let index = 0; index < 3; index++) {
+    assert.deepEqual((await restarted.request('/status')).models, [])
+    assert.deepEqual(await restarted.discover(), [])
+  }
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(cloud.chats.length, 1, 'status polls must not retry the failed automatic check')
+  assert.equal(readFileSync(file, 'utf8'), saved)
+  cloud.chat = () => reply()
+  const refreshed = await restarted.request('/refresh', { id: legacy.activeId })
+  assert.equal(refreshed.ok, true, refreshed.error)
+  assert.deepEqual(refreshed.models.map(row => row.id), [model])
+  assert.equal(cloud.chats.length, 2)
 })
 
 test('a native OfficeAce connection check revalidates service access without chat, rewards, or catalog writes', async () => {
@@ -1401,6 +2421,91 @@ test('a second OfficeAce instance sees a confirmed reward before posting and kee
   assert.equal(cloud.urls.filter(url => url.endsWith('/claim')).length, 1)
 })
 
+test.each(['credits', 'claim'] as const)('a concurrent model withdrawal does not invalidate a native %s response', async action => {
+  const cloud = nativeCloud()
+  const retained = 'still-available'
+  cloud.models = [roster[0], { id: retained }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id, accounts } = await app.request('/status')
+  const original = JSON.parse(readFileSync(file, 'utf8')).accounts[0]
+  const entered = deferred<void>()
+  const response = deferred<Response>()
+  const upstream = globalThis.fetch
+  const endpoint = officeOrigin + (action === 'claim' ? '/v1/subscription/bonus/claim' : '/v1/subscription')
+  let requests = 0
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== endpoint) return upstream(url, init)
+    requests++
+    entered.resolve()
+    return response.promise
+  })
+  const pending = app.request('/' + action, { id })
+  await entered.promise
+  cloud.chat = () => Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 })
+  assert.equal((await app.request('/models/test', { id, modelId: model })).ok, false)
+  const filtered = await app.request('/status')
+  assert.equal(filtered.activeId, id)
+  assert.equal(filtered.accounts[0].updatedAt, accounts[0].updatedAt)
+  assert.deepEqual(filtered.models.map(row => row.id), [retained])
+  response.resolve(Response.json({ bonus_skus: [{ points: 50, current_value: 0 }] }))
+  const result = await pending
+  assert.equal(result.ok, true, result.error)
+  if (action === 'credits') assert.equal(result.credits, 50)
+  else {
+    assert.equal(result.claimed, 50)
+    assert.ok(result.claimedAt > 0)
+    assert.equal((await app.request('/status')).accounts[0].claimedAt, result.claimedAt)
+    assert.equal((await app.request('/claim', { id })).already, true, 'the confirmed receipt prevents a second claim')
+  }
+  assert.equal(requests, 1)
+  const saved = JSON.parse(readFileSync(file, 'utf8')).accounts[0]
+  assert.deepEqual(saved.models.map(row => row.id), [retained])
+  assert.deepEqual(saved.grant, original.grant)
+})
+
+test('a model withdrawal during token renewal does not block a claim for the same account', async () => {
+  const cloud = nativeCloud()
+  cloud.models = [roster[0], { id: 'still-available' }]
+  const app = mount(false)
+  assert.equal((await app.request('/auth/poll', await cloud.start(app))).stage, 'complete')
+  const { activeId: id } = await app.request('/status')
+  const enteredChat = deferred<void>()
+  const chatReply = deferred<Response>()
+  cloud.chat = () => {
+    enteredChat.resolve()
+    return chatReply.promise
+  }
+  const chat = app.stream()
+  await enteredChat.promise
+  // Keep the chat on its already-issued token while the claim renews it.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 3540_000)
+  const enteredRenewal = deferred<void>()
+  const renewalReply = deferred<Response>()
+  const upstream = globalThis.fetch
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (url !== exchange) return upstream(url, init)
+    enteredRenewal.resolve()
+    return renewalReply.promise
+  })
+  const claim = app.request('/claim', { id })
+  await enteredRenewal.promise
+  chatReply.resolve(Response.json({ error: { code: 'ModelArts.81009' } }, { status: 404 }))
+  assert.equal((await chat).at(-1).reason.kind, 'error')
+  assert.deepEqual((await app.request('/status')).models.map(row => row.id), ['still-available'])
+  renewalReply.resolve(Response.json({ credentials: {
+    access_key_id: 'renewed-ak', secret_access_key: 'renewed-sk', security_token: 'private-fixture-security',
+    expiration: new Date(Date.now() + 3600_000).toISOString(),
+  }, refresh_token: 'renewed-refresh' }))
+  const result = await claim
+  assert.equal(result.ok, true, result.error)
+  assert.equal(result.claimed, 50)
+  assert.equal(cloud.urls.filter(url => url.endsWith('/claim')).length, 1)
+  assert.equal((await app.request('/status')).accounts[0].claimedAt, result.claimedAt)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts[0].models.map(row => row.id), ['still-available'])
+})
+
 async function startSecondAccountClaim() {
   const cloud = nativeCloud()
   const app = mount()
@@ -1515,7 +2620,7 @@ test('one login can be polled concurrently but consumes a code only once and acc
   assert.equal((await first).stage, 'complete')
   assert.equal((await app.stream()).at(-1).reason.kind, 'stop')
   assert.equal(requests.filter(url => url === exchange).length, 1)
-  assert.deepEqual(requests.slice(-2), ['models', 'chat/completions'].map(path => 'https://' + cloud.base + path))
+  assert.deepEqual(requests.slice(-3), ['models', 'chat/completions', 'chat/completions'].map(path => 'https://' + cloud.base + path))
 })
 
 test('renaming an OfficeAce account keeps the active account, catalog and credentials unchanged', async () => {

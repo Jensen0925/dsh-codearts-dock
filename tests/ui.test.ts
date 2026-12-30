@@ -7,7 +7,7 @@ import vm from 'node:vm'
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 type TestNode = { type: any; props: Record<string, any> }
-type RequestOptions = { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal; mode?: string; redirect?: string; credentials?: string }
+type RequestOptions = { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal; mode?: string; redirect?: string; credentials?: string; cache?: string }
 type PendingRequest = {
   path: string
   options: RequestOptions
@@ -1390,6 +1390,164 @@ const officeReasoner = {
   allowOff: true, declaredAllowOff: true, defaultStrength: 'high', declaredDefaultStrength: 'high',
 }
 
+test('OfficeAce reload displays only verified models without an extra availability action', async () => {
+  const app = openOfficeSettings()
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: [officeReasoner.id, coder.id] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  assert.equal(app.findAll(node => node.type === 'button' && /检查目录可用性/.test(app.text(node)), app.panel()).length, 0)
+  assert.doesNotMatch(app.text(app.panel()), /已验证可用|暂未确认|未检查/)
+  let finish: (value: unknown) => void = () => {}
+  app.postResponses.set('/officeace/refresh', new Promise(resolve => { finish = resolve }))
+  const reload = app.button('重读模型目录').props.onClick()
+  app.render()
+  assert.match(app.text(app.panel()), /正在读取并验证模型/)
+  finish({ ...status, accounts: [{ ...officeNative, updatedAt: 2 }], models: [officeReasoner], enabledIds: [officeReasoner.id] })
+  await reload
+  app.render()
+  assert.equal(app.input('Reasoner').props.checked, true)
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Coder', app.panel()).length, 0)
+  assert.equal(app.confirmations.length, 0)
+  assert.deepEqual(app.writes, [{ path: '/officeace/refresh', body: { id: officeNative.id, updatedAt: officeNative.updatedAt } }])
+  app.unmount()
+})
+
+test('OfficeAce fills the model list when background cache verification finishes and then stops polling', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true })
+    app.go('models')
+    assert.match(app.text(app.panel()), /正在读取并验证模型/)
+    assert.equal(app.button('重读模型目录').props.disabled, true)
+    await vi.advanceTimersByTimeAsync(999)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+    await app.settle('/officeace/status', { ...officeSignedIn, enabledIds: [officeModel.id], modelsLoading: false })
+    assert.equal(app.input('Reasoner').props.checked, true)
+    assert.doesNotMatch(app.text(app.panel()), /正在读取并验证模型/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.equal(app.writes.length, 0, 'verification status polling never starts a model request')
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test('OfficeAce resumes cache verification polling after a foreground status refresh', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  const loading = { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true }
+  try {
+    app.postResponses.set('/officeace/credits', { ok: true, credits: 12 })
+    await app.settle('/officeace/status', loading)
+    const refresh = app.click('刷新')
+    app.render()
+    await app.settle('/officeace/status', loading)
+    await refresh
+    app.go('models')
+    await vi.advanceTimersByTimeAsync(1000)
+    assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+    await app.settle('/officeace/status', { ...officeSignedIn, enabledIds: [officeModel.id], modelsLoading: false })
+    assert.equal(app.input('Reasoner').props.checked, true)
+    assert.equal(app.writes.filter(write => write.path.startsWith('/officeace/models/')).length, 0)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test.each(['verification', 'model-test'])('OfficeAce %s status reads clear errors omitted from the fresh snapshot', async source => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    app.postResponses.set('/officeace/credits', { ok: true, credits: 12 })
+    const lastFailure = { at: app.controls.now, action: 'models.request', reason: 'network', phase: 'before_output' }
+    await app.settle('/officeace/status', { ...officeSignedIn, lastError: 'old failure', lastFailure,
+      ...(source === 'verification' ? { models: [], enabledIds: [], modelsLoading: true } : {}) })
+    app.go('models')
+    if (source === 'verification') await vi.advanceTimersByTimeAsync(1000)
+    else {
+      app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 50 })
+      await app.click('测试模型')
+    }
+    await app.settle('/officeace/status', { ...officeSignedIn, modelsLoading: false })
+    app.go('diagnostics')
+    await app.click('复制脱敏诊断信息')
+    const report = JSON.parse(latest(app.copied))
+    assert.equal(report.hasError, false)
+    assert.equal(report.lastFailure, null)
+    assert.doesNotMatch(app.text(app.panel()), /最近一次请求失败/)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test.each(['native', 'gateway', 'removed'])('OfficeAce verification polling reconciles an external account change to %s', async kind => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  const nextAccount = kind === 'native' ? { ...officeNative, id: 'native-2', label: '果办 B' } : officeGateway
+  const nextStatus = kind === 'removed' ? officeEmpty : {
+    ...officeReady, accounts: [nextAccount], activeId: nextAccount.id, modelsLoading: false,
+  }
+  try {
+    await app.settle('/officeace/status', { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true })
+    app.go('models')
+    await vi.advanceTimersByTimeAsync(1000)
+    await app.settle('/officeace/status', nextStatus)
+    assert.doesNotMatch(app.text(app.panel()), /正在读取并验证模型/)
+    if (kind === 'removed') assert.match(app.text(app.panel()), /管理账号/)
+    else {
+      assert.equal(app.input('Reasoner').props.checked, true)
+      assert.match(app.text(app.panel()), new RegExp(nextAccount.label))
+    }
+    await vi.advanceTimersByTimeAsync(60_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.doesNotMatch(app.text(app.panel()), /请求超时/)
+    assert.equal(app.writes.length, 0)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test.each(['switch', 'unmount'])('OfficeAce cancels a pending cache verification status read on %s', async action => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true })
+    app.go('models')
+    await vi.advanceTimersByTimeAsync(1000)
+    const pending = app.pending.find(request => request.path === '/officeace/status')!
+    assert.ok(pending)
+    if (action === 'switch') await app.click('码道 CodeArts')
+    else app.unmount()
+    assert.equal(pending.options.signal?.aborted, true)
+    pending.resolve(officeSignedIn)
+    await new Promise(setImmediate)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1, 'a late response cannot schedule another poll')
+    assert.equal(app.writes.length, 0)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test('OfficeAce bounds background verification status polling when the status read hangs', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true })
+    app.go('models')
+    await vi.advanceTimersByTimeAsync(1000)
+    const pending = app.pending.find(request => request.path === '/officeace/status')!
+    assert.ok(pending)
+    await vi.advanceTimersByTimeAsync(44_000)
+    assert.equal(pending.options.signal?.aborted, true)
+    app.render()
+    assert.equal(app.button('重读模型目录').props.disabled, false)
+    assert.match(app.text(app.panel()), /请求超时/)
+    assert.doesNotMatch(app.text(app.panel()), /正在读取并验证模型/)
+    await app.settle('/officeace/status', { ...officeSignedIn, enabledIds: [officeModel.id], modelsLoading: false })
+    assert.equal(app.findAll(node => node.props['aria-label'] === 'Reasoner', app.panel()).length, 0, 'a response arriving after timeout cannot replace the model list')
+    assert.match(app.text(app.panel()), /请求超时/)
+    await vi.advanceTimersByTimeAsync(60_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.equal(app.button('重读模型目录').props.disabled, false)
+    assert.equal(app.writes.length, 0)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
 test('OfficeAce uses the CodeArts model cards, test controls and persistent save bar, with independent drafts', async () => {
   const app = openOfficeSettings()
   const status = { ...officeSignedIn, models: [officeReasoner] }
@@ -1422,6 +1580,253 @@ test('OfficeAce uses the CodeArts model cards, test controls and persistent save
   app.unmount()
 })
 
+function modelUpdateHost() {
+  const listeners = new Set<(provider: string) => void>()
+  return {
+    listeners,
+    get: (name: string) => name === 'remote' ? { $on(event: string, listener: (provider: string) => void) {
+      assert.equal(event, 'llm/models-updated')
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    } } : undefined,
+    emit: (provider = 'officeace-dock') => { for (const listener of [...listeners]) listener(provider) },
+  }
+}
+
+test('OfficeAce removes rejected models on a pushed catalog update while preserving unsaved settings', async () => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: ['reasoner', 'coder'] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
+  context().props.onChange({ target: { value: '262144' } })
+  app.render()
+  host.emit('codearts-dock')
+  app.render()
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 0)
+  host.emit()
+  app.render()
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+  await app.settle('/officeace/status', { ...status, models: [officeReasoner], enabledIds: ['reasoner'] })
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Coder', app.panel()).length, 0)
+  assert.equal(context().props.value, 262144)
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+  assert.equal(host.listeners.size, 0)
+})
+
+test('OfficeAce adopts a newer catalog revision pushed by another window', async () => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: ['reasoner', 'coder'] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  host.emit()
+  app.render()
+  await app.settle('/officeace/status', { ...status, accounts: [{ ...officeNative, updatedAt: 2, modelCount: 1 }],
+    models: [officeReasoner], enabledIds: ['reasoner'] })
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Coder', app.panel()).length, 0)
+  assert.equal(app.input('Reasoner').props.checked, true)
+  assert.match(app.text(app.panel()), /已勾选 1 \/ 1/)
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test.each(['native', 'gateway', 'removed'])('OfficeAce pushed catalogs reconcile an external account change to %s', async kind => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const next = kind === 'native' ? { ...officeNative, id: 'native-2', label: '果办 B' } : officeGateway
+  const status = { ...officeSignedIn, accounts: [officeNative, next], models: [officeReasoner] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
+  context().props.onChange({ target: { value: '262144' } })
+  app.render()
+  host.emit()
+  app.render()
+  await app.settle('/officeace/status', kind === 'removed' ? officeEmpty : { ...status, activeId: next.id })
+  if (kind === 'removed') assert.match(app.text(app.panel()), /管理账号/)
+  else {
+    assert.match(app.text(app.panel()), new RegExp(next.label))
+    assert.equal(context().props.value, '', 'the new account cannot inherit the old draft')
+  }
+  if (kind === 'native') {
+    host.emit()
+    app.render()
+    await app.settle('/officeace/status', status)
+    assert.equal(context().props.value, 262144, 'returning to the original account restores its draft')
+    assert.equal(app.button('保存模型配置').props.disabled, false)
+  }
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test.each(['gateway', 'host', 'empty'])('OfficeAce pushed catalogs follow an external switch from %s', async kind => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  await app.settle('/officeace/status', kind === 'empty' ? officeEmpty : kind === 'host' ? officeLinked : officeReady)
+  app.go('models')
+  host.emit()
+  app.render()
+  await app.settle('/officeace/status', officeSignedIn)
+  assert.match(app.text(app.panel()), /果办 A/)
+  assert.equal(app.input('Reasoner').props.checked, true)
+  assert.deepEqual(app.writes, [])
+  app.unmount()
+})
+
+test('OfficeAce ignores a late model test status read after a pushed account switch', async () => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const next = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, accounts: [officeNative, next] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 10 })
+  await app.click('测试模型')
+  const oldRead = app.pending.find(request => request.path === '/officeace/status')!
+  assert.ok(oldRead)
+  host.emit()
+  app.render()
+  assert.equal(oldRead.options.signal?.aborted, true)
+  const nextRead = app.pending.findIndex(request => request.path === '/officeace/status' && request !== oldRead)
+  assert.notEqual(nextRead, -1)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  app.pending.splice(nextRead, 1)[0].resolve({ ...status, activeId: next.id, models: [coder] })
+  await new Promise(setImmediate)
+  app.render()
+  assert.match(app.text(app.panel()), /果办 B/)
+  await app.settle('/officeace/status', status)
+  assert.match(app.text(app.panel()), /果办 B/)
+  assert.equal(app.input('Coder').props.checked, true)
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Reasoner', app.panel()).length, 0)
+  assert.equal(app.writes.length, 1)
+  app.unmount()
+})
+
+test('OfficeAce ignores a pushed catalog response that arrives after switching accounts', async () => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const next = { ...officeNative, id: 'native-2', label: '果办 B' }
+  const status = { ...officeSignedIn, accounts: [officeNative, next] }
+  await app.settle('/officeace/status', status)
+  host.emit()
+  app.render()
+  const oldRead = app.pending.find(request => request.path === '/officeace/status')!
+  assert.ok(oldRead)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  app.postResponses.set('/officeace/accounts/activate', { ...status, activeId: next.id, models: [coder] })
+  await app.one(node => node.type === 'button' && app.text(node) === '切换' && !node.props.disabled, app.panel()).props.onClick()
+  app.render()
+  assert.equal(oldRead.options.signal?.aborted, true)
+  await app.settle('/officeace/status', { ...status, models: [] })
+  app.go('models')
+  assert.equal(app.input('Coder').props.checked, true)
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Reasoner', app.panel()).length, 0)
+  assert.match(app.text(app.panel()), /果办 B/)
+  assert.deepEqual(app.writes.map(write => write.path), ['/officeace/accounts/activate'])
+  app.unmount()
+})
+
+test('OfficeAce resumes a pushed catalog read after a connection check cancels it', async () => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: ['reasoner', 'coder'] }
+  await app.settle('/officeace/status', status)
+  host.emit()
+  app.render()
+  const oldRead = app.pending.find(request => request.path === '/officeace/status')!
+  app.postResponses.set('/officeace/test', { ok: true, id: officeNative.id, updatedAt: officeNative.updatedAt,
+    modelCount: 2, compatibleCount: 2, elapsedMs: 1 })
+  await app.click('测试连接')
+  assert.equal(oldRead.options.signal?.aborted, true)
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 2)
+  await app.settle('/officeace/status', status)
+  await app.settle('/officeace/status', { ...status, models: [officeReasoner], enabledIds: ['reasoner'] })
+  app.go('models')
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Coder', app.panel()).length, 0)
+  assert.deepEqual(app.writes.map(write => write.path), ['/officeace/test'])
+  app.unmount()
+})
+
+test.each(['before', 'during'])('OfficeAce defers pushed catalog reads started %s a model test batch until it finishes', async timing => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: ['reasoner', 'coder'] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const replies = new Map<string, (body: unknown) => void>()
+  app.postResponses.set('/officeace/models/test', ({ modelId }) => new Promise(resolve => replies.set(modelId, resolve)))
+  let oldRead: PendingRequest | undefined
+  if (timing === 'before') {
+    host.emit()
+    app.render()
+    oldRead = app.pending.find(request => request.path === '/officeace/status')
+    assert.ok(oldRead)
+  }
+  await app.click('测试启用模型')
+  const running = app.click('开始测试')
+  await new Promise(setImmediate)
+  app.render()
+  if (oldRead) {
+    assert.equal(oldRead.options.signal?.aborted, true)
+    await app.settle('/officeace/status', { ...status, models: [coder], enabledIds: ['coder'] })
+    assert.equal(app.posted[0].options.signal?.aborted, false, 'a late pushed response cannot cancel the reviewed batch')
+  } else {
+    host.emit()
+    app.render()
+  }
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 0)
+  replies.get('reasoner')!({ ok: false, error: '果办模型不存在' })
+  await new Promise(setImmediate)
+  app.render()
+  assert.deepEqual(app.writes.map(write => write.body.modelId), ['reasoner', 'coder'])
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 0)
+  replies.get('coder')!({ ok: true, elapsedMs: 10 })
+  await running
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+  await app.settle('/officeace/status', { ...status, models: [coder], enabledIds: ['coder'] })
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Reasoner', app.panel()).length, 0)
+  assert.match(app.text(app.panel()), /Reasoner.*果办模型不存在/)
+  assert.equal(app.input('Coder').props.checked, true)
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 0)
+  app.unmount()
+})
+
+test('OfficeAce applies a newer catalog revision pushed during a model test batch', async () => {
+  const host = modelUpdateHost()
+  const app = openOfficeSettings(host)
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: ['reasoner', 'coder'] }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  const replies = new Map<string, (body: unknown) => void>()
+  app.postResponses.set('/officeace/models/test', ({ modelId }) => new Promise(resolve => replies.set(modelId, resolve)))
+  await app.click('测试启用模型')
+  const running = app.click('开始测试')
+  await new Promise(setImmediate)
+  host.emit()
+  app.render()
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 0)
+  replies.get('reasoner')!({ ok: false, error: '果办模型不存在' })
+  await new Promise(setImmediate)
+  replies.get('coder')!({ ok: true, elapsedMs: 10 })
+  await running
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+  await app.settle('/officeace/status', { ...status, accounts: [{ ...officeNative, updatedAt: 2, modelCount: 1 }],
+    models: [coder], enabledIds: ['coder'] })
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Reasoner', app.panel()).length, 0)
+  assert.equal(app.input('Coder').props.checked, true)
+  assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 0)
+  app.unmount()
+})
+
 test('OfficeAce previews and retries batch tests with unsaved capabilities and saves only on request', async () => {
   const app = openOfficeSettings()
   const status = { ...officeSignedIn, models: [officeReasoner], enabledIds: ['reasoner'], selectionIsDefault: true }
@@ -1441,11 +1846,13 @@ test('OfficeAce previews and retries batch tests with unsaved capabilities and s
   assert.deepEqual(app.writes, [])
   app.postResponses.set('/officeace/models/test', { ok: false, error: '模拟错误' })
   await app.click('开始测试')
+  await app.settle('/officeace/status', status)
   assert.deepEqual(app.writes, [{ path: '/officeace/models/test', body: target }])
   await app.click('仅重试失败模型')
   assert.equal(app.writes.length, 1)
   app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 321 })
   await app.click('开始测试')
+  await app.settle('/officeace/status', status)
   assert.deepEqual(latest(app.writes), { path: '/officeace/models/test', body: target })
   assert.match(app.text(app.panel()), /可用（0.32s）/)
   app.postResponses.set('/officeace/models/select', { ...status, accounts: [{ ...officeNative, updatedAt: 2 }],
@@ -1462,12 +1869,40 @@ test('OfficeAce previews and retries batch tests with unsaved capabilities and s
   app.unmount()
 })
 
+test('OfficeAce keeps batch failures after removed models disappear and retries only models still in the catalog', async () => {
+  const app = openOfficeSettings()
+  const coder = { ...officeModel, id: 'coder', name: 'Coder' }
+  const status = { ...officeSignedIn, models: [officeReasoner, coder], enabledIds: [officeReasoner.id, coder.id], selectionIsDefault: true }
+  await app.settle('/officeace/status', status)
+  app.go('models')
+  app.postResponses.set('/officeace/models/test', ({ modelId }) => Response.json({ ok: false,
+    error: modelId === officeReasoner.id ? '果办模型不存在' : '果办网关限流' }, { status: 400 }))
+  await app.click('测试启用模型')
+  await app.click('开始测试')
+  const filtered = { ...status, models: [coder], enabledIds: [coder.id] }
+  await app.settle('/officeace/status', filtered)
+  assert.match(app.text(app.panel()), /Reasoner.*模型不存在/)
+  assert.equal(app.findAll(node => node.props['aria-label'] === 'Reasoner', app.panel()).length, 0)
+  assert.equal(app.button('仅重试失败模型').props.disabled, false)
+  await app.click('仅重试失败模型')
+  const confirmation = app.text(app.one(node => node.type === 'dialog'))
+  assert.match(confirmation, /Coder.*1 次文本请求/)
+  assert.doesNotMatch(confirmation, /Reasoner/)
+  app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 21 })
+  await app.click('开始测试')
+  await app.settle('/officeace/status', filtered)
+  assert.deepEqual(app.writes.map(write => write.body.modelId), [officeReasoner.id, coder.id, coder.id])
+  assert.ok(app.writes.every(write => write.path === '/officeace/models/test' && write.body.updatedAt === officeNative.updatedAt))
+  app.unmount()
+})
+
 test('OfficeAce tests an unsaved reset to the default context with other overrides intact', async () => {
   const app = openOfficeSettings()
   const overrides = { context: 262144, defaultStrength: 'max' }
-  await app.settle('/officeace/status', {
+  const status = {
     ...officeSignedIn, models: [{ ...officeReasoner, ...overrides, overrides }],
-  })
+  }
+  await app.settle('/officeace/status', status)
   app.go('models')
   const context = () => app.one(node => node.props['aria-label'] === '上下文长度 — Reasoner', app.panel())
   assert.equal(context().props.value, 262144)
@@ -1478,6 +1913,7 @@ test('OfficeAce tests an unsaved reset to the default context with other overrid
 
   app.postResponses.set('/officeace/models/test', { ok: true, elapsedMs: 50 })
   await app.click('测试模型')
+  await app.settle('/officeace/status', status)
   assert.deepEqual(app.writes, [{
     path: '/officeace/models/test',
     body: { id: officeNative.id, updatedAt: officeNative.updatedAt, modelId: officeModel.id,
@@ -1603,6 +2039,191 @@ test('OfficeAce status retries after an error and cancels in-flight reads when s
   await retry
   assert.doesNotMatch(app.text(app.render()), /添加兼容网关/)
   app.unmount()
+})
+
+test.each(['codearts-dock', 'officeace-dock'])('host route startup retries recover the %s model card without caching the fallback', async provider => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = harness('provider-card', { provider: { provider, active: true } })
+  const path = provider === 'officeace-dock' ? '/officeace/status' : '/models?view=summary'
+  try {
+    assert.equal(app.pending[0].options.cache, 'no-store')
+    await app.settle(path, new Response('<!doctype html><html>PRIVATE_HOST_PAGE</html>', { headers: { 'content-type': 'text/html' } }))
+    assert.doesNotMatch(app.text(app.render()), /暂时无法读取|PRIVATE_HOST_PAGE|无效响应/)
+    assert.equal(app.pending.length, 0)
+    await vi.advanceTimersByTimeAsync(249)
+    assert.equal(app.pending.length, 0, 'startup retries use a delay rather than a request loop')
+    await vi.advanceTimersByTimeAsync(1)
+    assert.equal(app.pending.length, 1)
+    assert.equal(app.pending[0].path, path)
+    assert.equal(app.pending[0].options.cache, 'no-store')
+    await app.settle(path, provider === 'officeace-dock' ? officeReady : {
+      ok: true, source: 'cache', counts: { total: 2, enabled: 1, compatible: 1 },
+    })
+    assert.match(app.text(app.render()), /已启用 1 \/ [12] 个模型/)
+    assert.doesNotMatch(app.text(app.render()), /暂时无法读取|PRIVATE_HOST_PAGE|无效响应/)
+    assert.equal(app.pending.length, 0)
+  } finally {
+    app.unmount()
+    await new Promise(setImmediate)
+    try { assert.equal(vi.getTimerCount(), 0) } finally { vi.useRealTimers() }
+  }
+})
+
+test.each([404, 502, 503, 504])('host route startup retries a non-JSON HTTP %s and recovers', async status => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', new Response(status === 404 ? null : 'PRIVATE_HOST_FAILURE', { status, headers: { 'content-type': 'text/plain' } }))
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE_HOST_FAILURE|无效响应|宿主连接暂未就绪/)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    await vi.advanceTimersByTimeAsync(250)
+    assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+    await app.settle('/officeace/status', officeReady)
+    assert.match(app.text(app.panel()), /编辑账号/)
+    assert.doesNotMatch(app.text(app.panel()), /PRIVATE_HOST_FAILURE|无效响应|宿主连接暂未就绪/)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test('host route startup retries are bounded and leave a manual retry after the final fallback', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  const fallback = () => new Response('<html>PRIVATE_HOST_PAGE</html>', { headers: { 'content-type': 'text/html' } })
+  try {
+    for (const delay of [250, 750, 1500, 2500]) {
+      await app.settle('/officeace/status', fallback())
+      assert.doesNotMatch(app.text(app.render()), /宿主连接暂未就绪|PRIVATE_HOST_PAGE/)
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+      await vi.advanceTimersByTimeAsync(1)
+      assert.equal(app.pending.filter(request => request.path === '/officeace/status').length, 1)
+    }
+    await app.settle('/officeace/status', fallback())
+    assert.match(app.text(app.render()), /宿主连接暂未就绪/)
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE_HOST_PAGE|无效响应/)
+    assert.equal(app.button('重试').props.disabled, undefined)
+    await vi.advanceTimersByTimeAsync(60_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false, 'the exhausted operation stops sending requests')
+    const retry = app.click('重试')
+    await app.settle('/officeace/status', officeReady)
+    await retry
+    assert.match(app.text(app.panel()), /编辑账号/)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test.each(['switch', 'unmount'])('host route startup backoff cancels its timer on %s', async action => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  const request = app.pending.find(request => request.path === '/officeace/status')!
+  try {
+    await app.settle('/officeace/status', new Response('<html>not mounted</html>', { headers: { 'content-type': 'text/html' } }))
+    if (action === 'switch') await app.click('码道 CodeArts')
+    else app.unmount()
+    await new Promise(setImmediate)
+    assert.equal(request.options.signal?.aborted, true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    if (action === 'switch') assert.doesNotMatch(app.text(app.render()), /添加兼容网关|宿主连接暂未就绪/)
+  } finally {
+    app.unmount()
+    await new Promise(setImmediate)
+    try { assert.equal(vi.getTimerCount(), 0) } finally { vi.useRealTimers() }
+  }
+})
+
+test('host startup retries share the original request deadline instead of restarting the timeout', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await vi.advanceTimersByTimeAsync(59_000)
+    await app.settle('/officeace/status', new Response(null, { status: 503 }))
+    await vi.advanceTimersByTimeAsync(250)
+    const retry = app.pending.find(request => request.path === '/officeace/status')!
+    assert.ok(retry)
+    assert.equal(retry.options.signal?.aborted, false)
+    await vi.advanceTimersByTimeAsync(749)
+    assert.equal(retry.options.signal?.aborted, false)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.equal(retry.options.signal?.aborted, true)
+    assert.match(app.text(app.render()), /请求超时/)
+    await app.settle('/officeace/status', officeReady)
+    assert.doesNotMatch(app.text(app.render()), /编辑账号/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.equal(vi.getTimerCount(), 0)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test.each([401, 403])('a non-JSON host HTTP %s reports access trouble without startup retries', async status => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', new Response('PRIVATE_AUTH_FAILURE', { status }))
+    assert.match(app.text(app.render()), status === 401 ? /宿主会话/ : /访问/)
+    assert.doesNotMatch(app.text(app.render()), /无效响应|PRIVATE_AUTH_FAILURE|宿主连接暂未就绪/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.ok(app.button('重试'))
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test.each([
+  { status: 200, body: { ok: false, error: '明确的业务失败' } },
+  { status: 503, body: { ok: false, error: '明确的服务失败' } },
+])('JSON host failures with HTTP $status are not retried as startup fallbacks', async ({ status, body }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', Response.json(body, { status }))
+    assert.match(app.text(app.render()), /明确的[业务服务]+失败/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.doesNotMatch(app.text(app.render()), /宿主连接暂未就绪/)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test('malformed JSON is reported once without retrying it as a host page', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', new Response('{"ok":', { headers: { 'content-type': 'application/json' } }))
+    assert.match(app.text(app.render()), /无效响应/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === '/officeace/status'), false)
+    assert.doesNotMatch(app.text(app.render()), /宿主连接暂未就绪/)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test('host startup fallback responses never replay a POST operation', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings()
+  try {
+    await app.settle('/officeace/status', officeReady)
+    app.postResponses.set('/officeace/test', () => new Response('<html>PRIVATE_POST_FALLBACK</html>', { status: 503, headers: { 'content-type': 'text/html' } }))
+    await app.click('测试连接')
+    assert.deepEqual(app.writes.map(write => write.path), ['/officeace/test'])
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.deepEqual(app.writes.map(write => write.path), ['/officeace/test'], 'a probe or write may already have reached the host')
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE_POST_FALLBACK/)
+    assert.equal(app.button('测试连接').props.disabled, false)
+  } finally { app.unmount(); vi.useRealTimers() }
+})
+
+test('linked provider GET failures are isolated from this plugin startup retries', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = openOfficeSettings({ sections: () => [{ options: { id: 'officeace' } }] })
+  try {
+    await app.settle('/officeace/status', officeLinked)
+    const refresh = app.click('刷新')
+    await app.settle('/officeace/status', officeLinked)
+    const path = '/api/officeace/credits'
+    assert.equal(app.pending.filter(request => request.path === path).length, 1)
+    await app.settle(path, new Response('<html>PRIVATE_PROVIDER_FALLBACK</html>', { status: 503, headers: { 'content-type': 'text/html' } }))
+    await refresh
+    assert.match(app.text(app.render()), /果办提供方未返回有效结果/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.equal(app.pending.some(request => request.path === path), false)
+    assert.doesNotMatch(app.text(app.render()), /PRIVATE_PROVIDER_FALLBACK|宿主连接暂未就绪/)
+  } finally { app.unmount(); vi.useRealTimers() }
 })
 
 test('OfficeAce keeps a disconnected host catalog visible without offering unavailable models for chat', async () => {
@@ -1842,6 +2463,51 @@ test('the OfficeAce Models card opens the OfficeAce channel once without request
   app.exposed.showSettings()
   assert.equal(app.one(node => node.type === 'button' && app.text(node) === '码道 CodeArts').props['aria-pressed'], true)
   app.unmount()
+})
+
+test('OfficeAce Models card finishes cache verification without a remote model update event', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = harness('provider-card', { provider: { provider: 'officeace-dock', active: true } })
+  try {
+    await app.settle('/officeace/status', { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true })
+    assert.match(app.text(app.render()), /正在同步模型目录/)
+    await vi.advanceTimersByTimeAsync(1199)
+    assert.equal(app.pending.length, 0)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.deepEqual(app.pending.map(request => request.path), ['/officeace/status'])
+    await app.settle('/officeace/status', { ...officeSignedIn, modelsLoading: false })
+    assert.match(app.text(app.render()), /已启用 1 \/ 1 个模型/)
+    await vi.advanceTimersByTimeAsync(60_000)
+    assert.equal(app.pending.length, 0)
+    assert.equal(app.writes.length, 0, 'the card only reads verification status')
+  } finally {
+    app.unmount()
+    await new Promise(setImmediate)
+    try { assert.equal(vi.getTimerCount(), 0) } finally { vi.useRealTimers() }
+  }
+})
+
+test.each(['waiting', 'reading'])('OfficeAce Models card cancels verification polling while %s on unmount', async phase => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const app = harness('provider-card', { provider: { provider: 'officeace-dock', active: true } })
+  try {
+    await app.settle('/officeace/status', { ...officeSignedIn, models: [], enabledIds: [], modelsLoading: true })
+    if (phase === 'reading') await vi.advanceTimersByTimeAsync(1200)
+    const pending = app.pending.find(request => request.path === '/officeace/status')
+    app.unmount()
+    if (pending) {
+      assert.equal(pending.options.signal?.aborted, true)
+      pending.resolve(officeSignedIn)
+      await new Promise(setImmediate)
+    }
+    await vi.advanceTimersByTimeAsync(60_000)
+    assert.equal(app.pending.length, pending ? 1 : 0, 'a cancelled read cannot schedule another poll')
+    assert.equal(app.writes.length, 0)
+  } finally {
+    app.unmount()
+    await new Promise(setImmediate)
+    try { assert.equal(vi.getTimerCount(), 0) } finally { vi.useRealTimers() }
+  }
 })
 
 test('native Models card follows Dock updates and opens its model tab once', async () => {

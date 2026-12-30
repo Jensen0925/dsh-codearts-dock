@@ -291,6 +291,106 @@ test('only a structured native disabled-model code overrides a forbidden respons
   }
 })
 
+test('only the exact native missing-model code is retained across HTTP and SSE errors', async () => {
+  const native = (body: string, status: number) => new OfficeAceClient({
+    baseUrl: 'officeace.cn-southwest-2.huaweicloud-agentarts.com', appKey: 'fixture', appSecret: apiKey,
+    fetch: async () => new Response(body, { status }),
+  })
+  const code = 'ModelArts.81009'
+  for (const error of [
+    { error: { code, message: apiKey, type: 'NotFound' } },
+    { error_code: code, error_msg: apiKey },
+  ]) {
+    for (const [body, status] of [[JSON.stringify(error), 404], [frame(error), 200]] as const) {
+      await assert.rejects(collect(native(body, status).streamChat(chat)), failure => {
+        assert.ok(failure instanceof GatewayError)
+        assert.equal(failure.providerCode, code)
+        assert.equal(failure.retryable, false)
+        assert.equal(canSwitchAccount(failure), false)
+        assert.match(failure.message, /模型.*不存在/)
+        assert.ok(!(String(failure) + JSON.stringify(failure)).includes(apiKey))
+        return true
+      })
+    }
+  }
+  for (const client of [
+    native(JSON.stringify({ error: { message: code + apiKey } }), 404),
+    native('not JSON ' + code + apiKey, 404),
+    native(JSON.stringify({ error: { code: code + '.other', message: apiKey } }), 404),
+    simulate(JSON.stringify({ error: { code, message: apiKey } }), 404),
+  ]) {
+    await assert.rejects(collect(client.streamChat(chat)), failure => {
+      assert.ok(failure instanceof GatewayError)
+      assert.equal(failure.providerCode, undefined)
+      assert.ok(!(String(failure) + JSON.stringify(failure)).includes(apiKey))
+      return true
+    })
+  }
+})
+
+test.each([
+  [404, 'ModelArts.81009'],
+  [403, 'ModelArts.81004'],
+] as const)('native HTTP %i finds a definite model rejection after ordinary SSE frames', async (status, code) => {
+  const prelude = ': keep-alive\r\n\r\n' + frame({ type: 'ping' })
+    + frame({ choices: [], usage: { prompt_tokens: 1 } }) + 'data: [DONE]\r\n\r\n'
+  for (const explicitEvent of [false, true]) {
+    const body = prelude + (explicitEvent ? 'event: error\r\n' : '')
+      + frame({ error: { code, status: 500, message: apiKey } })
+    const client = new OfficeAceClient({
+      baseUrl: 'officeace.cn-southwest-2.huaweicloud-agentarts.com', appKey: 'fixture', appSecret: apiKey,
+      fetch: async () => new Response(body, { status }),
+    })
+    await assert.rejects(collect(client.streamChat(chat)), failure => {
+      assert.ok(failure instanceof GatewayError)
+      assert.equal(failure.status, status, 'the HTTP status remains authoritative on a rejected response')
+      assert.equal(failure.providerCode, code)
+      assert.equal(failure.retryable, false)
+      assert.equal(canSwitchAccount(failure), false)
+      assert.ok(!(String(failure) + JSON.stringify(failure)).includes(apiKey))
+      return true
+    })
+  }
+})
+
+test('gateway HTTP quota errors keep the same classification in JSON and SSE', async () => {
+  for (const [scope, expected] of [['account', true], ['model', false]] as const) {
+    const error = { error: { scope, code: 'insufficient_quota', message: apiKey } }
+    const sse = frame({ type: 'ping' }) + frame({ choices: [], usage: { prompt_tokens: 1 } }) + frame(error) + 'data: [DONE]\n\n'
+    for (const body of [JSON.stringify(error), sse]) {
+      await assert.rejects(collect(simulate(body, 402).streamChat(chat)), failure => {
+        assert.ok(failure instanceof GatewayError)
+        assert.equal(failure.status, 402)
+        assert.equal(failure.code, expected ? 'INSUFFICIENT_QUOTA' : 'INVALID_REQUEST')
+        assert.equal(canSwitchAccount(failure), expected)
+        assert.ok(!(String(failure) + JSON.stringify(failure)).includes(apiKey))
+        return true
+      })
+    }
+  }
+})
+
+test('non-error SSE frames cannot supply model or quota evidence for a rejected HTTP response', async () => {
+  const body = frame({ type: 'ping', code: 'ModelArts.81009', message: 'too many requests ' + apiKey })
+    + delta({ content: 'ModelArts.81009 insufficient_quota' })
+    + frame({ choices: [], usage: { prompt_tokens: 1 } }) + 'data: [DONE]\n\n'
+  const native = new OfficeAceClient({
+    baseUrl: 'officeace.cn-southwest-2.huaweicloud-agentarts.com', appKey: 'fixture', appSecret: apiKey,
+    fetch: async () => new Response(body, { status: 404 }),
+  })
+  for (const client of [native, simulate(body, 402)]) {
+    await assert.rejects(collect(client.streamChat(chat)), failure => {
+      assert.ok(failure instanceof GatewayError)
+      assert.equal(failure.code, 'INVALID_REQUEST')
+      assert.equal(failure.providerCode, undefined)
+      assert.equal(failure.retryable, false)
+      assert.equal(canSwitchAccount(failure), false)
+      assert.ok(!(String(failure) + JSON.stringify(failure)).includes(apiKey))
+      return true
+    })
+  }
+})
+
 test('OfficeAce strips untrusted error text while retaining safe routing and context classifications', async () => {
   const cases = [
     [401, 'invalid_api_key', 'INVALID_API_KEY', null],

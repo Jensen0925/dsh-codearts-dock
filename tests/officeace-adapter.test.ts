@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { afterAll, afterEach, expect, test, vi } from 'vitest'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { OfficeAceAdapter } from '../src/officeace/adapter.ts'
+import type { NativeAccount, OfficeAceStore } from '../src/officeace/store.ts'
 
 const home = mkdtempSync(join(tmpdir(), 'dock-officeace-adapter-'))
 vi.stubEnv('APPDATA', home)
@@ -54,6 +56,53 @@ function mount(overrides = {}, attachments = {}) {
     mutate: (path: Parameters<typeof service.mutate>[0], body: object) => service.mutate(path, body, signal),
   }
 }
+
+test.each(['off', 'none'])('resolved host reasoning replaces derived list capabilities and can withdraw %s', async off => {
+  let efforts = [off, 'high']
+  const app = mount({
+    resolveModelInfo: async () => ({
+      id: options.model, defaultMaxTokens: 16,
+      reasoning: { efforts: efforts.map(id => ({ id })), defaultEffort: 'high' },
+    }),
+  })
+  await app.connect()
+  const initial = app.service.status().models[0]
+  assert.deepEqual(initial.declaredStrengths, ['off', 'high'])
+  assert.equal(initial.declaredAllowOff, true)
+  assert.equal(initial.defaultStrength, 'high')
+
+  efforts = ['high']
+  await app.mutate('/officeace/refresh', { id: nativeHost })
+  const narrowed = app.service.status().models[0]
+  assert.deepEqual(narrowed.declaredStrengths, ['high'])
+  assert.equal(narrowed.declaredAllowOff, false)
+  assert.equal(narrowed.defaultStrength, 'high')
+
+  efforts = []
+  await app.mutate('/officeace/refresh', { id: nativeHost })
+  const withdrawn = app.service.status().models[0]
+  assert.deepEqual(withdrawn.declaredStrengths, [])
+  assert.equal(withdrawn.declaredAllowOff, false)
+  assert.equal(withdrawn.defaultStrength, null)
+})
+
+test.each([
+  { reasoning: false, strengths: [], defaultStrength: null },
+  { allowOff: false, strengths: ['high'], defaultStrength: null },
+  { reasoning: { efforts: [{ id: 'none' }, { id: 'high' }], defaultEffort: 'none' },
+    allowOff: false, strengths: ['high'], defaultStrength: null },
+])('resolved host reasoning preserves an explicit restriction: %j', async declaration => {
+  const { strengths, defaultStrength, ...info } = declaration
+  const app = mount({
+    listModels: async () => [{ id: options.model, reasoning_efforts: ['off', 'high'], default_reasoning_effort: 'off' }],
+    resolveModelInfo: async () => ({ id: options.model, ...info }),
+  })
+  await app.connect()
+  const model = app.service.status().models[0]
+  assert.deepEqual(model.declaredStrengths, strengths)
+  assert.equal(model.declaredAllowOff, false)
+  assert.equal(model.defaultStrength, defaultStrength)
+})
 
 test('host reload interrupts pending preparation and catalog waits even if the provider ignores cancellation', async () => {
   let blockResolve = false
@@ -177,6 +226,99 @@ test('a lazy gateway stream retains the requested model if the caller reuses its
     }
   }
   assert.deepEqual(requests, [options.model, options.model])
+})
+
+async function nativeFixture() {
+  const { OfficeAceAdapter: Adapter } = await import('../src/officeace/adapter.ts')
+  const { OfficeAuthorization } = await import('../src/officeace/auth.ts')
+  const identity = 'fixture-native-account'
+  const model = { id: options.model, name: 'Shared', context: 262144, maxOutput: 16,
+    supportsImages: false, strengths: [], allowOff: false }
+  let account: NativeAccount = {
+    id: identity, kind: 'native', label: 'Native', updatedAt: 1, enabledIds: null,
+    models: [model, { ...model, id: 'other' }],
+    availability: Object.fromEntries([options.model, 'other'].map(id => [id, { status: 'available', checkedAt: Date.now() }])),
+    grant: { subject: createHash('sha256').update(identity).digest('hex'), proof: 'unused-by-permission-check',
+      token: { ak: 'fixture-ak', sk: 'fixture-sk', securityToken: 'fake-fixture-token', refreshToken: '',
+        expiration: new Date(Date.now() + 3600_000).toISOString() } },
+  }
+  let current = true
+  const store = {
+    get active() { return account },
+    get state() { return { accounts: [account], activeId: account.id, autoSwitch: false, revision: 1, version: 1 } },
+    isCurrent: () => current,
+  } as unknown as OfficeAceStore
+  const owner = new AbortController()
+  const auth = new OfficeAuthorization(store, owner.signal)
+  const requests: string[] = []
+  let release: (() => void) | undefined
+  let entered: (() => void) | undefined
+  let permissionGate: Promise<void> | undefined
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (String(url).endsWith('/client-permission-validate')) {
+      entered?.()
+      await permissionGate
+      return Response.json({ account_id: identity, subscription: { model_info: {
+        model_api_url_base: 'officeace.cn-southwest-2.huaweicloud-agentarts.com',
+        model_auth_info: { model_app_key: 'fixture-app', model_app_secret: 'fixture-secret' },
+      } } })
+    }
+    assert.ok(String(url).endsWith('/v2/chat/completions'))
+    requests.push(JSON.parse(String(init.body)).model)
+    return new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  const adapter = new Adapter({} as any, store, owner.signal, () => undefined, () => {}, auth)
+  return {
+    adapter, requests,
+    pruneOther() { account = { ...account, models: account.models.filter(model => model.id !== 'other') } },
+    change(kind: string) {
+      if (kind === 'revision') account = { ...account, updatedAt: account.updatedAt + 1 }
+      if (kind === 'grant') account = { ...account, grant: { ...account.grant } }
+      if (kind === 'target') account = { ...account, models: account.models.filter(model => model.id !== options.model) }
+      if (kind === 'selection') account = { ...account, enabledIds: [] }
+      if (kind === 'external') current = false
+    },
+    pausePermission() {
+      permissionGate = new Promise<void>(resolve => { release = resolve })
+      return new Promise<void>(resolve => { entered = resolve })
+    },
+    resumePermission() { release?.() },
+  }
+}
+
+test.each(['prepared', 'lazy', 'authorizing'])('removing another native model preserves a %s call to an available model', async phase => {
+  const app = await nativeFixture()
+  const prepared = await app.adapter.prepareCall(options.provider, options.model)
+  let waiting: Promise<IteratorResult<any>> | undefined
+  let stream: AsyncGenerator<any>
+  if (phase === 'prepared') {
+    app.pruneOther()
+    stream = prepared.stream(options)
+  } else {
+    stream = app.adapter.stream(options)
+    if (phase === 'authorizing') {
+      const entered = app.pausePermission()
+      waiting = stream.next()
+      await entered
+    }
+    app.pruneOther()
+    app.resumePermission()
+  }
+  const chunks: any[] = waiting ? [(await waiting).value] : []
+  for await (const chunk of stream) chunks.push(chunk)
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(app.requests, [options.model])
+})
+
+test.each(['revision', 'grant', 'target', 'selection', 'external'])('a prepared native call still rejects a changed %s before dispatch', async kind => {
+  const app = await nativeFixture()
+  const prepared = await app.adapter.prepareCall(options.provider, options.model)
+  app.pruneOther()
+  app.change(kind)
+  await assert.rejects(async () => {
+    for await (const _chunk of prepared.stream(options)) { /* A stale selection may never dispatch. */ }
+  }, /果办/)
+  assert.deepEqual(app.requests, [])
 })
 
 test('a scoped account quota rejection retries once on a matching gateway without changing the preferred account', async () => {
